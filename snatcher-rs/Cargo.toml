@@ -5,6 +5,9 @@ edition = "2024"
 
 [dependencies]
 cpal = "0.18.2"
+glow = "0.16"
+glutin = "0.32"
+glutin-winit = "0.5"
 sdl3-sys = { version = "0.7.3", features = ["build-from-source-static"] }
 softbuffer = "0.4.8"
 winit = "0.30.13"

@@ -1,6 +1,6 @@
 //! The settings screen, drawn over the game in its own font like the dialogue log.
 
-use crate::settings::{ACTIONS, Action, DEFAULT_KEYS, DEFAULT_PADS, Filter, Scale, Settings, TextSpeed};
+use crate::settings::{Cable, ACTIONS, Action, DEFAULT_KEYS, DEFAULT_PADS, Filter, Scale, Settings, TextSpeed};
 use crate::textlog::{Font, VIEW_H, VIEW_W};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,6 +28,8 @@ enum Item {
     Scale,
     Filter,
     Brightness,
+    Scanlines,
+    Cable,
     Fullscreen,
     Master,
     CdMusic,
@@ -66,12 +68,23 @@ pub struct SettingsScreen {
     pub capturing: Option<Action>,
     /// another action already used what was just bound, and has been swapped: shown once
     note: Option<String>,
+    /// whose names to show for the controller's buttons
+    pub pad_style: PadStyle,
 }
 
-fn items(p: Page) -> Vec<Item> {
+/// The rows of a page. The Filter row comes before the rows that depend on it, so changing it doesn't move the cursor.
+fn items(p: Page, filter: Filter) -> Vec<Item> {
     let mut v = vec![Item::Page];
     match p {
-        Page::Picture => v.extend([Item::Scale, Item::Filter, Item::Brightness, Item::Fullscreen]),
+        Page::Picture => {
+            v.extend([Item::Scale, Item::Filter]);
+            match filter {
+                Filter::Scanlines => v.push(Item::Scanlines),
+                Filter::Crt => v.push(Item::Cable),
+                _ => {}
+            }
+            v.extend([Item::Brightness, Item::Fullscreen]);
+        },
         Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
         Page::Game => v.push(Item::TextSpeed),
         Page::Controls => v.extend(ACTIONS.map(Item::Bind)),
@@ -103,26 +116,117 @@ pub fn key_label(name: &str) -> String {
     }
 }
 
-/// Buttons by where they are, since their labels differ between makers.
-pub fn pad_label(name: &str) -> String {
-    match name {
-        "South" => "Bottom".into(),
-        "East" => "Right".into(),
-        "West" => "Left".into(),
-        "North" => "Top".into(),
-        "DpadUp" => "D-up".into(),
-        "DpadDown" => "D-down".into(),
-        "DpadLeft" => "D-left".into(),
-        "DpadRight" => "D-right".into(),
-        "LeftShoulder" => "L1".into(),
-        "RightShoulder" => "R1".into(),
-        "LeftTrigger" => "L2".into(),
-        "RightTrigger" => "R2".into(),
-        "LeftStick" => "L3".into(),
-        "RightStick" => "R3".into(),
-        "None" => "-".into(),
-        n => n.to_string(),
-    }
+/// Whose names the controller's buttons go by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PadStyle {
+    /// no controller, or one that doesn't say what it is: buttons by where they are
+    #[default]
+    Generic,
+    Xbox360,
+    XboxOne,
+    Ps3,
+    Ps4,
+    Ps5,
+    Switch,
+    GameCube,
+}
+
+/// A button's name as it's printed on this kind of controller. The face buttons follow SDL's table of them
+/// (`SDL_GetGamepadButtonLabelForFaceStyle`): the names in snatcher.ini are positions, and A isn't in the same one on all.
+pub fn pad_label(name: &str, style: PadStyle) -> String {
+    use PadStyle::*;
+    let sony = matches!(style, Ps3 | Ps4 | Ps5);
+    let xbox = matches!(style, Xbox360 | XboxOne);
+    let label = match name {
+        "South" => match style {
+            Generic => "Bottom",
+            Switch => "B",
+            Ps3 | Ps4 | Ps5 => "Cross",
+            _ => "A",
+        },
+        "East" => match style {
+            Generic => "Right",
+            Switch => "A",
+            GameCube => "X",
+            Ps3 | Ps4 | Ps5 => "Circle",
+            _ => "B",
+        },
+        "West" => match style {
+            Generic => "Left",
+            Switch => "Y",
+            GameCube => "B",
+            Ps3 | Ps4 | Ps5 => "Square",
+            _ => "X",
+        },
+        "North" => match style {
+            Generic => "Top",
+            Switch => "X",
+            Ps3 | Ps4 | Ps5 => "Triangle",
+            _ => "Y",
+        },
+        "Back" => match style {
+            Xbox360 => "Back",
+            XboxOne => "View",
+            Ps3 => "Select",
+            Ps4 => "Share",
+            Ps5 => "Create",
+            Switch => "Minus",
+            _ => "Back",
+        },
+        "Start" => match style {
+            XboxOne => "Menu",
+            Ps4 | Ps5 => "Options",
+            Switch => "Plus",
+            _ => "Start",
+        },
+        "Guide" => match style {
+            _ if sony => "PS",
+            _ if xbox => "Xbox",
+            Switch => "Home",
+            _ => "Guide",
+        },
+        "DpadUp" => "D-up",
+        "DpadDown" => "D-down",
+        "DpadLeft" => "D-left",
+        "DpadRight" => "D-right",
+        "LeftShoulder" => match style {
+            _ if xbox => "LB",
+            Switch => "L",
+            GameCube => "L button",
+            _ => "L1",
+        },
+        "RightShoulder" => match style {
+            _ if xbox => "RB",
+            Switch => "R",
+            GameCube => "Z",
+            _ => "R1",
+        },
+        "LeftTrigger" => match style {
+            _ if xbox => "LT",
+            Switch => "ZL",
+            GameCube => "L",
+            _ => "L2",
+        },
+        "RightTrigger" => match style {
+            _ if xbox => "RT",
+            Switch => "ZR",
+            GameCube => "R",
+            _ => "R2",
+        },
+        "LeftStick" => match style {
+            _ if xbox => "LS",
+            Switch => "L stick",
+            _ => "L3",
+        },
+        "RightStick" => match style {
+            _ if xbox => "RS",
+            Switch => "R stick",
+            _ => "R3",
+        },
+        "None" => "-",
+        n => n,
+    };
+    label.to_string()
 }
 
 impl Default for SettingsScreen {
@@ -133,17 +237,18 @@ impl Default for SettingsScreen {
 
 impl SettingsScreen {
     pub fn new() -> SettingsScreen {
-        SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None }
+        SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None, pad_style: PadStyle::default() }
     }
 
-    fn item(&self) -> Item {
-        items(self.page)[self.row]
+    fn item(&self, s: &Settings) -> Item {
+        let list = items(self.page, s.filter);
+        list[self.row.min(list.len() - 1)]
     }
 
     pub fn press(&mut self, p: Press, s: &mut Settings) -> Outcome {
         let mut o = Outcome::default();
         self.note = None;
-        let n = items(self.page).len();
+        let n = items(self.page, s.filter).len();
         match p {
             Press::Up => self.row = (self.row + n - 1) % n,
             Press::Down => self.row = (self.row + 1) % n,
@@ -152,10 +257,12 @@ impl SettingsScreen {
                 let dir = if p == Press::Left { -1 } else { 1 };
                 o.changed = self.adjust(dir, s);
             }
-            Press::Confirm => match self.item() {
+            Press::Confirm => match self.item(s) {
                 Item::Close => o.closed = true,
                 Item::Reset => {
                     self.reset(s);
+                    // the page may have lost a row: stay on this one
+                    self.row = items(self.page, s.filter).iter().position(|&x| x == Item::Reset).unwrap_or(0);
                     o.changed = true;
                 }
                 Item::Bind(a) => self.capturing = Some(a),
@@ -175,7 +282,7 @@ impl SettingsScreen {
             *v = nv;
             ch
         };
-        match self.item() {
+        match self.item(s) {
             Item::Page => {
                 self.page = cycle(&PAGES, self.page, dir);
                 self.row = 0;
@@ -193,6 +300,16 @@ impl SettingsScreen {
                 let nv = (s.brightness as i32 + dir * 10).clamp(50, 150) as u32;
                 let ch = nv != s.brightness;
                 s.brightness = nv;
+                ch
+            }
+            Item::Cable => {
+                s.cable = cycle(&[Cable::Rf, Cable::Composite, Cable::SVideo, Cable::Rgb, Cable::TvShow], s.cable, dir);
+                true
+            }
+            Item::Scanlines => {
+                let nv = (s.scanlines as i32 + dir * 5).clamp(0, 100) as u32;
+                let ch = nv != s.scanlines;
+                s.scanlines = nv;
                 ch
             }
             Item::Fullscreen => {
@@ -230,6 +347,8 @@ impl SettingsScreen {
                 s.scale = d.scale;
                 s.filter = d.filter;
                 s.brightness = d.brightness;
+                s.scanlines = d.scanlines;
+                s.cable = d.cable;
                 s.fullscreen = d.fullscreen;
             }
             Page::Sound => {
@@ -249,6 +368,15 @@ impl SettingsScreen {
         }
     }
 
+    /// What the screen's Confirm is on the controller in use, whatever is bound: see `pad_nav`.
+    fn confirm_name(&self) -> String {
+        if self.pad_style == PadStyle::Generic { "Confirm".into() } else { pad_label("South", self.pad_style) }
+    }
+
+    fn back_name(&self) -> String {
+        if self.pad_style == PadStyle::Generic { "Back".into() } else { pad_label("East", self.pad_style) }
+    }
+
     /// A key was pressed while capturing. Returns whether something changed.
     pub fn captured_key(&mut self, name: &str, s: &mut Settings) -> bool {
         let Some(a) = self.capturing.take() else { return false };
@@ -259,7 +387,8 @@ impl SettingsScreen {
     /// A controller button was pressed while capturing.
     pub fn captured_pad(&mut self, name: &str, s: &mut Settings) -> bool {
         let Some(a) = self.capturing.take() else { return false };
-        self.note = bind(&mut s.pads, a, name, pad_label);
+        let style = self.pad_style;
+        self.note = bind(&mut s.pads, a, name, |n| pad_label(n, style));
         true
     }
 
@@ -281,6 +410,15 @@ impl SettingsScreen {
             }
             .to_string(),
             Item::Brightness => format!("{}%", s.brightness),
+            Item::Scanlines => format!("{}%", s.scanlines),
+            Item::Cable => match s.cable {
+                Cable::Rf => "RF",
+                Cable::Composite => "Composite",
+                Cable::SVideo => "S-Video",
+                Cable::Rgb => "RGB",
+                Cable::TvShow => "TV show",
+            }
+            .to_string(),
             Item::Fullscreen => onoff(s.fullscreen),
             Item::Master => format!("{}", s.master),
             Item::CdMusic => format!("{}", s.cd_music),
@@ -295,7 +433,7 @@ impl SettingsScreen {
                 TextSpeed::Instant => "Instant",
             }
             .to_string(),
-            Item::Bind(a) => format!("{} / {}", key_label(&s.keys[a.index()]), pad_label(&s.pads[a.index()])),
+            Item::Bind(a) => format!("{} / {}", key_label(&s.keys[a.index()]), pad_label(&s.pads[a.index()], self.pad_style)),
             Item::Reset | Item::Close => String::new(),
         }
     }
@@ -306,6 +444,8 @@ impl SettingsScreen {
             Item::Scale => "Scaling".into(),
             Item::Filter => "Filter".into(),
             Item::Brightness => "Brightness".into(),
+            Item::Scanlines => "Scanlines".into(),
+            Item::Cable => "Cable".into(),
             Item::Fullscreen => "Fullscreen".into(),
             Item::Master => "Master".into(),
             Item::CdMusic => "CD music".into(),
@@ -336,7 +476,7 @@ impl SettingsScreen {
         const YELLOW: u32 = 0x00FF_FF00;
         const GREY: u32 = 0x00A0_A0A0;
         font.text_on(canvas, VIEW_W, VIEW_H, 8, 4, "SETTINGS", YELLOW);
-        let list = items(self.page);
+        let list = items(self.page, s.filter);
         let top = 18;
         let rh = if list.len() > 12 { 11 } else { 13 };
         // darker behind the rows, so they read over anything; the rest of the picture still shows the filter at work
@@ -363,17 +503,17 @@ impl SettingsScreen {
             format!("Press a key or button for: {}", a.label())
         } else if let Some(n) = &self.note {
             n.clone()
-        } else if matches!(self.item(), Item::Bind(_)) {
-            "Confirm: change   Back: close".to_string()
+        } else if matches!(self.item(s), Item::Bind(_)) {
+            format!("{}: change   {}: close", self.confirm_name(), self.back_name())
         } else {
-            "Left/Right: change   Back: close".to_string()
+            format!("Left/Right: change   {}: close", self.back_name())
         };
         font.text_on(canvas, VIEW_W, VIEW_H, 8, VIEW_H - 11, &help, GREY);
     }
 }
 
 /// Binds `name` to the action. If another action had it, that one gets what this one had, so nothing is left without a key.
-fn bind(table: &mut [String; 11], a: Action, name: &str, label: fn(&str) -> String) -> Option<String> {
+fn bind(table: &mut [String; 11], a: Action, name: &str, label: impl Fn(&str) -> String) -> Option<String> {
     let old = std::mem::replace(&mut table[a.index()], name.to_string());
     for other in ACTIONS {
         if other != a && table[other.index()] == name {
@@ -394,8 +534,8 @@ mod tests {
         }
     }
 
-    fn select(sc: &mut SettingsScreen, it: Item) {
-        sc.row = items(sc.page).iter().position(|&x| x == it).unwrap();
+    fn select(sc: &mut SettingsScreen, s: &Settings, it: Item) {
+        sc.row = items(sc.page, s.filter).iter().position(|&x| x == it).unwrap();
     }
 
     #[test]
@@ -408,16 +548,16 @@ mod tests {
         sc.press(Press::Left, &mut s);
         assert_eq!(sc.page, Page::Controls);
         sc.press(Press::Up, &mut s);
-        assert_eq!(sc.item(), Item::Close);
+        assert_eq!(sc.item(&s), Item::Close);
         sc.press(Press::Down, &mut s);
-        assert_eq!(sc.item(), Item::Page);
+        assert_eq!(sc.item(&s), Item::Page);
     }
 
     #[test]
     fn values_change_and_stop_at_their_limits() {
         let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
         go_to(&mut sc, &mut s, Page::Sound);
-        select(&mut sc, Item::Master);
+        select(&mut sc, &s, Item::Master);
         assert!(!sc.press(Press::Right, &mut s).changed, "already at the top");
         assert!(sc.press(Press::Left, &mut s).changed);
         assert_eq!(s.master, 9);
@@ -425,18 +565,18 @@ mod tests {
             sc.press(Press::Left, &mut s);
         }
         assert_eq!(s.master, 0);
-        select(&mut sc, Item::Mono);
+        select(&mut sc, &s, Item::Mono);
         sc.press(Press::Confirm, &mut s);
         assert!(s.mono);
         go_to_page_row0(&mut sc);
         sc.press(Press::Left, &mut s);
         assert_eq!(sc.page, Page::Picture);
-        select(&mut sc, Item::Brightness);
+        select(&mut sc, &s, Item::Brightness);
         for _ in 0..20 {
             sc.press(Press::Right, &mut s);
         }
         assert_eq!(s.brightness, 150);
-        select(&mut sc, Item::Filter);
+        select(&mut sc, &s, Item::Filter);
         sc.press(Press::Left, &mut s);
         assert_eq!(s.filter, Filter::Crt);
     }
@@ -446,12 +586,74 @@ mod tests {
     }
 
     #[test]
+    fn scanline_strength_moves_in_fives_and_stops_at_its_ends() {
+        let mut sc = SettingsScreen::new();
+        let mut s = Settings::default();
+        s.filter = Filter::Scanlines;
+        select(&mut sc, &s, Item::Scanlines);
+        assert_eq!(s.scanlines, 55);
+        assert!(sc.press(Press::Right, &mut s).changed);
+        assert_eq!(s.scanlines, 60);
+        for _ in 0..20 {
+            sc.press(Press::Right, &mut s);
+        }
+        assert_eq!(s.scanlines, 100);
+        assert!(!sc.press(Press::Right, &mut s).changed);
+        for _ in 0..30 {
+            sc.press(Press::Left, &mut s);
+        }
+        assert_eq!(s.scanlines, 0);
+        let back = Settings::parse(&s.to_text());
+        assert_eq!(back.scanlines, 0);
+    }
+
+    #[test]
+    fn rows_appear_only_with_their_filter() {
+        let rows = |f| items(Page::Picture, f);
+        for f in [Filter::None, Filter::Smooth] {
+            assert!(!rows(f).contains(&Item::Scanlines) && !rows(f).contains(&Item::Cable));
+        }
+        assert!(rows(Filter::Scanlines).contains(&Item::Scanlines) && !rows(Filter::Scanlines).contains(&Item::Cable));
+        assert!(rows(Filter::Crt).contains(&Item::Cable) && !rows(Filter::Crt).contains(&Item::Scanlines));
+
+        // changing the filter leaves the cursor on the Filter row, whichever rows come and go below it
+        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        select(&mut sc, &s, Item::Filter);
+        for _ in 0..8 {
+            sc.press(Press::Right, &mut s);
+            assert_eq!(sc.item(&s), Item::Filter);
+        }
+
+        // resetting from a filter with an extra row stays on Reset, and nothing goes out of range
+        s.filter = Filter::Crt;
+        s.cable = Cable::Rgb;
+        select(&mut sc, &s, Item::Reset);
+        sc.press(Press::Confirm, &mut s);
+        assert_eq!(s.cable, Cable::Composite);
+        assert_eq!(sc.item(&s), Item::Reset);
+    }
+
+    #[test]
+    fn the_cable_cycles_through_all_and_is_saved() {
+        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        s.filter = Filter::Crt;
+        select(&mut sc, &s, Item::Cable);
+        assert_eq!(s.cable, Cable::Composite);
+        for want in [Cable::SVideo, Cable::Rgb, Cable::TvShow, Cable::Rf, Cable::Composite] {
+            assert!(sc.press(Press::Right, &mut s).changed);
+            assert_eq!(s.cable, want);
+            assert_eq!(Settings::parse(&s.to_text()).cable, want);
+        }
+        assert_eq!(Cable::Rgb.shader_value(), 3.0);
+    }
+
+    #[test]
     fn reset_only_touches_its_page() {
         let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
         s.brightness = 70;
         s.master = 2;
         s.text_speed = TextSpeed::Fast;
-        select(&mut sc, Item::Reset);
+        select(&mut sc, &s, Item::Reset);
         assert!(sc.press(Press::Confirm, &mut s).changed);
         assert_eq!(s.brightness, 100);
         assert_eq!(s.master, 2);
@@ -462,7 +664,7 @@ mod tests {
     fn binding_swaps_so_nothing_is_left_without_a_key() {
         let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
         go_to(&mut sc, &mut s, Page::Controls);
-        select(&mut sc, Item::Bind(Action::Log));
+        select(&mut sc, &s, Item::Bind(Action::Log));
         sc.press(Press::Confirm, &mut s);
         assert_eq!(sc.capturing, Some(Action::Log));
         assert!(sc.captured_key("KeyJ", &mut s));
@@ -475,7 +677,7 @@ mod tests {
         assert_eq!(s.keys[Action::Log.index()], "KeyZ");
         assert_eq!(s.keys[Action::Blaster.index()], "KeyJ");
 
-        select(&mut sc, Item::Bind(Action::Cancel));
+        select(&mut sc, &s, Item::Bind(Action::Cancel));
         sc.press(Press::Confirm, &mut s);
         sc.captured_pad("North", &mut s);
         assert_eq!(s.pads[Action::Cancel.index()], "North");
@@ -487,8 +689,50 @@ mod tests {
     fn closing() {
         let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
         assert!(sc.press(Press::Back, &mut s).closed);
-        select(&mut sc, Item::Close);
+        select(&mut sc, &s, Item::Close);
         assert!(sc.press(Press::Confirm, &mut s).closed);
+    }
+
+    #[test]
+    fn buttons_go_by_what_is_printed_on_the_controller() {
+        use PadStyle::*;
+        let faces = |st| ["South", "East", "West", "North"].map(|n| pad_label(n, st));
+        // as in SDL's table, position by position
+        assert_eq!(faces(Ps5), ["Cross", "Circle", "Square", "Triangle"]);
+        assert_eq!(faces(XboxOne), ["A", "B", "X", "Y"]);
+        assert_eq!(faces(Switch), ["B", "A", "Y", "X"]);
+        assert_eq!(faces(GameCube), ["A", "X", "B", "Y"]);
+        assert_eq!(faces(Generic), ["Bottom", "Right", "Left", "Top"]);
+        let row = |st| ["Back", "Start", "LeftShoulder", "RightTrigger", "RightStick"].map(|n| pad_label(n, st));
+        assert_eq!(row(Ps5), ["Create", "Options", "L1", "R2", "R3"]);
+        assert_eq!(row(Ps4), ["Share", "Options", "L1", "R2", "R3"]);
+        assert_eq!(row(Ps3), ["Select", "Start", "L1", "R2", "R3"]);
+        assert_eq!(row(XboxOne), ["View", "Menu", "LB", "RT", "RS"]);
+        assert_eq!(row(Xbox360), ["Back", "Start", "LB", "RT", "RS"]);
+        assert_eq!(row(Switch), ["Minus", "Plus", "L", "ZR", "R stick"]);
+    }
+
+    #[test]
+    fn the_hints_name_the_controllers_buttons() {
+        let mut sc = SettingsScreen::new();
+        assert_eq!((sc.confirm_name().as_str(), sc.back_name().as_str()), ("Confirm", "Back"));
+        sc.pad_style = PadStyle::Ps5;
+        assert_eq!((sc.confirm_name().as_str(), sc.back_name().as_str()), ("Cross", "Circle"));
+        sc.pad_style = PadStyle::Switch;
+        assert_eq!((sc.confirm_name().as_str(), sc.back_name().as_str()), ("B", "A"));
+    }
+
+    #[test]
+    fn the_controls_page_and_its_swap_note_use_the_controllers_names() {
+        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        sc.pad_style = PadStyle::Ps5;
+        assert!(sc.value(Item::Bind(Action::Cancel), &s).ends_with("/ Circle"), "{}", sc.value(Item::Bind(Action::Cancel), &s));
+        // the name in the file is still the position, so a saved binding means the same on any controller
+        sc.capturing = Some(Action::Cancel);
+        sc.captured_pad("South", &mut s);
+        assert_eq!(s.pads[Action::Cancel.index()], "South");
+        assert!(sc.value(Item::Bind(Action::Cancel), &s).ends_with("/ Cross"));
+        assert!(sc.note.as_deref().unwrap_or("").contains("Cross") || sc.note.as_deref().unwrap_or("").contains("Circle"), "{:?}", sc.note);
     }
 
     #[test]
@@ -496,7 +740,7 @@ mod tests {
         assert_eq!(key_label("KeyZ"), "Z");
         assert_eq!(key_label("Digit5"), "5");
         assert_eq!(key_label("ArrowUp"), "Up arrow");
-        assert_eq!(pad_label("South"), "Bottom");
-        assert_eq!(pad_label("RightTrigger"), "R2");
+        assert_eq!(pad_label("South", PadStyle::Generic), "Bottom");
+        assert_eq!(pad_label("RightTrigger", PadStyle::Generic), "R2");
     }
 }

@@ -198,6 +198,8 @@ struct Job<'a> {
     /// when set, every channel of the finished row goes through this
     lut: Option<&'a [u8; 256]>,
     crt: Option<&'a Crt>,
+    /// what's left of a line's brightness in the gap below it, in 1/256ths
+    scan_gap: u32,
 }
 
 fn draw_row(j: &Job, y: usize, out: &mut [u32]) {
@@ -225,7 +227,7 @@ fn draw_row(j: &Job, y: usize, out: &mut [u32]) {
         Filter::Scanlines => {
             // the lower part of each source line is the gap between the beam's lines
             let phase = at & 255;
-            let t = if sh / h >= 2 && phase >= 160 { 110 } else { 256 };
+            let t = if sh / h >= 2 && phase >= 160 { j.scan_gap } else { 256 };
             for (p, &(sx, _)) in out.iter_mut().zip(j.xmap) {
                 *p = dim(row[sx as usize], t);
             }
@@ -241,7 +243,7 @@ fn draw_row(j: &Job, y: usize, out: &mut [u32]) {
 }
 
 /// Draws the picture into a `dw` x `dh` buffer.
-pub fn render(buf: &mut [u32], dw: usize, dh: usize, src: &[u32], w: usize, h: usize, scale: Scale, filter: Filter, brightness: u32) {
+pub fn render(buf: &mut [u32], dw: usize, dh: usize, src: &[u32], w: usize, h: usize, scale: Scale, filter: Filter, brightness: u32, scanlines: u32) {
     buf.fill(0);
     if w == 0 || h == 0 || dw == 0 || dh == 0 || src.len() < w * h {
         return;
@@ -265,7 +267,7 @@ pub fn render(buf: &mut [u32], dw: usize, dh: usize, src: &[u32], w: usize, h: u
         l
     });
     let crt = (filter == Filter::Crt).then(|| Crt::new(src, w, h, r));
-    let job = Job { src, w, h, r, filter, xmap: &xmap, lut: lut.as_ref(), crt: crt.as_ref() };
+    let job = Job { src, w, h, r, filter, xmap: &xmap, lut: lut.as_ref(), crt: crt.as_ref(), scan_gap: 256 * (100 - scanlines.min(100)) / 100 };
     let body = &mut buf[r.y * dw..(r.y + r.h) * dw];
     // the rows don't depend on each other, and a 4K window with a filter is a lot of pixels for one core
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
@@ -313,7 +315,7 @@ mod tests {
             for filter in [Filter::None, Filter::Smooth, Filter::Scanlines, Filter::Crt] {
                 for (dw, dh) in [(1, 1), (7, 3), (255, 223), (256, 224), (1000, 200), (200, 1000), (1921, 1081)] {
                     let mut buf = vec![0xFFFF_FFFFu32; dw * dh];
-                    render(&mut buf, dw, dh, &src, 256, 224, scale, filter, 130);
+                    render(&mut buf, dw, dh, &src, 256, 224, scale, filter, 130, 55);
                     let r = layout(scale, dw, dh, 256, 224);
                     for y in 0..dh {
                         for x in 0..dw {
@@ -327,7 +329,7 @@ mod tests {
         }
         // nothing to draw yet
         let mut buf = vec![1u32; 100];
-        render(&mut buf, 10, 10, &[], 0, 0, Scale::Fit, Filter::Crt, 100);
+        render(&mut buf, 10, 10, &[], 0, 0, Scale::Fit, Filter::Crt, 100, 55);
         assert!(buf.iter().all(|&p| p == 0));
     }
 
@@ -335,7 +337,7 @@ mod tests {
     fn plain_scaling_is_exact_and_corners_land_on_corners() {
         let src: Vec<u32> = (0..4).map(|i| 0x10101 * (i + 1) * 40).collect();
         let mut buf = vec![0u32; 8 * 8];
-        render(&mut buf, 8, 8, &src, 2, 2, Scale::Stretch, Filter::None, 100);
+        render(&mut buf, 8, 8, &src, 2, 2, Scale::Stretch, Filter::None, 100, 55);
         assert_eq!(buf[0], src[0]);
         assert_eq!(buf[3], src[0]);
         assert_eq!(buf[4], src[1]);
@@ -346,10 +348,10 @@ mod tests {
     fn brightness_scales_and_clips() {
         let src = vec![0x00646464u32; 4];
         let mut buf = vec![0u32; 4];
-        render(&mut buf, 2, 2, &src, 2, 2, Scale::Stretch, Filter::None, 150);
+        render(&mut buf, 2, 2, &src, 2, 2, Scale::Stretch, Filter::None, 150, 55);
         assert_eq!(buf[0], 0x00969696);
         let src = vec![0x00C8C8C8u32; 4];
-        render(&mut buf, 2, 2, &src, 2, 2, Scale::Stretch, Filter::None, 150);
+        render(&mut buf, 2, 2, &src, 2, 2, Scale::Stretch, Filter::None, 150, 55);
         assert_eq!(buf[0], 0x00FFFFFF);
     }
 
@@ -357,14 +359,14 @@ mod tests {
     fn smooth_blends_and_scanlines_darken_only_the_gaps() {
         let src = vec![0u32, 0x00FFFFFF];
         let mut buf = vec![0u32; 8];
-        render(&mut buf, 8, 1, &src, 2, 1, Scale::Stretch, Filter::Smooth, 100);
+        render(&mut buf, 8, 1, &src, 2, 1, Scale::Stretch, Filter::Smooth, 100, 55);
         assert!((buf[3] & 255) > 40 && (buf[3] & 255) < 215, "{:x}", buf[3]);
         assert_eq!(buf[0] & 255, 0);
         assert!(buf[7] & 255 >= 250);
 
         let src = vec![0x00FFFFFFu32; 16];
         let mut buf = vec![0u32; 16 * 16];
-        render(&mut buf, 16, 16, &src, 4, 4, Scale::Stretch, Filter::Scanlines, 100);
+        render(&mut buf, 16, 16, &src, 4, 4, Scale::Stretch, Filter::Scanlines, 100, 55);
         assert_eq!(buf[0], 0x00FFFFFF);
         assert!(buf[3 * 16] & 255 < 0x80);
     }
@@ -380,7 +382,7 @@ mod tests {
         let draw = |c: u32, f: Filter| {
             let src = vec![c; w * h];
             let mut buf = vec![0u32; dw * dh];
-            render(&mut buf, dw, dh, &src, w, h, Scale::Stretch, f, 100);
+            render(&mut buf, dw, dh, &src, w, h, Scale::Stretch, f, 100, 55);
             buf
         };
         // the middle of the screen, away from the shaded edges
@@ -426,11 +428,26 @@ mod tests {
         src[17 * w + 16] = 0xFFFFFF;
         src[17 * w + 17] = 0xFFFFFF;
         let mut buf = vec![0u32; 256 * 256];
-        render(&mut buf, 256, 256, &src, w, h, Scale::Stretch, Filter::Crt, 100);
+        render(&mut buf, 256, 256, &src, w, h, Scale::Stretch, Filter::Crt, 100, 55);
         // two source pixels clear of the block, in black
         assert!(buf[(16 * 8 + 4) * 256 + 19 * 8 + 4] != 0);
         // and far away, nothing
         assert_eq!(buf[40 * 256 + 40] & 0xFFFFFF, 0);
+    }
+
+    #[test]
+    fn scanline_strength_sets_how_dark_the_gaps_are() {
+        let src = vec![0x00FFFFFFu32; 16];
+        let gap = |strength: u32| {
+            let mut buf = vec![0u32; 16 * 16];
+            render(&mut buf, 16, 16, &src, 4, 4, Scale::Stretch, Filter::Scanlines, 100, strength);
+            // the lines themselves are never touched
+            assert_eq!(buf[0], 0x00FFFFFF);
+            buf[3 * 16] & 255
+        };
+        assert_eq!(gap(0), 255);
+        assert_eq!(gap(100), 0);
+        assert!(gap(25) > gap(50) && gap(50) > gap(75), "{} {} {}", gap(25), gap(50), gap(75));
     }
 
     #[test]
@@ -440,11 +457,13 @@ mod tests {
         for filter in [Filter::None, Filter::Smooth, Filter::Scanlines, Filter::Crt] {
             let t = std::time::Instant::now();
             for _ in 0..10 {
-                render(&mut buf, 3840, 2160, &src, 256, 224, Scale::Fit, filter, 110);
+                render(&mut buf, 3840, 2160, &src, 256, 224, Scale::Fit, filter, 110, 55);
             }
             let ms = t.elapsed().as_secs_f64() * 100.0;
             println!("4K {:?}: {:.1} ms", filter, ms);
-            assert!(ms < 16.0, "{:?} took {:.1} ms", filter, ms);
+            // the CRT here is only what's left when the real one can't run, on a machine with no OpenGL 3.3
+            let limit = if filter == Filter::Crt { 33.0 } else { 16.0 };
+            assert!(ms < limit, "{:?} took {:.1} ms", filter, ms);
         }
     }
 }

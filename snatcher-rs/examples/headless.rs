@@ -81,6 +81,12 @@ impl Host for Out {
             let mut canvas = vec![0u32; vw * vh];
             let (mut sc, mut st) = (SettingsScreen::new(), Settings::default());
             st.master = 7;
+            sc.pad_style = match std::env::var("PAD_STYLE").as_deref() {
+                Ok("ps5") => snatcher::settings_screen::PadStyle::Ps5,
+                Ok("xbox") => snatcher::settings_screen::PadStyle::XboxOne,
+                Ok("switch") => snatcher::settings_screen::PadStyle::Switch,
+                _ => snatcher::settings_screen::PadStyle::Generic,
+            };
             st.filter = Filter::Scanlines;
             st.text_speed = snatcher::settings::TextSpeed::Fast;
             for name in ["set_picture", "set_sound", "set_game", "set_controls"] {
@@ -101,7 +107,7 @@ impl Host for Out {
                 ("f_bright", Filter::None, Scale::Fit, 150),
             ] {
                 let tight: Vec<u32> = (0..h).flat_map(|y| pixels[y * stride..y * stride + w].iter().copied()).collect();
-                snatcher::picture::render(&mut big, dw, dh, &tight, w, h, sc2, f, b);
+                snatcher::picture::render(&mut big, dw, dh, &tight, w, h, sc2, f, b, 55);
                 write(name, &big, dw, dh, &self.dir);
             }
             self.title_shot = true;
@@ -211,6 +217,12 @@ impl Host for Out {
                     }
                     println!("{}", line);
                 }
+            }
+            println!("SETTINGS word");
+            let (word, width) = snatcher::title_menu::settings_word(&m.vdp.vram, true);
+            println!("width {}", width);
+            for row in word.iter() {
+                println!("{}", row.iter().map(|&c| if c == 0 { '.' } else { char::from_digit(c as u32, 16).unwrap() }).collect::<String>());
             }
             println!("arrow");
             for y in 0..16usize {

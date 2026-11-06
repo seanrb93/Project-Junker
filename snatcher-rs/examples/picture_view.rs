@@ -27,7 +27,7 @@ fn main() {
         _ => Filter::None,
     };
     let mut buf = vec![0u32; dw * dh];
-    render(&mut buf, dw, dh, &src, w, h, Scale::Fit, filter, a.get(6).and_then(|v| v.parse().ok()).unwrap_or(100));
+    render(&mut buf, dw, dh, &src, w, h, Scale::Fit, filter, a.get(6).and_then(|v| v.parse().ok()).unwrap_or(100), a.get(7).and_then(|v| v.parse().ok()).unwrap_or(55));
     let mut out = format!("P6\n{} {}\n255\n", dw, dh).into_bytes();
     for p in buf {
         out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);

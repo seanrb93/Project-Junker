@@ -2,6 +2,7 @@
 pub mod cpu;
 pub mod disc;
 pub mod game;
+pub mod gl_present;
 pub mod hw;
 pub mod picture;
 pub mod sched;

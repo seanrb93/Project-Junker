@@ -2,8 +2,8 @@
 //!
 //! Keys: arrows = D-pad, Z = A, X = B, C = C, Enter = Start, hold Tab = fast-forward, L = dialogue log, F1 = settings,
 //! Alt+Enter or F11 = fullscreen, Esc = leave fullscreen, or quit.
-//! Controllers: buttons by position, bottom = A, right = B, left = C; Start; right trigger = fast-forward;
-//! Back = dialogue log, hold it for settings. All of this can be changed on the settings screen.
+//! Controllers: buttons by position, left = A, right = B, bottom = C; Start; right trigger = fast-forward;
+//! Left shoulder = dialogue log, Back = settings. All of this can be changed on the settings screen.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -14,7 +14,8 @@ use snatcher::hw::Machine;
 use snatcher::picture;
 use snatcher::sched::{self, Host};
 use snatcher::settings::{ACTIONS, Action, Settings, TextSpeed};
-use snatcher::settings_screen::{Press, SettingsScreen};
+use snatcher::settings_screen::{PadStyle, Press, SettingsScreen};
+use snatcher::gl_present::GlPresenter;
 use snatcher::textlog::{self, TextLog};
 use snatcher::title_menu::TitleMenu;
 use std::collections::VecDeque;
@@ -164,6 +165,24 @@ fn pad_nav(st: PadState) -> u32 {
 struct Pads {
     open: Vec<*mut sdl::SDL_Gamepad>,
     countdown: u32,
+    /// the one a button was last pressed on, whose names the settings show
+    last_used: Option<*mut sdl::SDL_Gamepad>,
+}
+
+fn pad_style_of(t: sdl::SDL_GamepadType) -> PadStyle {
+    match t {
+        sdl::SDL_GAMEPAD_TYPE_XBOX360 => PadStyle::Xbox360,
+        sdl::SDL_GAMEPAD_TYPE_XBOXONE | sdl::SDL_GAMEPAD_TYPE_STEAM => PadStyle::XboxOne,
+        sdl::SDL_GAMEPAD_TYPE_PS3 => PadStyle::Ps3,
+        sdl::SDL_GAMEPAD_TYPE_PS4 => PadStyle::Ps4,
+        sdl::SDL_GAMEPAD_TYPE_PS5 => PadStyle::Ps5,
+        sdl::SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO
+        | sdl::SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
+        | sdl::SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
+        | sdl::SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR => PadStyle::Switch,
+        sdl::SDL_GAMEPAD_TYPE_GAMECUBE => PadStyle::GameCube,
+        _ => PadStyle::Generic,
+    }
 }
 
 impl Pads {
@@ -175,7 +194,7 @@ impl Pads {
                 return None;
             }
         }
-        Some(Pads { open: Vec::new(), countdown: 0 })
+        Some(Pads { open: Vec::new(), countdown: 0, last_used: None })
     }
 
     /// Opens newly connected controllers and lets go of unplugged ones, about once a second.
@@ -206,6 +225,13 @@ impl Pads {
         }
     }
 
+    /// Whose button names to show: the controller last used, or else the first connected.
+    fn style(&self) -> PadStyle {
+        let g = self.last_used.filter(|g| self.open.contains(g)).or(self.open.first().copied());
+        // SAFETY: an open controller
+        g.map_or(PadStyle::Generic, |g| pad_style_of(unsafe { sdl::SDL_GetGamepadType(g) }))
+    }
+
     /// The connected controllers' names, for the diagnostics log.
     fn names(&self) -> Vec<String> {
         self.open
@@ -233,6 +259,7 @@ impl Pads {
                 for (i, b) in PAD_BUTTONS.iter().enumerate() {
                     if sdl::SDL_GetGamepadButton(g, b.1) {
                         st.buttons |= 1 << i;
+                        self.last_used = Some(g);
                     }
                 }
                 // the left stick: down and right are positive
@@ -340,8 +367,7 @@ struct EmuHost {
     pad: u16,
     /// held until every button is up: whatever closed a screen mustn't also reach the game
     hold_pad: bool,
-    /// frames the log button has been held: a tap opens the log, a long hold the settings
-    log_button: LogButton,
+    log_button: bool,
     settings_button: bool,
     log: TextLog,
     settings: Settings,
@@ -361,45 +387,12 @@ struct Repeat {
     held: u32,
 }
 
-/// The log's button: a tap opens the log when let go, a long hold opens the settings.
-#[derive(Default)]
-struct LogButton {
-    held: u32,
-    /// this press has been used: nothing more comes of it until it's let go
-    spent: bool,
-}
-
-#[derive(PartialEq, Debug)]
-enum LogPress {
-    Log,
-    Settings,
-}
-
-impl LogButton {
-    const HOLD_FRAMES: u32 = 45;
-
-    fn step(&mut self, down: bool) -> Option<LogPress> {
-        if !down {
-            let tap = self.held > 0 && !self.spent;
-            self.held = 0;
-            self.spent = false;
-            return tap.then_some(LogPress::Log);
-        }
-        if self.spent {
-            return None;
-        }
-        self.held += 1;
-        if self.held == Self::HOLD_FRAMES {
-            self.spent = true;
-            return Some(LogPress::Settings);
-        }
-        None
-    }
-
-    /// The log has closed, perhaps by a press of this same button, which mustn't open it again when let go.
-    fn log_closed(&mut self) {
-        self.spent = true;
-    }
+/// A button going down: true once for each press, however long it's held. The log's button can close the log too, and
+/// is then still down when the game carries on, which this doesn't count as a new press.
+fn pressed(prev: &mut bool, down: bool) -> bool {
+    let fresh = down && !*prev;
+    *prev = down;
+    fresh
 }
 
 impl Repeat {
@@ -431,6 +424,8 @@ impl EmuHost {
         loop {
             let (_, st) = self.poll_input();
             let Some(mut screen) = self.screen.take() else { return };
+            // read here rather than when it opened: a controller can be plugged in, or picked up, with it open
+            screen.pad_style = self.pads.as_ref().map_or(PadStyle::Generic, Pads::style);
             let nav = self.shared.nav_keys.load(Ordering::Relaxed) | pad_nav(st);
             let mut changed = false;
             let mut closed = false;
@@ -647,19 +642,12 @@ impl Host for EmuHost {
         }
         self.show_game(pixels, w, h, stride);
         let (actions, _) = self.poll_input();
-        match self.log_button.step(actions & Action::Log.bit() != 0) {
-            Some(LogPress::Settings) => self.open_settings(),
-            Some(LogPress::Log) => {
-                self.log_viewer(pixels, w, h, stride);
-                self.log_button.log_closed();
-            }
-            None => {}
+        if pressed(&mut self.log_button, actions & Action::Log.bit() != 0) {
+            self.log_viewer(pixels, w, h, stride);
         }
-        let settings_button = actions & Action::Settings.bit() != 0;
-        if settings_button && !self.settings_button {
+        if pressed(&mut self.settings_button, actions & Action::Settings.bit() != 0) {
             self.open_settings();
         }
-        self.settings_button = settings_button;
         let fast = actions & Action::FastForward.bit() != 0;
         if self.fast_forward != fast {
             self.next_frame = Instant::now();
@@ -746,7 +734,11 @@ struct App {
     alt: bool,
     frame: Vec<u32>,
     window: Option<Rc<Window>>,
+    /// the way to draw, if OpenGL 3.3 is there; `surface` otherwise
+    gl: Option<GlPresenter>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
+    window_buffer: Vec<u32>,
+    told_crt_error: bool,
 }
 
 impl ApplicationHandler for App {
@@ -759,9 +751,19 @@ impl ApplicationHandler for App {
             .with_inner_size(LogicalSize::new(320 * 3, 224 * 3))
             .with_window_icon(Icon::from_resource(1, None).ok())
             .with_taskbar_icon(Icon::from_resource(1, None).ok());
-        let w = Rc::new(el.create_window(attrs).expect("window"));
-        let ctx = softbuffer::Context::new(w.clone()).expect("softbuffer");
-        self.surface = Some(softbuffer::Surface::new(&ctx, w.clone()).expect("surface"));
+        let w = match GlPresenter::create(el, attrs.clone()) {
+            Ok((w, gl)) => {
+                self.gl = Some(gl);
+                Rc::new(w)
+            }
+            Err(e) => {
+                self.report_gl_problem(&format!("no OpenGL 3.3: {}", e));
+                let w = Rc::new(el.create_window(attrs).expect("window"));
+                let ctx = softbuffer::Context::new(w.clone()).expect("softbuffer");
+                self.surface = Some(softbuffer::Surface::new(&ctx, w.clone()).expect("surface"));
+                w
+            }
+        };
         self.window = Some(w);
         if self.start_fullscreen {
             self.set_fullscreen(true);
@@ -877,14 +879,15 @@ impl App {
         }
     }
 
+    /// There's no console to say it on: left beside the settings, where it can be asked for.
+    fn report_gl_problem(&self, text: &str) {
+        let _ = std::fs::write(self.shared.ini_path.with_file_name("snatcher_crt_error.txt"), text);
+    }
+
     fn draw(&mut self) {
-        let (Some(win), Some(surf)) = (&self.window, &mut self.surface) else { return };
+        let Some(win) = &self.window else { return };
         let size = win.inner_size();
         let (Some(dw), Some(dh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
-        if surf.resize(dw, dh).is_err() {
-            return;
-        }
-        let Ok(mut buf) = surf.buffer_mut() else { return };
         // copy the picture and let go: the game thread needs this lock to deliver its next frame
         let (w, h) = {
             let v = self.shared.video.lock().unwrap();
@@ -892,11 +895,34 @@ impl App {
             self.frame.extend_from_slice(&v.pixels);
             (v.w, v.h)
         };
-        let (scale, filter, brightness) = {
+        let (scale, filter, brightness, scanlines, cable) = {
             let s = self.shared.settings.lock().unwrap();
-            (s.scale, s.filter, s.brightness)
+            (s.scale, s.filter, s.brightness, s.scanlines, s.cable)
         };
-        picture::render(&mut buf, dw.get() as usize, dh.get() as usize, &self.frame, w, h, scale, filter, brightness);
+        let (dw_u, dh_u) = (dw.get() as usize, dh.get() as usize);
+        if let Some(gl) = &mut self.gl {
+            let r = picture::layout(scale, dw_u, dh_u, w.max(1), h.max(1));
+            gl.cable = cable.shader_value();
+            let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && r.w > 0 && r.h > 0 && gl.crt_ready() && gl.show_crt(&self.frame, w, h, r, dw_u, dh_u, brightness);
+            if !crt_drawn {
+                self.window_buffer.resize(dw_u * dh_u, 0);
+                picture::render(&mut self.window_buffer, dw_u, dh_u, &self.frame, w, h, scale, filter, brightness, scanlines);
+                gl.show_buffer(&self.window_buffer, dw_u, dh_u);
+            }
+            if let Some(e) = gl.crt_error.clone() {
+                if !self.told_crt_error {
+                    self.told_crt_error = true;
+                    self.report_gl_problem(&e);
+                }
+            }
+            return;
+        }
+        let Some(surf) = &mut self.surface else { return };
+        if surf.resize(dw, dh).is_err() {
+            return;
+        }
+        let Ok(mut buf) = surf.buffer_mut() else { return };
+        picture::render(&mut buf, dw_u, dh_u, &self.frame, w, h, scale, filter, brightness, scanlines);
         let _ = buf.present();
     }
 }
@@ -1095,12 +1121,12 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: LogButton::default(), settings_button: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, fast_forward_speed });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, fast_forward_speed });
             sched::run(machine, host);
         })
         .expect("game thread");
 
-    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, alt: false, frame: Vec::new(), window: None, surface: None };
+    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), told_crt_error: false };
     let _ = event_loop.run_app(&mut app);
     drop(stream);
     std::process::exit(0);
@@ -1146,13 +1172,14 @@ mod tests {
                 (sdl::SDL_GAMEPAD_BUTTON_DPAD_LEFT, 2),
                 (sdl::SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 3),
                 (sdl::SDL_GAMEPAD_BUTTON_EAST, 4),
-                (sdl::SDL_GAMEPAD_BUTTON_WEST, 5),
-                (sdl::SDL_GAMEPAD_BUTTON_SOUTH, 6),
+                (sdl::SDL_GAMEPAD_BUTTON_SOUTH, 5),
+                (sdl::SDL_GAMEPAD_BUTTON_WEST, 6),
                 (sdl::SDL_GAMEPAD_BUTTON_START, 7),
             ] {
                 assert_eq!(press(&mut pads, b), 1 << bit, "button {}", b.0);
             }
-            assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_BACK), Action::Log.bit());
+            assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), Action::Log.bit());
+            assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_BACK), Action::Settings.bit());
             assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), 0, "nothing is bound to it");
 
             let tilt = |pads: &mut Pads, a: sdl::SDL_GamepadAxis, v: i16| {
@@ -1182,40 +1209,27 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_log_with_its_own_button_stays_closed() {
-        let mut b = LogButton::default();
-        // tap: opens as it's let go
-        assert_eq!(b.step(true), None);
-        assert_eq!(b.step(false), Some(LogPress::Log));
-        // the log's own loop saw a fresh press of the button and closed, with the button still down
-        b.log_closed();
-        for _ in 0..3 {
-            assert_eq!(b.step(true), None);
-        }
-        assert_eq!(b.step(false), None, "the press that closed the log opened it again");
-        // and the next tap is an ordinary one
-        assert_eq!(b.step(true), None);
-        assert_eq!(b.step(false), Some(LogPress::Log));
-        // closed some other way, nothing held: the same
-        b.log_closed();
-        assert_eq!(b.step(false), None);
-        assert_eq!(b.step(true), None);
-        assert_eq!(b.step(false), Some(LogPress::Log));
+    fn each_controller_type_gets_its_names() {
+        assert_eq!(pad_style_of(sdl::SDL_GAMEPAD_TYPE_PS5), PadStyle::Ps5);
+        assert_eq!(pad_style_of(sdl::SDL_GAMEPAD_TYPE_XBOXONE), PadStyle::XboxOne);
+        assert_eq!(pad_style_of(sdl::SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR), PadStyle::Switch);
+        assert_eq!(pad_style_of(sdl::SDL_GAMEPAD_TYPE_STANDARD), PadStyle::Generic);
+        assert_eq!(pad_style_of(sdl::SDL_GAMEPAD_TYPE_UNKNOWN), PadStyle::Generic);
     }
 
     #[test]
-    fn holding_the_log_button_opens_the_settings_once() {
-        let mut b = LogButton::default();
-        let mut opened = 0;
-        for _ in 0..200 {
-            match b.step(true) {
-                Some(LogPress::Settings) => opened += 1,
-                Some(LogPress::Log) => panic!(),
-                None => {}
-            }
-        }
-        assert_eq!(opened, 1);
-        assert_eq!(b.step(false), None);
+    fn a_press_counts_once_and_closing_the_log_with_its_button_stays_closed() {
+        let mut prev = false;
+        // opens on the way down, once, however long it's held
+        assert!(pressed(&mut prev, true));
+        assert!(!pressed(&mut prev, true));
+        assert!(!pressed(&mut prev, false));
+        // the log's own loop saw the press that closes it; carrying on with it still down opens nothing
+        prev = true;
+        assert!(!pressed(&mut prev, true));
+        assert!(!pressed(&mut prev, false));
+        // and the next press is an ordinary one
+        assert!(pressed(&mut prev, true));
     }
 
     #[test]
@@ -1223,11 +1237,11 @@ mod tests {
         let mut s = Settings::default();
         let south = PadState { buttons: pad_button_bit("South"), stick: 0 };
         let north = PadState { buttons: pad_button_bit("North"), stick: 0 };
-        assert_eq!(pad_actions(south, &s), Action::Blaster.bit());
+        assert_eq!(pad_actions(south, &s), Action::Select.bit());
         assert_eq!(pad_actions(north, &s), 0);
-        s.pads[Action::Blaster.index()] = "North".into();
+        s.pads[Action::Select.index()] = "North".into();
         assert_eq!(pad_actions(south, &s), 0);
-        assert_eq!(pad_actions(north, &s), Action::Blaster.bit());
+        assert_eq!(pad_actions(north, &s), Action::Select.bit());
         // the screen's own controls don't move
         assert_eq!(pad_nav(south), NAV_CONFIRM);
         // names round trip, triggers included

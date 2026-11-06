@@ -12,6 +12,30 @@ pub enum Scale {
     Stretch,
 }
 
+/// What the CRT filter's console is plugged into the TV with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cable {
+    Rf,
+    Composite,
+    SVideo,
+    Rgb,
+    /// the game as seen on a TV programme, from a studio through the antenna
+    TvShow,
+}
+
+impl Cable {
+    /// The number the shaders know it by.
+    pub fn shader_value(self) -> f32 {
+        match self {
+            Cable::Rf => 0.0,
+            Cable::Composite => 1.0,
+            Cable::SVideo => 2.0,
+            Cable::Rgb => 3.0,
+            Cable::TvShow => 4.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Filter {
     None,
@@ -90,7 +114,9 @@ impl Action {
 
 /// In `Action` order.
 pub const DEFAULT_KEYS: [&str; 11] = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyX", "KeyC", "KeyZ", "Enter", "KeyL", "Tab", "F1"];
-pub const DEFAULT_PADS: [&str; 11] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "West", "South", "Start", "Back", "RightTrigger", "None"];
+pub const DEFAULT_PADS: [&str; 11] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "South", "West", "Start", "LeftShoulder", "RightTrigger", "Back"];
+/// The defaults before `pad_layout = 2`. A file with exactly these, and no `pad_layout`, never chose them, so it gets the new ones.
+const FIRST_DEFAULT_PADS: [&str; 11] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "West", "South", "Start", "Back", "RightTrigger", "None"];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
@@ -104,6 +130,9 @@ pub struct Settings {
     pub filter: Filter,
     /// percent
     pub brightness: u32,
+    /// percent: how dark the gaps between the Scanlines filter's lines are
+    pub scanlines: u32,
+    pub cable: Cable,
     pub fullscreen: bool,
     // sound, 0 to 10
     pub master: u32,
@@ -130,6 +159,8 @@ impl Default for Settings {
             scale: Scale::Fit,
             filter: Filter::None,
             brightness: 100,
+            scanlines: 55,
+            cable: Cable::Composite,
             fullscreen: false,
             master: 10,
             cd_music: 10,
@@ -152,6 +183,15 @@ fn scale_name(s: Scale) -> &'static str {
         Scale::Stretch => "stretch",
     }
 }
+fn cable_name(c: Cable) -> &'static str {
+    match c {
+        Cable::Rf => "rf",
+        Cable::Composite => "composite",
+        Cable::SVideo => "s-video",
+        Cable::Rgb => "rgb",
+        Cable::TvShow => "tv-show",
+    }
+}
 fn filter_name(f: Filter) -> &'static str {
     match f {
         Filter::None => "none",
@@ -172,6 +212,7 @@ impl Settings {
     /// Anything missing or unreadable keeps its default.
     pub fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
+        let mut pad_layout = 1;
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -181,6 +222,7 @@ impl Settings {
             let (k, v) = (k.trim(), v.trim());
             let num = |cur: u32, lo: u32, hi: u32| v.parse().unwrap_or(cur).clamp(lo, hi);
             match k {
+                "pad_layout" => pad_layout = v.parse().unwrap_or(pad_layout),
                 "load_speed" => s.load_speed = num(s.load_speed, 1, 16),
                 "pause_on_focus_loss" => s.pause_on_focus_loss = v.parse().unwrap_or(s.pause_on_focus_loss),
                 "fast_forward_speed" => s.fast_forward_speed = num(s.fast_forward_speed, 2, 32),
@@ -203,6 +245,17 @@ impl Settings {
                     }
                 }
                 "brightness" => s.brightness = num(s.brightness, 50, 150),
+                "scanlines" => s.scanlines = num(s.scanlines, 0, 100),
+                "cable" => {
+                    s.cable = match v {
+                        "rf" => Cable::Rf,
+                        "composite" => Cable::Composite,
+                        "s-video" => Cable::SVideo,
+                        "rgb" => Cable::Rgb,
+                        "tv-show" => Cable::TvShow,
+                        _ => s.cable,
+                    }
+                }
                 "fullscreen" => s.fullscreen = v.parse().unwrap_or(s.fullscreen),
                 "volume_master" => s.master = num(s.master, 0, 10),
                 "volume_cd_music" => s.cd_music = num(s.cd_music, 0, 10),
@@ -231,11 +284,14 @@ impl Settings {
                 }
             }
         }
+        if pad_layout < 2 && s.pads == FIRST_DEFAULT_PADS {
+            s.pads = DEFAULT_PADS.map(String::from);
+        }
         s
     }
 
     pub fn to_text(&self) -> String {
-        let mut o = String::from("# Snatcher settings. Most of these are on the settings screen (F1, or hold the controller's Back button).\n# Delete this file to get the defaults back.\n\n");
+        let mut o = String::from("# Snatcher settings. Most of these are on the settings screen (F1, or the controller's Back button, which is Create on PlayStation and Minus on Switch).\n# Delete this file to get the defaults back.\n\n");
         o += "# How many times faster than a real CD drive data loads (1 = as on the console).\n";
         o += &format!("load_speed = {}\n", self.load_speed);
         o += "# Stop the game while its window isn't the active one.\n";
@@ -244,13 +300,14 @@ impl Settings {
         o += &format!("fast_forward_speed = {}\n", self.fast_forward_speed);
         o += "# Follow the display's refresh when it's a multiple of the game's 59.92 Hz, such as 60, 120 or 240 Hz.\n";
         o += &format!("follow_display = {}\n\n", self.follow_display);
-        o += &format!("scale = {}\nfilter = {}\nbrightness = {}\nfullscreen = {}\n\n", scale_name(self.scale), filter_name(self.filter), self.brightness, self.fullscreen);
+        o += &format!("scale = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\n\n", scale_name(self.scale), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen);
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
         o += &format!("text_speed = {}\n\n", text_name(self.text_speed));
         for a in ACTIONS {
             o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
         }
+        o += "\npad_layout = 2\n";
         for a in ACTIONS {
             o += &format!("pad.{} = {}\n", a.ini_name(), self.pads[a.index()]);
         }
@@ -328,6 +385,32 @@ mod tests {
         assert_eq!(Action::Start.bit(), 128);
         assert_eq!(DEFAULT_KEYS[Action::Blaster.index()], "KeyZ");
         assert_eq!(DEFAULT_PADS[Action::Cancel.index()], "East");
+        assert_eq!(DEFAULT_PADS[Action::Select.index()], "South");
+        assert_eq!(DEFAULT_PADS[Action::Blaster.index()], "West");
+        assert_eq!(DEFAULT_PADS[Action::Log.index()], "LeftShoulder");
+        assert_eq!(DEFAULT_PADS[Action::Settings.index()], "Back");
         assert_eq!(Settings::gain(10), 1.0);
     }
+
+    #[test]
+    fn a_file_with_the_old_default_buttons_gets_the_new_ones_but_a_choice_stays() {
+        let file = |layout: &str, blaster: &str| {
+            let mut t = String::from(layout);
+            for a in ACTIONS {
+                t += &format!("pad.{} = {}\n", a.ini_name(), if a == Action::Blaster { blaster } else { FIRST_DEFAULT_PADS[a.index()] });
+            }
+            Settings::parse(&t)
+        };
+        // never touched: moved on
+        assert_eq!(file("", "South").pads, DEFAULT_PADS.map(String::from));
+        // one button changed by hand: all left alone
+        let kept = file("", "North");
+        assert_eq!(kept.pads[Action::Blaster.index()], "North");
+        assert_eq!(kept.pads[Action::Log.index()], "Back");
+        // the old layout picked since: left alone, and still so after saving and loading
+        let picked = file("pad_layout = 2\n", "South");
+        assert_eq!(picked.pads, FIRST_DEFAULT_PADS.map(String::from));
+        assert_eq!(Settings::parse(&picked.to_text()).pads, FIRST_DEFAULT_PADS.map(String::from));
+    }
+
 }

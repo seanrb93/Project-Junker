@@ -58,47 +58,64 @@ fn word(vram: &[u8], tiles: [usize; 3]) -> Word {
     w
 }
 
-/// The line's pixels as colour indexes, and how wide it came out.
+/// Whether a colour is the face of a letter rather than its shadow, in either of the words' palettes.
+fn is_face(c: u8) -> bool {
+    c == 1 || c >= 12
+}
+
+/// Where the game's own words start their first letter, and the one clear column it leaves between letters' faces.
+const WORD_LEFT: usize = 2;
+const LETTER_GAP: usize = 1;
+
+/// Copies one letter, given the columns of its face, to `x`, and returns where the next one goes. A letter's shadow
+/// falls to its right, under the next letter's face, so faces always win and a shadow never overwrites anything.
+fn put_letter(out: &mut Word, x: usize, from: &Word, first: usize, last: usize) -> usize {
+    const SHADOW_REACH: usize = 3;
+    for row in 0..16 {
+        for col in first..=(last + SHADOW_REACH).min(95) {
+            let c = from[row][col];
+            let to = x + col - first;
+            if c == 0 || to >= 96 {
+                continue;
+            }
+            if col <= last && is_face(c) {
+                out[row][to] = c;
+            } else if !is_face(c) && out[row][to] == 0 {
+                out[row][to] = c;
+            }
+        }
+    }
+    x + last - first + 1 + LETTER_GAP
+}
+
+/// The line's pixels as colour indexes, and how wide it came out. Letters are spaced as the game spaces its own: that's
+/// measured between faces, as the columns they're cut from also hold bits of their neighbours' shadows.
 pub fn settings_word(vram: &[u8], lit: bool) -> (Word, usize) {
     let cont = word(vram, if lit { CONTINUE_LIT } else { CONTINUE_DIM });
     let new = word(vram, if lit { NEW_GAME_LIT } else { NEW_GAME_DIM });
+    let mut drawn_s = [[0u8; 96]; 16];
+    for (row, line) in S_LIT.iter().enumerate() {
+        for (i, ch) in line.bytes().enumerate() {
+            drawn_s[row + 4][i] = match ch {
+                b'.' => 0,
+                b'd' => if lit { 13 } else { 12 },
+                b'e' => if lit { 14 } else { 15 },
+                d => d - b'0',
+            };
+        }
+    }
     let mut out = [[0u8; 96]; 16];
-    let mut x = 0;
-    let s = |out: &mut Word, x: &mut usize| {
-        for (row, line) in S_LIT.iter().enumerate() {
-            for (i, ch) in line.bytes().enumerate() {
-                let c = match ch {
-                    b'.' => 0,
-                    b'd' => if lit { 13 } else { 12 },
-                    b'e' => if lit { 14 } else { 15 },
-                    d => d - b'0',
-                };
-                if c != 0 {
-                    out[row + 4][*x + i] = c;
-                }
-            }
-        }
-        *x += 10;
-    };
-    let letter = |out: &mut Word, x: &mut usize, from: &Word, a: usize, b: usize| {
-        for row in 0..16 {
-            for col in a..b {
-                if from[row][col] != 0 && *x + col - a < 96 {
-                    out[row][*x + col - a] = from[row][col];
-                }
-            }
-        }
-        *x += b - a - 1; // the letters as cut bring their own gap, a little wide once S is among them
-    };
-    s(&mut out, &mut x);
-    letter(&mut out, &mut x, &new, 14, 25); // E, of NEW
-    letter(&mut out, &mut x, &cont, 33, 44); // T
-    letter(&mut out, &mut x, &cont, 33, 44); // T
-    letter(&mut out, &mut x, &cont, 44, 50); // I
-    letter(&mut out, &mut x, &cont, 50, 62); // N
-    letter(&mut out, &mut x, &new, 44, 55); // G
-    s(&mut out, &mut x);
-    (out, x)
+    let mut x = WORD_LEFT;
+    x = put_letter(&mut out, x, &drawn_s, 1, 10);
+    x = put_letter(&mut out, x, &new, 14, 22); // E, of NEW
+    x = put_letter(&mut out, x, &cont, 34, 42); // T
+    x = put_letter(&mut out, x, &cont, 34, 42); // T
+    x = put_letter(&mut out, x, &cont, 44, 48); // I
+    x = put_letter(&mut out, x, &cont, 50, 60); // N
+    x = put_letter(&mut out, x, &new, 44, 52); // G
+    x = put_letter(&mut out, x, &drawn_s, 1, 10);
+    // with room for the last shadow
+    (out, (x + 3).min(96))
 }
 
 /// What the menu is doing, seen once a frame.
@@ -337,7 +354,47 @@ mod tests {
         let (lit, width) = settings_word(&vram, true);
         let (dim, _) = settings_word(&vram, false);
         assert!(width <= 96, "{}", width);
-        assert_eq!(lit[4][3], 13);
-        assert_eq!(dim[4][3], 12);
+        assert_eq!(lit[4][4], 13);
+        assert_eq!(dim[4][4], 12);
+    }
+
+    #[test]
+    fn letters_are_spaced_evenly_and_start_where_the_games_words_do() {
+        // every cell of the game's words solid, so each letter comes out as a block of its cut's width
+        let mut vram = vec![0u8; 0x10000];
+        for t0 in [CONTINUE_LIT, NEW_GAME_LIT] {
+            for t in t0 {
+                vram[t * 32..(t + 8) * 32].fill(0xDD);
+            }
+        }
+        let (w, width) = settings_word(&vram, true);
+        let row = &w[9];
+        // the S's stem, on a row it's on, is where C and N start
+        assert_eq!(w[8][3], 14);
+        // one clear column after each letter, between faces of E, T, T, I, N, G and the last S
+        for (first, last) in [(13, 21), (23, 31), (33, 41), (43, 47), (49, 59), (61, 69)] {
+            assert!(is_face(row[first]) && is_face(row[last]), "{}..{}", first, last);
+            assert!(!is_face(row[first - 1]), "before {}", first);
+            assert!(!is_face(row[last + 1]), "after {}", last);
+        }
+        assert!(width >= 80 && width <= 96, "{}", width);
+    }
+
+    #[test]
+    fn a_shadow_never_marks_the_next_letter() {
+        let mut from = [[0u8; 96]; 16];
+        // a face, its shadow right after, and the next letter's face inside the shadow's reach
+        from[5][10] = 13;
+        from[5][11] = 3;
+        from[5][12] = 14;
+        let mut out = [[0u8; 96]; 16];
+        let next = put_letter(&mut out, 0, &from, 10, 10);
+        assert_eq!(next, 2);
+        assert_eq!(&out[5][..3], &[13, 3, 0]);
+        // and a face already there stays
+        let mut out = [[0u8; 96]; 16];
+        out[5][1] = 14;
+        put_letter(&mut out, 0, &from, 10, 10);
+        assert_eq!(out[5][1], 14);
     }
 }
