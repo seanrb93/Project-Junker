@@ -39,6 +39,7 @@ enum Item {
     Mono,
     MuteBackground,
     TextSpeed,
+    MouseAim,
     Bind(Action),
     Reset,
     Close,
@@ -86,7 +87,7 @@ fn items(p: Page, filter: Filter) -> Vec<Item> {
             v.extend([Item::Brightness, Item::Fullscreen]);
         },
         Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
-        Page::Game => v.push(Item::TextSpeed),
+        Page::Game => v.extend([Item::TextSpeed, Item::MouseAim]),
         Page::Controls => v.extend(ACTIONS.map(Item::Bind)),
     }
     v.extend([Item::Reset, Item::Close]);
@@ -336,6 +337,10 @@ impl SettingsScreen {
                 s.text_speed = cycle(&[TextSpeed::Normal, TextSpeed::Fast, TextSpeed::Instant], s.text_speed, dir);
                 true
             }
+            Item::MouseAim => {
+                s.mouse_aim = !s.mouse_aim;
+                true
+            }
             Item::Bind(_) | Item::Reset | Item::Close => false,
         }
     }
@@ -360,7 +365,10 @@ impl SettingsScreen {
                 s.mono = d.mono;
                 s.mute_in_background = d.mute_in_background;
             }
-            Page::Game => s.text_speed = d.text_speed,
+            Page::Game => {
+                s.text_speed = d.text_speed;
+                s.mouse_aim = d.mouse_aim;
+            }
             Page::Controls => {
                 s.keys = DEFAULT_KEYS.map(String::from);
                 s.pads = DEFAULT_PADS.map(String::from);
@@ -433,6 +441,7 @@ impl SettingsScreen {
                 TextSpeed::Instant => "Instant",
             }
             .to_string(),
+            Item::MouseAim => onoff(s.mouse_aim),
             Item::Bind(a) => format!("{} / {}", key_label(&s.keys[a.index()]), pad_label(&s.pads[a.index()], self.pad_style)),
             Item::Reset | Item::Close => String::new(),
         }
@@ -455,6 +464,7 @@ impl SettingsScreen {
             Item::Mono => "Sound".into(),
             Item::MuteBackground => "Background mute".into(),
             Item::TextSpeed => "Text speed".into(),
+            Item::MouseAim => "Aim with mouse".into(),
             Item::Bind(a) => a.label().into(),
             Item::Reset => "Reset to Default".into(),
             Item::Close => "Close".into(),
@@ -645,6 +655,20 @@ mod tests {
             assert_eq!(Settings::parse(&s.to_text()).cable, want);
         }
         assert_eq!(Cable::Rgb.shader_value(), 3.0);
+    }
+
+    #[test]
+    fn mouse_aim_toggles_is_saved_and_resets() {
+        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        go_to(&mut sc, &mut s, Page::Game);
+        select(&mut sc, &s, Item::MouseAim);
+        assert!(!s.mouse_aim);
+        assert!(sc.press(Press::Right, &mut s).changed);
+        assert!(s.mouse_aim);
+        assert!(Settings::parse(&s.to_text()).mouse_aim);
+        select(&mut sc, &s, Item::Reset);
+        sc.press(Press::Confirm, &mut s);
+        assert!(!s.mouse_aim);
     }
 
     #[test]

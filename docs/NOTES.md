@@ -110,6 +110,6 @@ Settings (`src/settings.rs`, `settings_screen.rs`, `picture.rs`): the game's opt
 ## Known departures from the console
 - `$364` (BIOS license/logo screen shown before the game) isn't reproduced: it is firmware, and no BIOS is used. The game starts at `$FF0584`.
 - `jmp $28C` (leave for the BIOS menu) restarts the game.
-- No RAM cartridge (behaves as a console with none). No Justifier light gun: its level 2 handler at `$FF148A` and the H/V counter aren't modelled.
+- No RAM cartridge (behaves as a console with none). No real Justifier light gun: its level 2 handler at `$FF148A` and the H/V counter aren't modelled. "Aim with mouse" puts a `LightGun` in port 2 that identifies as the game's type 1 device and answers its buttons, and `port2_position_body` stores the counters the handler would have, from the mouse. The one white frame on the trigger is left out, as nothing needs it to see by.
 - `$FF0000` security data isn't checked. BRM is the semantic store, so `.sav` isn't a raw backup RAM image.
 - Timing of translated code is per bus access, not per instruction: frame-exact equality with the original isn't expected or tested; state equality per routine is.

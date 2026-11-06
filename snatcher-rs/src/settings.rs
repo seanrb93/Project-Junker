@@ -144,6 +144,8 @@ pub struct Settings {
     pub mute_in_background: bool,
     // game
     pub text_speed: TextSpeed,
+    /// shooting sections by the mouse, as with the light gun
+    pub mouse_aim: bool,
     // controls, in `Action` order
     pub keys: [String; 11],
     pub pads: [String; 11],
@@ -170,6 +172,7 @@ impl Default for Settings {
             mono: false,
             mute_in_background: false,
             text_speed: TextSpeed::Normal,
+            mouse_aim: false,
             keys: DEFAULT_KEYS.map(String::from),
             pads: DEFAULT_PADS.map(String::from),
         }
@@ -264,6 +267,7 @@ impl Settings {
                 "output_filter" => s.output_filter = v.parse().unwrap_or(s.output_filter),
                 "mono" => s.mono = v.parse().unwrap_or(s.mono),
                 "mute_in_background" => s.mute_in_background = v.parse().unwrap_or(s.mute_in_background),
+                "mouse_aim" => s.mouse_aim = v.parse().unwrap_or(s.mouse_aim),
                 "text_speed" => {
                     s.text_speed = match v {
                         "fast" => TextSpeed::Fast,
@@ -303,7 +307,7 @@ impl Settings {
         o += &format!("scale = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\n\n", scale_name(self.scale), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen);
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
-        o += &format!("text_speed = {}\n\n", text_name(self.text_speed));
+        o += &format!("text_speed = {}\nmouse_aim = {}\n\n", text_name(self.text_speed), self.mouse_aim);
         for a in ACTIONS {
             o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
         }

@@ -23,6 +23,7 @@ struct Out {
     log: snatcher::textlog::TextLog,
     log_view: Option<u32>,
     title_test: bool,
+    gun_prev: (u8, u16, u16, u8, u8, u8, u16, u16),
     title: snatcher::title_menu::TitleMenu,
     title_prev: (bool, bool, u16),
     settings_view: Option<u32>,
@@ -172,6 +173,23 @@ impl Host for Out {
         }
     }
     fn inspect(&mut self, m: &mut Machine) {
+        if let Ok(v) = std::env::var("MOUSE_GUN") {
+            let (x, y) = v.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).unwrap();
+            let p = self.script.iter().filter(|(f, _, h)| self.frame >= *f && self.frame < *f + *h).fold(0, |a, (_, b, _)| a | b);
+            m.prg_ram[0x78B9] = 1;
+            if std::env::var("GUN_FORCE").is_ok() {
+                m.prg_ram[0x7971] = 1;
+            }
+            m.prg_ram[0x7988] = 0;
+            m.prg_ram[0x7989] = 0;
+            m.gun = Some(snatcher::hw::LightGun { x, y, trigger: p & 32 != 0, second: p & 64 != 0 });
+            let w = |a: usize| u16::from_be_bytes([m.prg_ram[a], m.prg_ram[a + 1]]);
+            let st = (m.prg_ram[0x7983], w(0x7972), w(0x7970), m.prg_ram[0x7985], m.prg_ram[0x798A], m.prg_ram[0x798B], w(0x7900), w(0x78F8));
+            if st != self.gun_prev {
+                println!("gun f{} 7983={} 7972={} 7970={} 7985={:02x} aim {:02x},{:02x} cell {} blaster {} shots {}", self.frame, st.0, st.1, st.2, st.3, st.4, st.5, st.6, st.7, w(0x7908));
+                self.gun_prev = st;
+            }
+        }
         if self.title_test {
             self.title.observe(m);
             let w = |a: usize| u16::from_be_bytes([m.prg_ram[a], m.prg_ram[a + 1]]);
@@ -322,12 +340,15 @@ fn main() {
             }
         }
     }
-    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), title_test: std::env::var("TITLE_TEST").is_ok(), title: Default::default(), title_prev: (false, false, 0), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), settings_view: std::env::var("SETTINGS_VIEW").ok().and_then(|v| v.parse().ok()), title_shot: false, backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())) };
+    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), gun_prev: Default::default(), title_test: std::env::var("TITLE_TEST").is_ok(), title: Default::default(), title_prev: (false, false, 0), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), settings_view: std::env::var("SETTINGS_VIEW").ok().and_then(|v| v.parse().ok()), title_shot: false, backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())) };
     let mut m = Machine::new(Some(Disc::open(Path::new(&a[1])).unwrap()));
     if let Some(v) = std::env::var("LOAD_SPEED").ok().and_then(|v| v.parse().ok()) {
         m.cd.load_speed = v;
     }
     m.skip_options = std::env::var("SKIP_OPTIONS").is_ok();
+    if std::env::var("MOUSE_GUN").is_ok() {
+        m.gun = Some(Default::default());
+    }
     if let Some(v) = std::env::var("TEXT_SPEED").ok().and_then(|v| v.parse().ok()) {
         m.text_speed = v;
     }

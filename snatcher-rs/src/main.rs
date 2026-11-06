@@ -27,7 +27,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
@@ -56,6 +56,10 @@ struct Shared {
     video: Mutex<Video>,
     /// bindable actions held on the keyboard, one bit per `Action`
     keys: AtomicU32,
+    /// where the mouse is on the picture, x and y a byte each
+    mouse_at: AtomicU32,
+    /// bit 0 left button, bit 1 right
+    mouse_buttons: AtomicU32,
     /// keys the settings screen always answers to, whatever is bound: see `NAV_*`
     nav_keys: AtomicU32,
     settings: Mutex<Settings>,
@@ -417,83 +421,108 @@ impl EmuHost {
         (self.shared.keys.load(Ordering::Relaxed) | pad_actions(st, &self.settings), st)
     }
 
-    /// One step of the settings screen. Stays here while the game is stopped; on the sound page the game runs
-    /// on behind it, so the volumes can be heard.
+    /// One step of the settings screen, once a game frame. The game runs on behind it with no buttons reaching it, so
+    /// that its music and voices carry on and changes to the volumes can be heard.
     fn settings_step(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
         let mut canvas = vec![0u32; textlog::VIEW_W * textlog::VIEW_H];
-        loop {
-            let (_, st) = self.poll_input();
-            let Some(mut screen) = self.screen.take() else { return };
-            // read here rather than when it opened: a controller can be plugged in, or picked up, with it open
-            screen.pad_style = self.pads.as_ref().map_or(PadStyle::Generic, Pads::style);
-            let nav = self.shared.nav_keys.load(Ordering::Relaxed) | pad_nav(st);
-            let mut changed = false;
-            let mut closed = false;
-            if screen.capturing.is_some() {
-                self.shared.capturing.store(true, Ordering::Relaxed);
-                let key = self.shared.captured_key.lock().unwrap().take();
-                let fresh = st.buttons & !self.pad_prev;
-                if let Some(k) = key {
-                    if k == "Escape" {
-                        screen.capturing = None;
-                    } else {
-                        changed = screen.captured_key(&k, &mut self.settings);
-                    }
-                } else if fresh != 0 {
-                    changed = screen.captured_pad(pad_button_name(fresh.trailing_zeros()), &mut self.settings);
+        let (_, st) = self.poll_input();
+        let Some(mut screen) = self.screen.take() else { return };
+        // read here rather than when it opened: a controller can be plugged in, or picked up, with it open
+        screen.pad_style = self.pads.as_ref().map_or(PadStyle::Generic, Pads::style);
+        let nav = self.shared.nav_keys.load(Ordering::Relaxed) | pad_nav(st);
+        let mut changed = false;
+        let mut closed = false;
+        if screen.capturing.is_some() {
+            self.shared.capturing.store(true, Ordering::Relaxed);
+            let key = self.shared.captured_key.lock().unwrap().take();
+            let fresh = st.buttons & !self.pad_prev;
+            if let Some(k) = key {
+                if k == "Escape" {
+                    screen.capturing = None;
+                } else {
+                    changed = screen.captured_key(&k, &mut self.settings);
                 }
-                if screen.capturing.is_none() {
-                    self.shared.capturing.store(false, Ordering::Relaxed);
-                    // what was just bound is still down: it mustn't count as a press on the screen
-                    self.nav_prev = u32::MAX;
-                }
-            } else {
-                let fresh = nav & !self.nav_prev;
-                let mut presses = Vec::new();
-                for (i, (bit, p)) in [(NAV_UP, Press::Up), (NAV_DOWN, Press::Down), (NAV_LEFT, Press::Left), (NAV_RIGHT, Press::Right)].into_iter().enumerate() {
-                    if self.nav_repeat[i].fire(nav & bit != 0 && (self.nav_prev != u32::MAX)) {
-                        presses.push(p);
-                    }
-                }
-                if self.nav_prev != u32::MAX && fresh & NAV_CONFIRM != 0 {
-                    presses.push(Press::Confirm);
-                }
-                if self.nav_prev != u32::MAX && fresh & NAV_BACK != 0 {
-                    presses.push(Press::Back);
-                }
-                for p in presses {
-                    let o = screen.press(p, &mut self.settings);
-                    changed |= o.changed;
-                    closed |= o.closed;
+            } else if fresh != 0 {
+                changed = screen.captured_pad(pad_button_name(fresh.trailing_zeros()), &mut self.settings);
+            }
+            if screen.capturing.is_none() {
+                self.shared.capturing.store(false, Ordering::Relaxed);
+                // what was just bound is still down: it mustn't count as a press on the screen
+                self.nav_prev = u32::MAX;
+            }
+        } else {
+            let fresh = nav & !self.nav_prev;
+            let mut presses = Vec::new();
+            for (i, (bit, p)) in [(NAV_UP, Press::Up), (NAV_DOWN, Press::Down), (NAV_LEFT, Press::Left), (NAV_RIGHT, Press::Right)].into_iter().enumerate() {
+                if self.nav_repeat[i].fire(nav & bit != 0 && (self.nav_prev != u32::MAX)) {
+                    presses.push(p);
                 }
             }
-            self.nav_prev = if self.nav_prev == u32::MAX && nav != 0 { u32::MAX } else { nav };
-            self.pad_prev = st.buttons;
-            if changed {
-                let mut s = self.shared.settings.lock().unwrap();
-                if s.fullscreen != self.settings.fullscreen {
-                    self.shared.fullscreen_want.store(if self.settings.fullscreen { 1 } else { 2 }, Ordering::Relaxed);
-                }
-                *s = self.settings.clone();
+            if self.nav_prev != u32::MAX && fresh & NAV_CONFIRM != 0 {
+                presses.push(Press::Confirm);
             }
-            if closed {
-                self.settings.save(&self.shared.ini_path);
-                self.shared.overlay_open.store(false, Ordering::Relaxed);
-                self.hold_pad = true;
-                self.next_frame = Instant::now();
-                self.show(pixels, w, h, stride);
-                return;
+            if self.nav_prev != u32::MAX && fresh & NAV_BACK != 0 {
+                presses.push(Press::Back);
             }
-            if let Some(font) = &self.log.font {
-                screen.draw(&mut canvas, pixels, w, h, stride, &self.settings, font);
-                self.show(&canvas, textlog::VIEW_W, textlog::VIEW_H, textlog::VIEW_W);
+            for p in presses {
+                let o = screen.press(p, &mut self.settings);
+                changed |= o.changed;
+                closed |= o.closed;
             }
-            let running = screen.page == snatcher::settings_screen::Page::Sound;
-            self.screen = Some(screen);
-            if running {
-                return;
+        }
+        self.nav_prev = if self.nav_prev == u32::MAX && nav != 0 { u32::MAX } else { nav };
+        self.pad_prev = st.buttons;
+        if changed {
+            let mut s = self.shared.settings.lock().unwrap();
+            if s.fullscreen != self.settings.fullscreen {
+                self.shared.fullscreen_want.store(if self.settings.fullscreen { 1 } else { 2 }, Ordering::Relaxed);
             }
-            std::thread::sleep(Duration::from_millis(16));
+            *s = self.settings.clone();
+        }
+        if closed {
+            self.settings.save(&self.shared.ini_path);
+            self.shared.overlay_open.store(false, Ordering::Relaxed);
+            self.hold_pad = true;
+            self.next_frame = Instant::now();
+            self.show(pixels, w, h, stride);
+            return;
+        }
+        if let Some(font) = &self.log.font {
+            screen.draw(&mut canvas, pixels, w, h, stride, &self.settings, font);
+            self.show(&canvas, textlog::VIEW_W, textlog::VIEW_H, textlog::VIEW_W);
+        }
+        self.screen = Some(screen);
+    }
+
+    /// The light gun's whereabouts and buttons, and whether the game is to use it. It stays plugged in either way, so the
+    /// setting can change mid-game: the game looks for one only at certain moments.
+    fn update_gun(&self, m: &mut Machine, on: bool) {
+        // the game's device setting, and no calibration: the mouse knows just where it is
+        m.prg_ram[0x78B8] = 0;
+        m.prg_ram[0x78B9] = on as u8;
+        if on {
+            m.prg_ram[0x7988] = 0;
+            m.prg_ram[0x7989] = 0;
+        }
+        let at = self.shared.mouse_at.load(Ordering::Relaxed);
+        let in_menu = self.screen.is_some() || self.shared.log_open.load(Ordering::Relaxed);
+        let buttons = if in_menu { 0 } else { self.shared.mouse_buttons.load(Ordering::Relaxed) };
+        // the buttons bound to shooting and to the blaster work too, aimed with the mouse
+        let pad = self.pad as u32;
+        m.gun = Some(snatcher::hw::LightGun {
+            x: (at >> 8) as u8,
+            y: at as u8,
+            trigger: buttons & 1 != 0 || pad & Action::Select.bit() != 0,
+            second: buttons & 2 != 0 || pad & Action::Blaster.bit() != 0,
+        });
+    }
+
+    /// Stops the game for as long as the window's lost focus, if that's what's wanted.
+    fn wait_while_paused(&mut self) {
+        if self.shared.paused.load(Ordering::Relaxed) {
+            while self.shared.paused.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             self.next_frame = Instant::now();
         }
     }
@@ -637,6 +666,7 @@ impl Host for EmuHost {
             self.pad = 0;
             self.fast_forward = false;
             if self.screen.is_some() {
+                self.wait_while_paused();
                 return;
             }
         }
@@ -661,12 +691,7 @@ impl Host for EmuHost {
         if open {
             self.open_settings();
         }
-        if self.shared.paused.load(Ordering::Relaxed) {
-            while self.shared.paused.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            self.next_frame = Instant::now();
-        }
+        self.wait_while_paused();
     }
 
     fn audio(&mut self, samples: &[(i16, i16)]) {
@@ -692,6 +717,7 @@ impl Host for EmuHost {
         m.prg_ram[0x78BA] = 0;
         m.prg_ram[0x78BB] = 0;
         let s = self.shared.settings.lock().unwrap();
+        self.update_gun(m, s.mouse_aim);
         let muted = s.mute_in_background && !self.shared.focused.load(Ordering::Relaxed);
         m.audio.mix.master = if muted { 0.0 } else { Settings::gain(s.master) };
         m.audio.mix.cd = Settings::gain(s.cd_music);
@@ -731,6 +757,8 @@ struct App {
     shared: Arc<Shared>,
     pause_on_focus_loss: bool,
     start_fullscreen: bool,
+    /// whether the window's been told to show the pointer
+    cursor_shown: bool,
     alt: bool,
     frame: Vec<u32>,
     window: Option<Rc<Window>>,
@@ -776,6 +804,7 @@ impl ApplicationHandler for App {
             2 => self.set_fullscreen(false),
             _ => {}
         }
+        self.sync_cursor();
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -851,6 +880,30 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                let Some(win) = &self.window else { return };
+                let size = win.inner_size();
+                let (scale, (w, h)) = {
+                    let scale = self.shared.settings.lock().unwrap().scale;
+                    let v = self.shared.video.lock().unwrap();
+                    (scale, (v.w, v.h))
+                };
+                let r = picture::layout(scale, size.width as usize, size.height as usize, w.max(1), h.max(1));
+                let (x, y) = picture::window_to_game(r, position.x, position.y);
+                self.shared.mouse_at.store((x as u32) << 8 | y as u32, Ordering::Relaxed);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let bit = match button {
+                    MouseButton::Left => 1,
+                    MouseButton::Right => 2,
+                    _ => 0,
+                };
+                if state == ElementState::Pressed {
+                    self.shared.mouse_buttons.fetch_or(bit, Ordering::Relaxed);
+                } else {
+                    self.shared.mouse_buttons.fetch_and(!bit, Ordering::Relaxed);
+                }
+            }
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Focused(focused) => {
                 self.shared.focused.store(focused, Ordering::Relaxed);
@@ -858,6 +911,7 @@ impl ApplicationHandler for App {
                     // key releases won't reach us while another window is active
                     self.shared.keys.store(0, Ordering::Relaxed);
                     self.shared.nav_keys.store(0, Ordering::Relaxed);
+                    self.shared.mouse_buttons.store(0, Ordering::Relaxed);
                 }
                 self.shared.paused.store(!focused && self.pause_on_focus_loss, Ordering::Relaxed);
             }
@@ -875,7 +929,18 @@ impl App {
     fn set_fullscreen(&mut self, on: bool) {
         if let Some(w) = &self.window {
             w.set_fullscreen(on.then(|| Fullscreen::Borderless(None)));
-            w.set_cursor_visible(!on);
+        }
+        self.sync_cursor();
+    }
+
+    /// The pointer goes away in fullscreen, unless it's what the player is aiming with.
+    fn sync_cursor(&mut self) {
+        let want = !self.is_fullscreen() || self.shared.settings.lock().unwrap().mouse_aim;
+        if want != self.cursor_shown {
+            if let Some(w) = &self.window {
+                w.set_cursor_visible(want);
+                self.cursor_shown = want;
+            }
         }
     }
 
@@ -1079,6 +1144,8 @@ Details are in {}", info, crash_path.display()));
     machine.text_capture = true;
     // the settings screen has what the game's options screen asked: Start goes straight into the game
     machine.skip_options = true;
+    // plugged in from the start: the game first looks for one while booting
+    machine.gun = Some(Default::default());
     if let Ok(d) = std::fs::read(&save_path) {
         machine.brm.load_bytes(&d);
     }
@@ -1089,6 +1156,8 @@ Details are in {}", info, crash_path.display()));
     let shared = Arc::new(Shared {
         video: Mutex::new(Video::default()),
         keys: AtomicU32::new(0),
+        mouse_at: AtomicU32::new(0),
+        mouse_buttons: AtomicU32::new(0),
         nav_keys: AtomicU32::new(0),
         settings: Mutex::new(settings.clone()),
         ini_path: ini_path.clone(),
@@ -1126,7 +1195,7 @@ Details are in {}", info, crash_path.display()));
         })
         .expect("game thread");
 
-    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), told_crt_error: false };
+    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), told_crt_error: false };
     let _ = event_loop.run_app(&mut app);
     drop(stream);
     std::process::exit(0);

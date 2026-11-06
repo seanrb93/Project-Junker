@@ -28,6 +28,12 @@ pub fn layout(scale: Scale, dw: usize, dh: usize, w: usize, h: usize) -> Rect {
     Rect { x: (dw - sw) / 2, y: (dh - sh) / 2, w: sw, h: sh }
 }
 
+/// Where a point of the window falls on a 256 x 224 picture drawn at `r`, kept to the picture's edges.
+pub fn window_to_game(r: Rect, x: f64, y: f64) -> (u8, u8) {
+    let along = |p: f64, start: usize, len: usize, size: f64| ((p - start as f64) / len.max(1) as f64 * size).clamp(0.0, size - 1.0) as u8;
+    (along(x, r.x, r.w, 256.0), along(y, r.y, r.h, 224.0))
+}
+
 #[inline]
 fn lerp(a: u32, b: u32, t: u32) -> u32 {
     // red and blue together, then green
@@ -290,6 +296,19 @@ mod tests {
 
     fn gradient(w: usize, h: usize) -> Vec<u32> {
         (0..w * h).map(|i| (((i % w) * 255 / (w - 1)) as u32) << 16 | (((i / w) * 255 / (h - 1)) as u32) << 8).collect()
+    }
+
+    #[test]
+    fn the_mouse_maps_onto_the_picture_wherever_it_is_in_the_window() {
+        let r = layout(Scale::Fit, 3840, 2160, 256, 224);
+        assert_eq!(window_to_game(r, 480.0, 0.0), (0, 0));
+        assert_eq!(window_to_game(r, 480.0 + 1440.0, 1080.0), (128, 112));
+        assert_eq!(window_to_game(r, 480.0 + 2879.0, 2159.0), (255, 223));
+        // over the black bars: the nearest edge
+        assert_eq!(window_to_game(r, 0.0, 1080.0), (0, 112));
+        assert_eq!(window_to_game(r, 3839.0, 1080.0), (255, 112));
+        // and off the window altogether
+        assert_eq!(window_to_game(r, -50.0, 99999.0), (0, 223));
     }
 
     #[test]

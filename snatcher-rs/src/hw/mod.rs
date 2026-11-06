@@ -148,6 +148,8 @@ pub struct Machine {
     pub text_speed: u8,
     /// go straight into the game from the title, past the options screen
     pub skip_options: bool,
+    /// a light gun in port 2, worked by the mouse
+    pub gun: Option<LightGun>,
     pub log_mmio: bool,
     pub mmio_log: Vec<String>,
     pub unhandled: Vec<String>,
@@ -172,6 +174,38 @@ impl DmaSource for MainDma<'_> {
             }
         }
         0
+    }
+}
+
+/// A Justifier as the game sees it, except that where it is comes from the mouse rather than from timing the beam: see
+/// `port2_position_body`. Buttons are active low on the lower lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LightGun {
+    /// where it's pointing on a 256 x 224 picture
+    pub x: u8,
+    pub y: u8,
+    pub trigger: bool,
+    /// the button on its side: draws the blaster
+    pub second: bool,
+}
+
+impl LightGun {
+    /// What port 2's data lines read. `pad_identify` tells a device by its lines with TH driven high and low, and this is
+    /// the pattern it calls type 1.
+    fn read(&self, ctrl: u8, data: u8) -> u8 {
+        let lines = if ctrl & 0x40 != 0 {
+            if data & 0x40 != 0 { 0x40 } else { 0x01 }
+        } else {
+            0x7C | (!self.trigger as u8) | (!self.second as u8) << 1
+        };
+        (data & ctrl & 0x80) | lines
+    }
+
+    /// What the level 2 handler at $FF148A would have stored at $FFE054, as (high byte, low byte): the V counter and
+    /// half the H counter. The sub CPU sees half the H doubled again, less the saved calibration, which the front end holds
+    /// at nothing. Its grid's rows are 40 lines apart starting at 48 where the pad's cursor shows them starting at 52.
+    pub fn counters(&self) -> (u8, u8) {
+        (self.y.saturating_sub(4), self.x / 2)
     }
 }
 
@@ -214,6 +248,7 @@ impl Machine {
             text_events: Vec::new(),
             text_speed: 0,
             skip_options: false,
+            gun: None,
             log_mmio: false,
             mmio_log: Vec::new(),
             unhandled: Vec::new(),
@@ -236,6 +271,7 @@ impl Machine {
         n.text_capture = self.text_capture;
         n.text_speed = self.text_speed;
         n.skip_options = self.skip_options;
+        n.gun = self.gun;
         *self = n;
     }
 
@@ -463,6 +499,11 @@ impl Machine {
     fn pad_read(&self, port: usize) -> u8 {
         if port > 1 {
             return 0x7F;
+        }
+        if port == 1 {
+            if let Some(g) = &self.gun {
+                return g.read(self.io_ctrl[1], self.io_data[1]);
+            }
         }
         let th = self.io_data[port] & 0x40 != 0;
         let p = self.pad[port];
@@ -940,5 +981,38 @@ impl Machine {
             out.push(format!("io {:02x?}{:02x?} != {:02x?}{:02x?}", self.io_ctrl, self.io_data, o.io_ctrl, o.io_data));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod gun_tests {
+    use super::*;
+
+    #[test]
+    fn the_game_identifies_the_gun_and_reads_its_buttons() {
+        let g = LightGun { x: 100, y: 50, trigger: true, second: false };
+        // pad_identify's four reads, masked by its table at $FF1386: only the last gives anything, which makes type 1
+        let (hi, lo) = (g.read(0x40, 0x40), g.read(0x40, 0x00));
+        assert_eq!((hi & 0x0C, hi & 0x03, lo & 0x0C, lo & 0x03), (0, 0, 0, 1));
+        // as port2_read_body reads it: inverted, three lines. Trigger is its bit 0, the second button bit 1
+        assert_eq!(!g.read(0xB0, 0) & 7, 1);
+        assert_eq!(!LightGun { second: true, ..g }.read(0xB0, 0) & 7, 3);
+        assert_eq!(!LightGun::default().read(0xB0, 0) & 7, 0);
+    }
+
+    #[test]
+    fn the_counters_put_the_shot_in_the_grid_cell_under_the_pointer() {
+        // sub_12516's grid, as it sees the numbers: H doubled, V as it is
+        let cell = |x: u8, y: u8| {
+            let (v, h) = LightGun { x, y, ..Default::default() }.counters();
+            let (a, b) = (h << 1, v);
+            let col = if a >= 0xA0 { 2 } else if a >= 0x60 { 1 } else { 0 };
+            let row = if b >= 0x58 { 2 } else if b >= 0x30 { 1 } else { 0 };
+            row * 3 + col
+        };
+        // the middle of each of the cells the pad's cursor shows, from its tables at $11FE0 and $11FE6, a 32 pixel square
+        for (i, (x, y)) in [(48, 16), (112, 16), (176, 16), (48, 56), (112, 56), (176, 56), (48, 96), (112, 96), (176, 96)].into_iter().enumerate() {
+            assert_eq!(cell(x + 16, y + 16), i, "at {},{}", x + 16, y + 16);
+        }
     }
 }

@@ -367,7 +367,8 @@ fn port2_read_body(m: &mut Machine, r: &mut Regs) {
     let pressed = d0 & changed;
     r.db(0, pressed);
     m.wb(0xFFE053, pressed);
-    if m.rw(0xFFE056) != 0 {
+    // the screen's one white frame on the trigger is for a real gun to see by: the mouse needn't
+    if m.rw(0xFFE056) != 0 && m.gun.is_none() {
         let v = m.rb(0xFFE053);
         r.db(0, v);
         if v & 1 != 0 {
@@ -399,6 +400,12 @@ pub fn port2_pulse(m: &mut Machine, _r: &mut Regs) {
 
 /// $FF14E0: publish the port 2 device position.
 fn port2_position_body(m: &mut Machine, r: &mut Regs) {
+    if let Some(g) = m.gun {
+        // instead of the interrupt that catches the beam passing a real gun
+        let (v, h) = g.counters();
+        m.wb(0xFFE054, v);
+        m.wb(0xFFE055, h);
+    }
     let d = m.rb(0xFFE055) << 1;
     r.db(0, d);
     m.wb(0xA12016, d);
