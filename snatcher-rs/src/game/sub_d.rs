@@ -277,6 +277,62 @@ pub fn s_10f90(m: &mut Machine, r: &mut Regs) {
     m.swb(0x7A25, 0);
 }
 
+/// Whether it's time for an auto-save, given the play clock in seconds: every 10 minutes of play.
+fn auto_save_due(last: &mut Option<u32>, now: u32) -> bool {
+    const EVERY: u32 = 10 * 60;
+    match *last {
+        Some(t) if now >= t + EVERY => {
+            *last = Some(now);
+            true
+        }
+        // the clock went back: an earlier save has been loaded
+        Some(t) if now < t => {
+            *last = Some(now);
+            false
+        }
+        Some(_) => false,
+        None => {
+            *last = Some(now);
+            false
+        }
+    }
+}
+
+/// The port's auto-save, at the top of the command menu's loop. Only where the menu offers USE METAL GEAR, whose own menu
+/// is where the player saves from, so only where the game itself could be saved. $14F12 packs the state as the script's save
+/// does, naming the script block to enter again on loading. The count of saves at $9C00 is the player's and doesn't go up.
+fn auto_save(m: &mut Machine, r: &mut Regs) {
+    const LEN: usize = 0x1C0;
+    let count = m.prg_ram[0x9853] as usize;
+    let at_metal_gear = (0..count.min(8)).any(|i| {
+        let off = u16::from_be_bytes([m.prg_ram[0x9854 + i * 2], m.prg_ram[0x9855 + i * 2]]) as usize;
+        m.prg_ram.get(0x1E000 + off..0x1E000 + off + 15) == Some(b"USE METAL GEAR\xFF".as_slice())
+    });
+    if !at_metal_gear {
+        return;
+    }
+    // the play clock at $79EA: hours, minutes, seconds, in BCD. It stands still in the title and options, and comes back
+    // with a loaded save, so a game just loaded isn't saved again straight away.
+    let bcd = |b: u8| (b >> 4) as u32 * 10 + (b & 0xF) as u32;
+    let now = bcd(m.prg_ram[0x79EA]) * 3600 + bcd(m.prg_ram[0x79EB]) * 60 + bcd(m.prg_ram[0x79EC]);
+    if !auto_save_due(&mut m.auto_save_clock, now) {
+        return;
+    }
+    let Some(slot) = m.brm.auto_save_slot(m.auto_save_slot) else {
+        return;
+    };
+    let keep = r.clone();
+    call_sub(m, r, 0x14F12);
+    *r = keep;
+    let mut data = m.prg_ram[0x9C00..0x9C00 + LEN].to_vec();
+    // $9C00 still holds nothing if the player has never saved: the first save would make it 1
+    data[0] = data[0].max(1);
+    m.brm.write_auto_save(slot, data);
+    // what $103FC's end leaves, so that the game's own save menu shows this slot as used
+    m.sset(0x78B6, (slot & 7) as u8);
+    m.sww(0x79E2 + slot as u32 * 2, 1);
+}
+
 /// $11004
 pub fn s_11004(m: &mut Machine, r: &mut Regs) {
     if m.srw(0x971A) == 2 {
@@ -294,6 +350,9 @@ pub fn s_11004(m: &mut Machine, r: &mut Regs) {
         m.sww(0x7A00, 1);
         s_11496(m, r);
         call_sub(m, r, 0xD4AC);
+        if m.auto_save {
+            auto_save(m, r);
+        }
         loop {
             s_11078(m, r);
             if m.srb(0xFF802F) != 0 {
@@ -1295,3 +1354,26 @@ pub const TABLE: &[Native] = &[
     Native { pc: 0x11DCE, name: "s_11dce", f: s_11dce, flags: 0, blocking: true },
     Native { pc: 0x11E56, name: "s_11e56", f: s_11e56, flags: 0, blocking: true },
 ];
+
+#[cfg(test)]
+mod auto_save_tests {
+    use super::auto_save_due;
+
+    #[test]
+    fn saves_every_ten_minutes_of_play_and_not_on_first_arriving() {
+        let mut last = None;
+        assert!(!auto_save_due(&mut last, 1000), "just loaded");
+        assert!(!auto_save_due(&mut last, 1599));
+        assert!(auto_save_due(&mut last, 1600));
+        assert!(!auto_save_due(&mut last, 1601));
+        assert!(auto_save_due(&mut last, 2200));
+    }
+
+    #[test]
+    fn an_earlier_save_loaded_starts_the_wait_again() {
+        let mut last = Some(5000);
+        assert!(!auto_save_due(&mut last, 1000));
+        assert!(!auto_save_due(&mut last, 1599));
+        assert!(auto_save_due(&mut last, 1600));
+    }
+}

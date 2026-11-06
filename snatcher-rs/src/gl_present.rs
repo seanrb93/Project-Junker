@@ -87,6 +87,9 @@ pub fn parameters() -> HashMap<String, f32> {
             }
         }
     }
+    // The preset runs the picture 5% past the glass, as a TV did. Here all of it stays on the tube, curve and corners too:
+    // the settings and the log draw right up to the edges, and the port's own text would be cut.
+    v.insert("LR_OVERSCAN".to_string(), -0.02);
     v
 }
 
@@ -380,6 +383,13 @@ impl GlPresenter {
     }
 
     /// Whether the CRT chain is ready, building it the first time it's wanted.
+    /// For the dev tool: another value for one of the shader's settings. Call `crt_ready` first.
+    pub fn set_crt_param(&mut self, name: &str, value: f32) {
+        if let Some(c) = &mut self.chain {
+            c.params.insert(name.to_string(), value);
+        }
+    }
+
     pub fn crt_ready(&mut self) -> bool {
         if self.chain.is_some() {
             return true;
@@ -499,6 +509,7 @@ mod tests {
         assert_eq!(p["LR_CABLE"], 1.0);
         assert_eq!(p["LR_MASK_STR"], 0.5);
         assert_eq!(p["LR_CURV_Y"], 0.06);
+        assert_eq!(p["LR_OVERSCAN"], -0.02, "the whole picture shows");
         // in no preset line: the shader's own
         assert!(p.contains_key("LR_HIRES"), "{:?}", p.keys().collect::<Vec<_>>());
     }

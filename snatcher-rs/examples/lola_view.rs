@@ -33,6 +33,11 @@ impl ApplicationHandler for App {
         println!("{}", unsafe { gl.gl.get_parameter_string(glow::RENDERER) });
         let t = std::time::Instant::now();
         assert!(gl.crt_ready(), "{:?}", gl.crt_error);
+        // try other values of the shader's settings: LOLA=NAME=value,NAME=value
+        for kv in std::env::var("LOLA").unwrap_or_default().split(',').filter(|k| !k.is_empty()) {
+            let (k, v) = kv.split_once('=').unwrap();
+            gl.set_crt_param(k, v.parse().unwrap());
+        }
         gl.cable = a.get(5).and_then(|v| v.parse().ok()).unwrap_or(1.0);
         println!("compiled in {:.2} s", t.elapsed().as_secs_f64());
         let mut last = 0.0;

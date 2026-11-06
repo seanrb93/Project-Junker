@@ -1,6 +1,6 @@
 //! The settings screen, drawn over the game in its own font like the dialogue log.
 
-use crate::settings::{Cable, ACTIONS, Action, DEFAULT_KEYS, DEFAULT_PADS, Filter, Scale, Settings, TextSpeed};
+use crate::settings::{AutoAdvance, Cable, ACTIONS, Action, DEFAULT_KEYS, DEFAULT_PADS, Filter, Scale, Settings, TextSpeed};
 use crate::textlog::{Font, VIEW_H, VIEW_W};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,7 +39,11 @@ enum Item {
     Mono,
     MuteBackground,
     TextSpeed,
+    AutoAdvance,
+    AutoSaveSlot,
+    KeepBlaster,
     MouseAim,
+    Rumble,
     Bind(Action),
     Reset,
     Close,
@@ -71,6 +75,15 @@ pub struct SettingsScreen {
     note: Option<String>,
     /// whose names to show for the controller's buttons
     pub pad_style: PadStyle,
+    /// no slot can be used for auto-saves: none free, or no room
+    pub auto_save_no_slot: bool,
+    /// the slot chosen for auto-saves holds a save of the player's, which the next auto-save will replace
+    pub auto_save_overwrites: bool,
+}
+
+/// The rows of a page as they stand now.
+fn rows(p: Page, s: &Settings) -> Vec<Item> {
+    items(p, s.filter)
 }
 
 /// The rows of a page. The Filter row comes before the rows that depend on it, so changing it doesn't move the cursor.
@@ -87,7 +100,7 @@ fn items(p: Page, filter: Filter) -> Vec<Item> {
             v.extend([Item::Brightness, Item::Fullscreen]);
         },
         Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
-        Page::Game => v.extend([Item::TextSpeed, Item::MouseAim]),
+        Page::Game => v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::KeepBlaster, Item::MouseAim, Item::Rumble]),
         Page::Controls => v.extend(ACTIONS.map(Item::Bind)),
     }
     v.extend([Item::Reset, Item::Close]);
@@ -238,18 +251,18 @@ impl Default for SettingsScreen {
 
 impl SettingsScreen {
     pub fn new() -> SettingsScreen {
-        SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None, pad_style: PadStyle::default() }
+        SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None, pad_style: PadStyle::default(), auto_save_no_slot: false, auto_save_overwrites: false }
     }
 
     fn item(&self, s: &Settings) -> Item {
-        let list = items(self.page, s.filter);
+        let list = rows(self.page, s);
         list[self.row.min(list.len() - 1)]
     }
 
     pub fn press(&mut self, p: Press, s: &mut Settings) -> Outcome {
         let mut o = Outcome::default();
         self.note = None;
-        let n = items(self.page, s.filter).len();
+        let n = rows(self.page, s).len();
         match p {
             Press::Up => self.row = (self.row + n - 1) % n,
             Press::Down => self.row = (self.row + 1) % n,
@@ -263,7 +276,7 @@ impl SettingsScreen {
                 Item::Reset => {
                     self.reset(s);
                     // the page may have lost a row: stay on this one
-                    self.row = items(self.page, s.filter).iter().position(|&x| x == Item::Reset).unwrap_or(0);
+                    self.row = rows(self.page, s).iter().position(|&x| x == Item::Reset).unwrap_or(0);
                     o.changed = true;
                 }
                 Item::Bind(a) => self.capturing = Some(a),
@@ -290,7 +303,7 @@ impl SettingsScreen {
                 false
             }
             Item::Scale => {
-                s.scale = cycle(&[Scale::Fit, Scale::Sharp, Scale::Stretch], s.scale, dir);
+                s.scale = cycle(&[Scale::Fit, Scale::Stretch], s.scale, dir);
                 true
             }
             Item::Filter => {
@@ -334,11 +347,27 @@ impl SettingsScreen {
                 true
             }
             Item::TextSpeed => {
-                s.text_speed = cycle(&[TextSpeed::Normal, TextSpeed::Fast, TextSpeed::Instant], s.text_speed, dir);
+                s.text_speed = cycle(&[TextSpeed::Slow, TextSpeed::Normal, TextSpeed::Fast], s.text_speed, dir);
+                true
+            }
+            Item::AutoAdvance => {
+                s.auto_advance = cycle(&[AutoAdvance::Off, AutoAdvance::Slow, AutoAdvance::Normal, AutoAdvance::Fast], s.auto_advance, dir);
+                true
+            }
+            Item::AutoSaveSlot => {
+                s.auto_save_slot = cycle(&[0, 1, 2, 3, 4], s.auto_save_slot, dir);
+                true
+            }
+            Item::KeepBlaster => {
+                s.keep_blaster = !s.keep_blaster;
                 true
             }
             Item::MouseAim => {
                 s.mouse_aim = !s.mouse_aim;
+                true
+            }
+            Item::Rumble => {
+                s.rumble = !s.rumble;
                 true
             }
             Item::Bind(_) | Item::Reset | Item::Close => false,
@@ -367,7 +396,11 @@ impl SettingsScreen {
             }
             Page::Game => {
                 s.text_speed = d.text_speed;
+                s.auto_advance = d.auto_advance;
+                s.auto_save_slot = d.auto_save_slot;
+                s.keep_blaster = d.keep_blaster;
                 s.mouse_aim = d.mouse_aim;
+                s.rumble = d.rumble;
             }
             Page::Controls => {
                 s.keys = DEFAULT_KEYS.map(String::from);
@@ -405,8 +438,7 @@ impl SettingsScreen {
         match it {
             Item::Page => format!("< {} >", page_name(self.page)),
             Item::Scale => match s.scale {
-                Scale::Fit => "4:3 fit",
-                Scale::Sharp => "Sharp pixels",
+                Scale::Fit => "4:3",
                 Scale::Stretch => "Stretch",
             }
             .to_string(),
@@ -436,12 +468,28 @@ impl SettingsScreen {
             Item::Mono => if s.mono { "Mono" } else { "Stereo" }.to_string(),
             Item::MuteBackground => onoff(s.mute_in_background),
             Item::TextSpeed => match s.text_speed {
+                TextSpeed::Slow => "Slow",
                 TextSpeed::Normal => "Normal",
                 TextSpeed::Fast => "Fast",
-                TextSpeed::Instant => "Instant",
             }
             .to_string(),
+            Item::AutoAdvance => match s.auto_advance {
+                AutoAdvance::Off => "Off",
+                AutoAdvance::Slow => "Slow",
+                AutoAdvance::Normal => "Normal",
+                AutoAdvance::Fast => "Fast",
+            }
+            .to_string(),
+            Item::AutoSaveSlot => match s.auto_save_slot {
+                0 if self.auto_save_no_slot => "None free".to_string(),
+                0 => "Last free".to_string(),
+                n if self.auto_save_overwrites => format!("{} (overwrites)", n),
+                n if self.auto_save_no_slot => format!("{} (no room)", n),
+                n => format!("{}", n),
+            },
+            Item::KeepBlaster => onoff(s.keep_blaster),
             Item::MouseAim => onoff(s.mouse_aim),
+            Item::Rumble => onoff(s.rumble),
             Item::Bind(a) => format!("{} / {}", key_label(&s.keys[a.index()]), pad_label(&s.pads[a.index()], self.pad_style)),
             Item::Reset | Item::Close => String::new(),
         }
@@ -464,7 +512,11 @@ impl SettingsScreen {
             Item::Mono => "Sound".into(),
             Item::MuteBackground => "Background mute".into(),
             Item::TextSpeed => "Text speed".into(),
+            Item::AutoAdvance => "Auto-advance text".into(),
+            Item::AutoSaveSlot => "Auto-save slot".into(),
+            Item::KeepBlaster => "Keep blaster drawn".into(),
             Item::MouseAim => "Aim with mouse".into(),
+            Item::Rumble => "Rumble".into(),
             Item::Bind(a) => a.label().into(),
             Item::Reset => "Reset to Default".into(),
             Item::Close => "Close".into(),
@@ -486,7 +538,7 @@ impl SettingsScreen {
         const YELLOW: u32 = 0x00FF_FF00;
         const GREY: u32 = 0x00A0_A0A0;
         font.text_on(canvas, VIEW_W, VIEW_H, 8, 4, "SETTINGS", YELLOW);
-        let list = items(self.page, s.filter);
+        let list = rows(self.page, s);
         let top = 18;
         let rh = if list.len() > 12 { 11 } else { 13 };
         // darker behind the rows, so they read over anything; the rest of the picture still shows the filter at work
@@ -523,10 +575,12 @@ impl SettingsScreen {
 }
 
 /// Binds `name` to the action. If another action had it, that one gets what this one had, so nothing is left without a key.
-fn bind(table: &mut [String; 11], a: Action, name: &str, label: impl Fn(&str) -> String) -> Option<String> {
+fn bind(table: &mut [String; 12], a: Action, name: &str, label: impl Fn(&str) -> String) -> Option<String> {
     let old = std::mem::replace(&mut table[a.index()], name.to_string());
     for other in ACTIONS {
-        if other != a && table[other.index()] == name {
+        // the game's Start and pausing can share a button: see `frame` in main.rs
+        let may_share = matches!((a, other), (Action::Start, Action::Pause) | (Action::Pause, Action::Start));
+        if other != a && !may_share && table[other.index()] == name {
             table[other.index()] = old.clone();
             return Some(format!("Swapped with {}: now {}", other.label(), label(&old)));
         }
@@ -545,7 +599,7 @@ mod tests {
     }
 
     fn select(sc: &mut SettingsScreen, s: &Settings, it: Item) {
-        sc.row = items(sc.page, s.filter).iter().position(|&x| x == it).unwrap();
+        sc.row = rows(sc.page, s).iter().position(|&x| x == it).unwrap();
     }
 
     #[test]
@@ -655,6 +709,59 @@ mod tests {
             assert_eq!(Settings::parse(&s.to_text()).cable, want);
         }
         assert_eq!(Cable::Rgb.shader_value(), 3.0);
+    }
+
+    #[test]
+    fn auto_advance_and_rumble_change_are_saved_and_reset() {
+        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        go_to(&mut sc, &mut s, Page::Game);
+        select(&mut sc, &s, Item::AutoAdvance);
+        assert_eq!(s.auto_advance, AutoAdvance::Off);
+        assert!(sc.press(Press::Right, &mut s).changed);
+        assert_eq!(s.auto_advance, AutoAdvance::Slow);
+        select(&mut sc, &s, Item::Rumble);
+        assert!(s.rumble);
+        assert!(sc.press(Press::Right, &mut s).changed);
+        assert!(!s.rumble);
+        let back = Settings::parse(&s.to_text());
+        assert_eq!(back.auto_advance, AutoAdvance::Slow);
+        assert!(!back.rumble);
+        select(&mut sc, &s, Item::Reset);
+        sc.press(Press::Confirm, &mut s);
+        assert_eq!(s.auto_advance, AutoAdvance::Off);
+        assert!(s.rumble);
+    }
+
+    #[test]
+    fn auto_save_slot_is_saved_and_resets() {
+        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        go_to(&mut sc, &mut s, Page::Game);
+        select(&mut sc, &s, Item::AutoSaveSlot);
+        assert_eq!(s.auto_save_slot, 0);
+        sc.press(Press::Right, &mut s);
+        sc.press(Press::Right, &mut s);
+        assert_eq!(s.auto_save_slot, 2);
+        assert_eq!(Settings::parse(&s.to_text()).auto_save_slot, 2);
+        sc.press(Press::Left, &mut s);
+        sc.press(Press::Left, &mut s);
+        sc.press(Press::Left, &mut s);
+        assert_eq!(s.auto_save_slot, 4, "wraps round");
+        select(&mut sc, &s, Item::Reset);
+        sc.press(Press::Confirm, &mut s);
+        assert_eq!(s.auto_save_slot, 0);
+    }
+
+    #[test]
+    fn keep_blaster_starts_on_is_saved_and_resets() {
+        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        go_to(&mut sc, &mut s, Page::Game);
+        select(&mut sc, &s, Item::KeepBlaster);
+        assert!(s.keep_blaster);
+        assert!(sc.press(Press::Right, &mut s).changed);
+        assert!(!Settings::parse(&s.to_text()).keep_blaster);
+        select(&mut sc, &s, Item::Reset);
+        sc.press(Press::Confirm, &mut s);
+        assert!(s.keep_blaster);
     }
 
     #[test]

@@ -28,11 +28,19 @@ pub struct BrmFile {
 pub struct BrmStore {
     pub files: Vec<BrmFile>,
     pub free: i16,
+    /// the slot the last automatic save went to, and a hash of what it wrote. If the player has saved there since, the
+    /// hash won't match and the slot is theirs. Kept after the files, where earlier builds don't look.
+    pub auto_mark: Option<([u8; 11], u64)>,
+}
+
+/// FNV-1a.
+fn hash(d: &[u8]) -> u64 {
+    d.iter().fold(0xCBF2_9CE4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01B3))
 }
 
 impl Default for BrmStore {
     fn default() -> Self {
-        BrmStore { files: Vec::new(), free: INTERNAL_BLOCKS as i16 }
+        BrmStore { files: Vec::new(), free: INTERNAL_BLOCKS as i16, auto_mark: None }
     }
 }
 
@@ -59,6 +67,11 @@ impl BrmStore {
             o.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
             o.extend_from_slice(&f.data);
         }
+        if let Some((name, h)) = &self.auto_mark {
+            o.extend_from_slice(b"AUTO");
+            o.extend_from_slice(name);
+            o.extend_from_slice(&h.to_le_bytes());
+        }
         o
     }
 
@@ -80,10 +93,57 @@ impl BrmStore {
                 p += 20 + len;
                 files.push(BrmFile { name, flag, start, blocks, data });
             }
-            Some(BrmStore { files, free })
+            let auto_mark = d.get(p..p + 23).filter(|t| t.starts_with(b"AUTO")).map(|t| {
+                let name: [u8; 11] = t[4..15].try_into().unwrap();
+                (name, u64::from_le_bytes(t[15..23].try_into().unwrap()))
+            });
+            Some(BrmStore { files, free, auto_mark })
         }
         if let Some(s) = parse(d) {
             *self = s;
+        }
+    }
+
+    /// Whether saving to this choice of slot would replace a save the player made.
+    pub fn auto_save_overwrites(&self, choice: u8) -> bool {
+        if !(1..=4).contains(&choice) {
+            return false;
+        }
+        let mut n = *b"SNATCHER_00";
+        n[10] = b'0' + choice;
+        let own = self.auto_mark.as_ref().is_some_and(|(m, h)| *m == n && self.find(&n).is_some_and(|i| hash(&self.files[i].data) == *h));
+        self.find(&n).is_some() && !own
+    }
+
+    /// Where an automatic save may go. `choice` 1 to 4 is that slot, whatever's in it: the player chose it, and the settings
+    /// said what it would replace. 0 is the slot it wrote last or otherwise the last one free, and never touches the player's.
+    pub fn auto_save_slot(&self, choice: u8) -> Option<usize> {
+        const BLOCKS_WITH_DIRECTORY: i16 = 15;
+        let name = |slot: usize| {
+            let mut n = *b"SNATCHER_00";
+            n[10] = b'1' + slot as u8;
+            n
+        };
+        let own = |slot: usize| {
+            let n = name(slot);
+            self.auto_mark.as_ref().is_some_and(|(m, h)| *m == n && self.find(&n).is_some_and(|i| hash(&self.files[i].data) == *h))
+        };
+        let free = |slot: usize| self.find(&name(slot)).is_none() && self.free >= BLOCKS_WITH_DIRECTORY;
+        if (1..=4).contains(&choice) {
+            let slot = choice as usize - 1;
+            return (self.find(&name(slot)).is_some() || free(slot)).then_some(slot);
+        }
+        (0..4).find(|&s| own(s)).or_else(|| (0..4).rev().find(|&s| free(s)))
+    }
+
+    /// Writes an automatic save to a slot, laid out just as the game's own save leaves one.
+    pub fn write_auto_save(&mut self, slot: usize, data: Vec<u8>) {
+        let mut name = *b"SNATCHER_00";
+        name[10] = b'1' + slot as u8;
+        self.auto_mark = Some((name, hash(&data)));
+        match self.find(&name) {
+            Some(i) => self.files[i].data = data,
+            None => self.add(BrmFile { name, flag: 0xFF, start: 0, blocks: 0xE, data }),
         }
     }
 
@@ -284,5 +344,88 @@ mod tests {
         let before = t.to_bytes();
         t.load_bytes(b"garbage");
         assert_eq!(t.to_bytes(), before);
+    }
+
+    fn slot_name(slot: u8) -> [u8; 11] {
+        let mut n = *b"SNATCHER_00";
+        n[10] = b'1' + slot;
+        n
+    }
+
+    fn player_save(t: &mut BrmStore, slot: u8) {
+        t.add(BrmFile { name: slot_name(slot), flag: 0xFF, start: 0, blocks: 0xE, data: vec![slot; 0x1C0] });
+    }
+
+    #[test]
+    fn auto_save_takes_the_last_free_slot_and_keeps_to_it() {
+        let mut t = BrmStore::default();
+        player_save(&mut t, 0);
+        assert_eq!(t.auto_save_slot(0), Some(3));
+        t.write_auto_save(3, vec![1; 0x1C0]);
+        assert_eq!(t.auto_save_slot(0), Some(3));
+        let free = t.free;
+        t.write_auto_save(3, vec![2; 0x1C0]);
+        assert_eq!(t.free, free, "writing over its own slot takes no more room");
+        assert_eq!(t.files.len(), 2);
+        assert_eq!(t.files[0].data, vec![0; 0x1C0], "the player's save is left alone");
+    }
+
+    #[test]
+    fn a_slot_the_player_saved_over_is_theirs() {
+        let mut t = BrmStore::default();
+        t.write_auto_save(3, vec![1; 0x1C0]);
+        let i = t.find(&slot_name(3)).unwrap();
+        t.files[i].data = vec![9; 0x1C0];
+        assert_eq!(t.auto_save_slot(0), Some(2));
+    }
+
+    #[test]
+    fn no_free_slot_means_no_auto_save() {
+        let mut t = BrmStore::default();
+        for s in 0..4 {
+            player_save(&mut t, s);
+        }
+        assert_eq!(t.auto_save_slot(0), None);
+    }
+
+    #[test]
+    fn a_chosen_slot_is_used_whatever_is_in_it_and_says_so() {
+        let mut t = BrmStore::default();
+        player_save(&mut t, 0);
+        assert_eq!(t.auto_save_slot(1), Some(0));
+        assert!(t.auto_save_overwrites(1), "slot 1 holds the player's save");
+        assert!(!t.auto_save_overwrites(2), "slot 2 is empty");
+        assert!(!t.auto_save_overwrites(0), "the last free slot never replaces anything");
+        let free = t.free;
+        t.write_auto_save(0, vec![1; 0x1C0]);
+        assert_eq!(t.free, free);
+        assert_eq!(t.files.len(), 1);
+        assert_eq!(t.files[0].data, vec![1; 0x1C0]);
+        assert!(!t.auto_save_overwrites(1), "its own now");
+        t.write_auto_save(2, vec![2; 0x1C0]);
+        assert!(t.auto_save_overwrites(1), "what it left behind is an ordinary save");
+        assert_eq!(t.files.len(), 2);
+    }
+
+    #[test]
+    fn with_no_room_an_empty_chosen_slot_cant_be_used() {
+        let mut t = BrmStore::default();
+        t.free = 14;
+        assert_eq!(t.auto_save_slot(2), None);
+    }
+
+    #[test]
+    fn the_mark_survives_the_file_and_older_files_load() {
+        let mut t = BrmStore::default();
+        player_save(&mut t, 0);
+        let old = t.to_bytes();
+        t.write_auto_save(3, vec![1; 0x1C0]);
+        let mut back = BrmStore::default();
+        back.load_bytes(&t.to_bytes());
+        assert_eq!(back.auto_save_slot(0), Some(3));
+        let mut older = BrmStore::default();
+        older.load_bytes(&old);
+        assert_eq!(older.files.len(), 1);
+        assert!(older.auto_mark.is_none());
     }
 }

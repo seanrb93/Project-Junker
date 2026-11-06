@@ -386,7 +386,9 @@ pub fn sub_12400(m: &mut Machine, r: &mut Regs) {
     if m.srw(0x7972) != 0 {
         r.db(0, m.srb(0x7985));
     }
-    if r.d[0] & (1 << 6) != 0 {
+    // the port's option: with the blaster out and its crosshair up (in gun mode the game draws none), the button does nothing
+    let stays_out = m.keep_blaster && m.srw(0x78F8) == 1 && (m.srw(0x7972) != 0 || m.srw(0x80E0) != 0);
+    if r.d[0] & (1 << 6) != 0 && !stays_out {
         r.d[7] = 0;
         m.sww(0x7970, w(r, 7));
         let v = m.srw(0x78F8) ^ 1;
@@ -1633,3 +1635,35 @@ pub const TABLE: &[Native] = &[
     Native { pc: 0x1312E, name: "sub_1312e", f: sub_1312e, flags: 0, blocking: false },
     Native { pc: 0x13150, name: "sub_13150", f: sub_13150, flags: Z, blocking: false },
 ];
+
+#[cfg(test)]
+mod keep_blaster_tests {
+    use super::*;
+
+    fn press_blaster(keep: bool, drawn: u16, cursor: u16) -> (u16, u16) {
+        let mut m = Machine::new(None);
+        let mut r = Regs::default();
+        m.keep_blaster = keep;
+        m.prg_ram[0x78F8..0x78FA].copy_from_slice(&drawn.to_be_bytes());
+        m.prg_ram[0x80E0..0x80E2].copy_from_slice(&cursor.to_be_bytes());
+        m.prg_ram[0x78E8..0x78EA].copy_from_slice(&1u16.to_be_bytes());
+        m.prg_ram[0x7991] = 0x40;
+        sub_12400(&mut m, &mut r);
+        (u16::from_be_bytes([m.prg_ram[0x78F8], m.prg_ram[0x78F9]]), u16::from_be_bytes([m.prg_ram[0x80E0], m.prg_ram[0x80E1]]))
+    }
+
+    #[test]
+    fn the_console_button_toggles() {
+        assert_eq!(press_blaster(false, 1, 1), (0, 0));
+    }
+
+    #[test]
+    fn with_the_option_a_drawn_blaster_stays_out() {
+        assert_eq!(press_blaster(true, 1, 1), (1, 1));
+    }
+
+    #[test]
+    fn with_the_option_a_lost_crosshair_can_still_be_cleared() {
+        assert_eq!(press_blaster(true, 1, 0), (0, 0));
+    }
+}

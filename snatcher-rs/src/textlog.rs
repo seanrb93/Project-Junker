@@ -75,6 +75,19 @@ impl Font {
     }
 }
 
+/// The word PAUSED on a dark strip across the top of a picture of `w` x `h` pixels.
+pub fn draw_paused(frame: &mut [u32], w: usize, h: usize, font: &Font) {
+    const TOP: usize = 6;
+    const STRIP_H: usize = 12;
+    const STRIP_W: usize = 64;
+    let left = w.saturating_sub(STRIP_W) / 2;
+    for y in TOP..(TOP + STRIP_H).min(h) {
+        let row = y * w + left;
+        frame[row..row + STRIP_W.min(w)].fill(0);
+    }
+    font.text_on(frame, w, h, left + 8, TOP + 2, "PAUSED", WHITE);
+}
+
 /// One row of a page, with each glyph where the game put it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {

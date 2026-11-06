@@ -216,6 +216,8 @@ fn state_4(m: &mut Machine) {
 
 /// $1376C
 fn sub_1376c(m: &mut Machine) {
+    m.auto_waited = 0;
+    m.auto_silent = 0;
     m.swb(0x9742, 0);
     m.swb(0x9743, 1);
 }
@@ -257,6 +259,10 @@ fn sub_137e8(m: &mut Machine, r: &mut Regs) {
         r.z = false;
         return;
     }
+    if auto_advance_due(m) {
+        r.z = false;
+        return;
+    }
     let v = m.srb(0x9743).wrapping_sub(1);
     m.swb(0x9743, v);
     if v == 0 && m.srb(0x9744) != 0 {
@@ -281,6 +287,23 @@ fn sub_137e8(m: &mut Machine, r: &mut Regs) {
     // $13838
     r.d[0] = 0;
     r.z = true;
+}
+
+/// The port's auto-advance, standing in for the press $137E8 waits for: time to read what's on the page, and the voice
+/// finished. $1511E's low nibble is the sound driver's busy state, as in the script's own wait at $1016C.
+fn auto_advance_due(m: &mut Machine) -> bool {
+    let (settle, per_glyph) = match m.auto_advance {
+        0 => return false,
+        1 => (90, 5),
+        2 => (60, 3),
+        _ => (30, 2),
+    };
+    // the same 60 seconds the script's wait allows, should a sample never end
+    const LONGEST: u32 = 3600;
+    m.auto_waited += 1;
+    m.auto_silent = if m.prg_ram[0x1511E] & 0xF != 0 { 0 } else { m.auto_silent + 1 };
+    let read = m.auto_waited >= settle + m.auto_glyphs * per_glyph;
+    (read && m.auto_silent >= settle) || m.auto_waited >= LONGEST
 }
 
 /// $1383C: patches two pointers of the table chosen by $7893 and passes it to $E81A.
@@ -513,8 +536,8 @@ fn text_run(m: &mut Machine, r: &mut Regs, mut pc: u32) {
                 }
             }
             0x13BE8 => {
-                // the port's text speed: delays of a frame or two go, longer ones are the script's pauses; instant drops all
-                if m.text_speed != 0 && m.srb(0x9721) != 0 && (m.text_speed == 2 || (m.srb(0x9722) <= 2 && fast_budget > 0)) {
+                // the port's fast text: delays of a frame or two go, longer ones are the script's pauses
+                if m.text_speed == 1 && m.srb(0x9721) != 0 && m.srb(0x9722) <= 2 && fast_budget > 0 {
                     fast_budget -= 1;
                     m.swb(0x9721, 0);
                 }
@@ -528,6 +551,8 @@ fn text_run(m: &mut Machine, r: &mut Regs, mut pc: u32) {
             }
             0x13BFA => {
                 let v = m.srb(0x9722);
+                // the port's slow text: half the pace, the script's pauses as they are
+                let v = if m.text_speed == 2 && (1..=2).contains(&v) { v * 2 } else { v };
                 m.swb(0x9721, v);
                 r.d[0] = 0;
                 let v = m.srb(r.a[0]);
@@ -604,6 +629,7 @@ fn text_run(m: &mut Machine, r: &mut Regs, mut pc: u32) {
                         r.d[1] = 0;
                         r.db(1, r.d[0] as u8);
                         r.db(1, (r.d[1] as u8).wrapping_sub(0x20));
+                        m.auto_glyphs += 1;
                         if m.text_capture {
                             let e = TextEvent::Glyph { code: v, x: m.prg_ram[0x972A], y: m.prg_ram[0x972B], colour: m.prg_ram[0x9723] };
                             m.text_events.push(e);
@@ -660,6 +686,7 @@ pub fn sub_13d1c(m: &mut Machine, r: &mut Regs) {
 
 /// $13D4E: fills the table at $BD000 and the area at $BE000, passing both to $E322.
 pub fn text_clear(m: &mut Machine, r: &mut Regs) {
+    m.auto_glyphs = 0;
     if m.text_capture {
         m.text_events.push(TextEvent::Clear);
     }

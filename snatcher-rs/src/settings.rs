@@ -6,8 +6,6 @@ use std::path::Path;
 pub enum Scale {
     /// 4:3, as large as fits
     Fit,
-    /// whole-number multiples only, so every source pixel is the same size
-    Sharp,
     /// fills the screen whatever its shape
     Stretch,
 }
@@ -46,9 +44,17 @@ pub enum Filter {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TextSpeed {
+    Slow,
     Normal,
     Fast,
-    Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AutoAdvance {
+    Off,
+    Slow,
+    Normal,
+    Fast,
 }
 
 /// What can be bound. The first eight bits are the console pad's, in the game's order.
@@ -68,10 +74,11 @@ pub enum Action {
     Log,
     FastForward,
     Settings,
+    Pause,
 }
 
-pub const ACTIONS: [Action; 11] =
-    [Action::Up, Action::Down, Action::Left, Action::Right, Action::Select, Action::Cancel, Action::Blaster, Action::Start, Action::Log, Action::FastForward, Action::Settings];
+pub const ACTIONS: [Action; 12] =
+    [Action::Up, Action::Down, Action::Left, Action::Right, Action::Select, Action::Cancel, Action::Blaster, Action::Start, Action::Pause, Action::Log, Action::FastForward, Action::Settings];
 
 impl Action {
     pub fn index(self) -> usize {
@@ -93,6 +100,7 @@ impl Action {
             Action::Log => "Dialogue log",
             Action::FastForward => "Fast-forward",
             Action::Settings => "Settings",
+            Action::Pause => "Pause",
         }
     }
     fn ini_name(self) -> &'static str {
@@ -108,15 +116,16 @@ impl Action {
             Action::Log => "log",
             Action::FastForward => "fast_forward",
             Action::Settings => "settings",
+            Action::Pause => "pause",
         }
     }
 }
 
 /// In `Action` order.
-pub const DEFAULT_KEYS: [&str; 11] = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyX", "KeyC", "KeyZ", "Enter", "KeyL", "Tab", "F1"];
-pub const DEFAULT_PADS: [&str; 11] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "South", "West", "Start", "LeftShoulder", "RightTrigger", "Back"];
+pub const DEFAULT_KEYS: [&str; 12] = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyX", "KeyC", "KeyZ", "Enter", "KeyL", "Tab", "F1", "KeyP"];
+pub const DEFAULT_PADS: [&str; 12] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "South", "West", "Start", "LeftShoulder", "RightTrigger", "Back", "Start"];
 /// The defaults before `pad_layout = 2`. A file with exactly these, and no `pad_layout`, never chose them, so it gets the new ones.
-const FIRST_DEFAULT_PADS: [&str; 11] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "West", "South", "Start", "Back", "RightTrigger", "None"];
+const FIRST_DEFAULT_PADS: [&str; 12] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "West", "South", "Start", "Back", "RightTrigger", "None", "Start"];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
@@ -145,10 +154,15 @@ pub struct Settings {
     // game
     pub text_speed: TextSpeed,
     /// shooting sections by the mouse, as with the light gun
+    pub auto_advance: AutoAdvance,
+    /// 1 to 4, or 0 for the last one free
+    pub auto_save_slot: u32,
+    pub keep_blaster: bool,
     pub mouse_aim: bool,
+    pub rumble: bool,
     // controls, in `Action` order
-    pub keys: [String; 11],
-    pub pads: [String; 11],
+    pub keys: [String; 12],
+    pub pads: [String; 12],
 }
 
 impl Default for Settings {
@@ -172,7 +186,11 @@ impl Default for Settings {
             mono: false,
             mute_in_background: false,
             text_speed: TextSpeed::Normal,
+            auto_advance: AutoAdvance::Off,
+            auto_save_slot: 0,
+            keep_blaster: true,
             mouse_aim: false,
+            rumble: true,
             keys: DEFAULT_KEYS.map(String::from),
             pads: DEFAULT_PADS.map(String::from),
         }
@@ -182,7 +200,6 @@ impl Default for Settings {
 fn scale_name(s: Scale) -> &'static str {
     match s {
         Scale::Fit => "fit",
-        Scale::Sharp => "sharp",
         Scale::Stretch => "stretch",
     }
 }
@@ -203,11 +220,19 @@ fn filter_name(f: Filter) -> &'static str {
         Filter::Crt => "crt",
     }
 }
+fn auto_name(a: AutoAdvance) -> &'static str {
+    match a {
+        AutoAdvance::Off => "off",
+        AutoAdvance::Slow => "slow",
+        AutoAdvance::Normal => "normal",
+        AutoAdvance::Fast => "fast",
+    }
+}
 fn text_name(t: TextSpeed) -> &'static str {
     match t {
+        TextSpeed::Slow => "slow",
         TextSpeed::Normal => "normal",
         TextSpeed::Fast => "fast",
-        TextSpeed::Instant => "instant",
     }
 }
 
@@ -232,9 +257,9 @@ impl Settings {
                 "follow_display" => s.follow_display = v.parse().unwrap_or(s.follow_display),
                 "scale" => {
                     s.scale = match v {
-                        "sharp" => Scale::Sharp,
                         "stretch" => Scale::Stretch,
-                        "fit" => Scale::Fit,
+                        // there was a sharp once, which was never quite 4:3
+                        "fit" | "sharp" => Scale::Fit,
                         _ => s.scale,
                     }
                 }
@@ -268,10 +293,23 @@ impl Settings {
                 "mono" => s.mono = v.parse().unwrap_or(s.mono),
                 "mute_in_background" => s.mute_in_background = v.parse().unwrap_or(s.mute_in_background),
                 "mouse_aim" => s.mouse_aim = v.parse().unwrap_or(s.mouse_aim),
+                "auto_save_slot" => s.auto_save_slot = num(s.auto_save_slot, 0, 4),
+                "keep_blaster" => s.keep_blaster = v.parse().unwrap_or(s.keep_blaster),
+                "rumble" => s.rumble = v.parse().unwrap_or(s.rumble),
+                "auto_advance" => {
+                    s.auto_advance = match v {
+                        "off" => AutoAdvance::Off,
+                        "slow" => AutoAdvance::Slow,
+                        "normal" => AutoAdvance::Normal,
+                        "fast" => AutoAdvance::Fast,
+                        _ => s.auto_advance,
+                    }
+                }
                 "text_speed" => {
                     s.text_speed = match v {
-                        "fast" => TextSpeed::Fast,
-                        "instant" => TextSpeed::Instant,
+                        "slow" => TextSpeed::Slow,
+                        // there was an instant once: fast is the nearest there is now
+                        "fast" | "instant" => TextSpeed::Fast,
                         "normal" => TextSpeed::Normal,
                         _ => s.text_speed,
                     }
@@ -287,6 +325,10 @@ impl Settings {
                     }
                 }
             }
+        }
+        // the first default for pausing, for a short while
+        if pad_layout < 3 && s.pads[Action::Pause.index()] == "RightShoulder" {
+            s.pads[Action::Pause.index()] = "Start".to_string();
         }
         if pad_layout < 2 && s.pads == FIRST_DEFAULT_PADS {
             s.pads = DEFAULT_PADS.map(String::from);
@@ -307,11 +349,11 @@ impl Settings {
         o += &format!("scale = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\n\n", scale_name(self.scale), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen);
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
-        o += &format!("text_speed = {}\nmouse_aim = {}\n\n", text_name(self.text_speed), self.mouse_aim);
+        o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\nkeep_blaster = {}\nmouse_aim = {}\nrumble = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.keep_blaster, self.mouse_aim, self.rumble);
         for a in ACTIONS {
             o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
         }
-        o += "\npad_layout = 2\n";
+        o += "\npad_layout = 3\n";
         for a in ACTIONS {
             o += &format!("pad.{} = {}\n", a.ini_name(), self.pads[a.index()]);
         }
@@ -348,7 +390,7 @@ mod tests {
     #[test]
     fn everything_survives_a_round_trip() {
         let mut s = Settings::default();
-        s.scale = Scale::Sharp;
+        s.scale = Scale::Stretch;
         s.filter = Filter::Crt;
         s.brightness = 120;
         s.fullscreen = true;
@@ -359,7 +401,7 @@ mod tests {
         s.output_filter = false;
         s.mono = true;
         s.mute_in_background = true;
-        s.text_speed = TextSpeed::Instant;
+        s.text_speed = TextSpeed::Slow;
         s.load_speed = 2;
         s.keys[Action::Log.index()] = "KeyJ".into();
         s.pads[Action::Blaster.index()] = "North".into();

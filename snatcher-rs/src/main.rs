@@ -247,6 +247,15 @@ impl Pads {
             .collect()
     }
 
+    /// A buzz on the controller in use, at these motor strengths; `ms` = 0 stops one early.
+    fn rumble(&self, low: u16, high: u16, ms: u32) {
+        let g = self.last_used.filter(|g| self.open.contains(g)).or(self.open.first().copied());
+        if let Some(g) = g {
+            // SAFETY: an open controller
+            unsafe { sdl::SDL_RumbleGamepad(g, low, high, ms) };
+        }
+    }
+
     /// Every controller merged into one.
     fn read(&mut self) -> PadState {
         unsafe {
@@ -373,6 +382,11 @@ struct EmuHost {
     hold_pad: bool,
     log_button: bool,
     settings_button: bool,
+    pause_button: bool,
+    /// the pause button was also the game's Start: pause once the game has seen it
+    pause_after_start: bool,
+    /// past the title and the intro: the game's state word at $7842 is 5
+    in_play: bool,
     log: TextLog,
     settings: Settings,
     screen: Option<SettingsScreen>,
@@ -383,6 +397,12 @@ struct EmuHost {
     title: TitleMenu,
     title_frame: Vec<u32>,
     fast_forward: bool,
+    /// the game's count of the player's shots, as last seen
+    shots: u16,
+    /// and $78F8, likewise
+    shake: u16,
+    auto_save_no_slot: bool,
+    auto_save_overwrites: bool,
     fast_forward_speed: u32,
 }
 
@@ -425,10 +445,13 @@ impl EmuHost {
     /// that its music and voices carry on and changes to the volumes can be heard.
     fn settings_step(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
         let mut canvas = vec![0u32; textlog::VIEW_W * textlog::VIEW_H];
-        let (_, st) = self.poll_input();
+        let (actions, st) = self.poll_input();
+        let settings_pressed = pressed(&mut self.settings_button, actions & Action::Settings.bit() != 0);
         let Some(mut screen) = self.screen.take() else { return };
         // read here rather than when it opened: a controller can be plugged in, or picked up, with it open
         screen.pad_style = self.pads.as_ref().map_or(PadStyle::Generic, Pads::style);
+        screen.auto_save_no_slot = self.auto_save_no_slot;
+        screen.auto_save_overwrites = self.auto_save_overwrites;
         let nav = self.shared.nav_keys.load(Ordering::Relaxed) | pad_nav(st);
         let mut changed = false;
         let mut closed = false;
@@ -453,6 +476,9 @@ impl EmuHost {
         } else {
             let fresh = nav & !self.nav_prev;
             let mut presses = Vec::new();
+            if settings_pressed {
+                presses.push(Press::Back);
+            }
             for (i, (bit, p)) in [(NAV_UP, Press::Up), (NAV_DOWN, Press::Down), (NAV_LEFT, Press::Left), (NAV_RIGHT, Press::Right)].into_iter().enumerate() {
                 if self.nav_repeat[i].fire(nav & bit != 0 && (self.nav_prev != u32::MAX)) {
                     presses.push(p);
@@ -520,6 +546,10 @@ impl EmuHost {
     /// Stops the game for as long as the window's lost focus, if that's what's wanted.
     fn wait_while_paused(&mut self) {
         if self.shared.paused.load(Ordering::Relaxed) {
+            // SDL only ends a buzz while it's being polled
+            if let Some(p) = &self.pads {
+                p.rumble(0, 0, 0);
+            }
             while self.shared.paused.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -577,6 +607,38 @@ impl EmuHost {
         }
         self.shared.log_open.store(false, Ordering::Relaxed);
         self.show(pixels, w, h, stride);
+        self.hold_pad = true;
+        self.next_frame = Instant::now();
+    }
+
+    /// The game stopped where it stands until the pause button again, or Esc. The sound runs out, and carries on after.
+    fn pause_screen(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        if let Some(p) = &self.pads {
+            p.rumble(0, 0, 0);
+        }
+        // Esc comes through the same door as for the log: it closes this rather than the game
+        self.shared.log_close.store(false, Ordering::Relaxed);
+        self.shared.log_open.store(true, Ordering::Relaxed);
+        let mut frame = Vec::with_capacity(w * h);
+        for y in 0..h {
+            frame.extend_from_slice(&pixels[y * stride..y * stride + w]);
+        }
+        if self.title.active {
+            self.title.draw(&mut frame, w, h);
+        }
+        if let Some(font) = &self.log.font {
+            textlog::draw_paused(&mut frame, w, h, font);
+        }
+        self.show(&frame, w, h, w);
+        loop {
+            let (actions, _) = self.poll_input();
+            if pressed(&mut self.pause_button, actions & Action::Pause.bit() != 0) || self.shared.log_close.swap(false, Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        self.shared.log_open.store(false, Ordering::Relaxed);
+        self.show_game(pixels, w, h, stride);
         self.hold_pad = true;
         self.next_frame = Instant::now();
     }
@@ -678,6 +740,18 @@ impl Host for EmuHost {
         if pressed(&mut self.settings_button, actions & Action::Settings.bit() != 0) {
             self.open_settings();
         }
+        // The button can be the game's Start as well. In the title and the intro it's only that, as it is there that the game
+        // needs it most. In play it's a pause, and the game sees the press first: a script can be waiting for Start ($105FE).
+        if self.pause_after_start {
+            self.pause_after_start = false;
+            self.pause_screen(pixels, w, h, stride);
+        } else if pressed(&mut self.pause_button, actions & Action::Pause.bit() != 0) {
+            if actions & Action::Start.bit() == 0 {
+                self.pause_screen(pixels, w, h, stride);
+            } else if self.in_play {
+                self.pause_after_start = true;
+            }
+        }
         let fast = actions & Action::FastForward.bit() != 0;
         if self.fast_forward != fast {
             self.next_frame = Instant::now();
@@ -713,11 +787,37 @@ impl Host for EmuHost {
             self.log.feed(e);
         }
         self.title.observe(m);
+        self.in_play = u16::from_be_bytes([m.prg_ram[0x7842], m.prg_ram[0x7843]]) == 5;
         // the game's own control presets stay on the first: A, B and C as they come. Rebinding happens here, before the game.
         m.prg_ram[0x78BA] = 0;
         m.prg_ram[0x78BB] = 0;
         let s = self.shared.settings.lock().unwrap();
         self.update_gun(m, s.mouse_aim);
+        // $7908 counts the player's shots, going up by one in the routine that fires ($1263C)
+        let shots = u16::from_be_bytes([m.prg_ram[0x7908], m.prg_ram[0x7909]]);
+        // and $78F8 jumps by $38 when the player's hit ($12E40), then counts down by 2 while the picture shakes
+        let shake = u16::from_be_bytes([m.prg_ram[0x78F8], m.prg_ram[0x78F9]]);
+        let hit = shake >= self.shake.wrapping_add(0x30) && shake < 0x100;
+        if s.rumble {
+            if let Some(p) = &self.pads {
+                if hit {
+                    p.rumble(0xFFFF, 0xFFFF, 400);
+                } else if shots == self.shots.wrapping_add(1) {
+                    p.rumble(0x9000, 0xC000, 120);
+                }
+            }
+        }
+        self.shots = shots;
+        self.shake = shake;
+        // not while the settings are up: pages shouldn't turn behind them
+        m.auto_advance = if self.screen.is_some() { 0 } else { s.auto_advance as u8 };
+        m.keep_blaster = s.keep_blaster;
+        // not with the settings up: going past a slot on the way to another mustn't save there
+        m.auto_save = self.screen.is_none();
+        m.auto_save_slot = s.auto_save_slot as u8;
+        // asked here rather than remembered from the last attempt: the settings can say at once what a slot will do
+        self.auto_save_no_slot = m.brm.auto_save_slot(m.auto_save_slot).is_none();
+        self.auto_save_overwrites = m.brm.auto_save_overwrites(m.auto_save_slot);
         let muted = s.mute_in_background && !self.shared.focused.load(Ordering::Relaxed);
         m.audio.mix.master = if muted { 0.0 } else { Settings::gain(s.master) };
         m.audio.mix.cd = Settings::gain(s.cd_music);
@@ -728,7 +828,7 @@ impl Host for EmuHost {
         m.text_speed = match s.text_speed {
             TextSpeed::Normal => 0,
             TextSpeed::Fast => 1,
-            TextSpeed::Instant => 2,
+            TextSpeed::Slow => 2,
         };
     }
 
@@ -883,12 +983,8 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let Some(win) = &self.window else { return };
                 let size = win.inner_size();
-                let (scale, (w, h)) = {
-                    let scale = self.shared.settings.lock().unwrap().scale;
-                    let v = self.shared.video.lock().unwrap();
-                    (scale, (v.w, v.h))
-                };
-                let r = picture::layout(scale, size.width as usize, size.height as usize, w.max(1), h.max(1));
+                let scale = self.shared.settings.lock().unwrap().scale;
+                let r = picture::layout(scale, size.width as usize, size.height as usize);
                 let (x, y) = picture::window_to_game(r, position.x, position.y);
                 self.shared.mouse_at.store((x as u32) << 8 | y as u32, Ordering::Relaxed);
             }
@@ -966,7 +1062,7 @@ impl App {
         };
         let (dw_u, dh_u) = (dw.get() as usize, dh.get() as usize);
         if let Some(gl) = &mut self.gl {
-            let r = picture::layout(scale, dw_u, dh_u, w.max(1), h.max(1));
+            let r = picture::layout(scale, dw_u, dh_u);
             gl.cable = cable.shader_value();
             let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && r.w > 0 && r.h > 0 && gl.crt_ready() && gl.show_crt(&self.frame, w, h, r, dw_u, dh_u, brightness);
             if !crt_drawn {
@@ -1190,7 +1286,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, fast_forward_speed });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, fast_forward_speed });
             sched::run(machine, host);
         })
         .expect("game thread");
@@ -1235,6 +1331,7 @@ mod tests {
                 pads.read();
                 got
             };
+            assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_START), Action::Start.bit() | Action::Pause.bit());
             for (b, bit) in [
                 (sdl::SDL_GAMEPAD_BUTTON_DPAD_UP, 0),
                 (sdl::SDL_GAMEPAD_BUTTON_DPAD_DOWN, 1),
@@ -1243,13 +1340,13 @@ mod tests {
                 (sdl::SDL_GAMEPAD_BUTTON_EAST, 4),
                 (sdl::SDL_GAMEPAD_BUTTON_SOUTH, 5),
                 (sdl::SDL_GAMEPAD_BUTTON_WEST, 6),
-                (sdl::SDL_GAMEPAD_BUTTON_START, 7),
             ] {
                 assert_eq!(press(&mut pads, b), 1 << bit, "button {}", b.0);
             }
             assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), Action::Log.bit());
             assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_BACK), Action::Settings.bit());
             assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), 0, "nothing is bound to it");
+            assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_NORTH), 0, "nothing is bound to it");
 
             let tilt = |pads: &mut Pads, a: sdl::SDL_GamepadAxis, v: i16| {
                 sdl::SDL_SetJoystickVirtualAxis(js, a.0 as i32, v);

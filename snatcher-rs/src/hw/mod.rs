@@ -144,8 +144,23 @@ pub struct Machine {
     /// so it can't change the game's timing.
     pub text_capture: bool,
     pub text_events: Vec<TextEvent>,
-    /// Options for the port, all off in comparison runs. 1 = fast text, 2 = instant.
+    /// Options for the port, all off in comparison runs. 1 = fast text, 2 = slow.
     pub text_speed: u8,
+    /// save by itself at the command menus where the player could
+    pub auto_save: bool,
+    /// the slot it's to use: 1 to 4, or 0 for the last one free
+    pub auto_save_slot: u8,
+    /// the game's play clock, in seconds, at the last auto-save or the first menu since switching on
+    pub auto_save_clock: Option<u32>,
+    /// the blaster button only draws: it doesn't put the blaster away again
+    pub keep_blaster: bool,
+    /// turn the pages of dialogue without a press: 0 = off, 1 = slow, 2 = normal, 3 = fast
+    pub auto_advance: u8,
+    /// glyphs printed since the text area was last cleared, frames this page has been waiting, and of those the
+    /// frames since a sample last played: what auto-advance goes by. Plain fields: no bus accesses, no game timing.
+    pub auto_glyphs: u32,
+    pub auto_waited: u32,
+    pub auto_silent: u32,
     /// go straight into the game from the title, past the options screen
     pub skip_options: bool,
     /// a light gun in port 2, worked by the mouse
@@ -247,6 +262,14 @@ impl Machine {
             text_capture: false,
             text_events: Vec::new(),
             text_speed: 0,
+            auto_save: false,
+            auto_save_slot: 0,
+            auto_save_clock: None,
+            keep_blaster: false,
+            auto_advance: 0,
+            auto_glyphs: 0,
+            auto_waited: 0,
+            auto_silent: 0,
             skip_options: false,
             gun: None,
             log_mmio: false,
@@ -270,6 +293,10 @@ impl Machine {
         n.cd.load_speed = self.cd.load_speed;
         n.text_capture = self.text_capture;
         n.text_speed = self.text_speed;
+        n.auto_save = self.auto_save;
+        n.auto_save_slot = self.auto_save_slot;
+        n.keep_blaster = self.keep_blaster;
+        n.auto_advance = self.auto_advance;
         n.skip_options = self.skip_options;
         n.gun = self.gun;
         *self = n;

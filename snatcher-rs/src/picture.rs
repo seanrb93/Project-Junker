@@ -11,18 +11,12 @@ pub struct Rect {
 }
 
 /// Where the picture goes in a `dw` x `dh` window. The console's picture is 4:3 whatever its width in pixels.
-pub fn layout(scale: Scale, dw: usize, dh: usize, w: usize, h: usize) -> Rect {
+pub fn layout(scale: Scale, dw: usize, dh: usize) -> Rect {
     let (sw, sh) = match scale {
         Scale::Stretch => (dw, dh),
         Scale::Fit => {
             let sh = dh.min(dw * 3 / 4);
             (sh * 4 / 3, sh)
-        }
-        Scale::Sharp => {
-            // whole numbers in both directions: as tall as fits, then as near 4:3 as the width allows
-            let n = (dh / h).max(1);
-            let k = (((h * n * 4 / 3) as f64 / w as f64).round() as usize).min(dw / w).max(1);
-            ((w * k).min(dw), (h * n).min(dh))
         }
     };
     Rect { x: (dw - sw) / 2, y: (dh - sh) / 2, w: sw, h: sh }
@@ -254,7 +248,7 @@ pub fn render(buf: &mut [u32], dw: usize, dh: usize, src: &[u32], w: usize, h: u
     if w == 0 || h == 0 || dw == 0 || dh == 0 || src.len() < w * h {
         return;
     }
-    let r = layout(scale, dw, dh, w, h);
+    let r = layout(scale, dw, dh);
     let xmap: Vec<(u32, u32)> = (0..r.w)
         .map(|x| {
             if filter != Filter::Smooth {
@@ -300,7 +294,7 @@ mod tests {
 
     #[test]
     fn the_mouse_maps_onto_the_picture_wherever_it_is_in_the_window() {
-        let r = layout(Scale::Fit, 3840, 2160, 256, 224);
+        let r = layout(Scale::Fit, 3840, 2160);
         assert_eq!(window_to_game(r, 480.0, 0.0), (0, 0));
         assert_eq!(window_to_game(r, 480.0 + 1440.0, 1080.0), (128, 112));
         assert_eq!(window_to_game(r, 480.0 + 2879.0, 2159.0), (255, 223));
@@ -313,29 +307,20 @@ mod tests {
 
     #[test]
     fn layouts() {
-        assert_eq!(layout(Scale::Fit, 3840, 2160, 256, 224), Rect { x: 480, y: 0, w: 2880, h: 2160 });
-        assert_eq!(layout(Scale::Fit, 960, 672, 320, 224), Rect { x: 32, y: 0, w: 896, h: 672 });
-        assert_eq!(layout(Scale::Stretch, 1920, 1080, 256, 224), Rect { x: 0, y: 0, w: 1920, h: 1080 });
-        // 1080 / 224 = 4 rows per line; 896 * 4/3 / 256 = 5 columns per pixel
-        assert_eq!(layout(Scale::Sharp, 1920, 1080, 256, 224), Rect { x: 320, y: 92, w: 1280, h: 896 });
-        // 320 wide: 896 * 4/3 / 320 = 4
-        assert_eq!(layout(Scale::Sharp, 1920, 1080, 320, 224), Rect { x: 320, y: 92, w: 1280, h: 896 });
-        // too narrow for the ideal width: stays tall rather than shrinking, a little off 4:3
-        assert_eq!(layout(Scale::Sharp, 960, 720, 256, 224), Rect { x: 96, y: 24, w: 768, h: 672 });
-        // a window too small still draws something that fits
-        let r = layout(Scale::Sharp, 200, 100, 256, 224);
-        assert!(r.w <= 200 && r.h <= 100);
+        assert_eq!(layout(Scale::Fit, 3840, 2160), Rect { x: 480, y: 0, w: 2880, h: 2160 });
+        assert_eq!(layout(Scale::Fit, 960, 672), Rect { x: 32, y: 0, w: 896, h: 672 });
+        assert_eq!(layout(Scale::Stretch, 1920, 1080), Rect { x: 0, y: 0, w: 1920, h: 1080 });
     }
 
     #[test]
     fn every_mode_stays_inside_and_handles_odd_sizes() {
         let src = gradient(256, 224);
-        for scale in [Scale::Fit, Scale::Sharp, Scale::Stretch] {
+        for scale in [Scale::Fit, Scale::Stretch] {
             for filter in [Filter::None, Filter::Smooth, Filter::Scanlines, Filter::Crt] {
                 for (dw, dh) in [(1, 1), (7, 3), (255, 223), (256, 224), (1000, 200), (200, 1000), (1921, 1081)] {
                     let mut buf = vec![0xFFFF_FFFFu32; dw * dh];
                     render(&mut buf, dw, dh, &src, 256, 224, scale, filter, 130, 55);
-                    let r = layout(scale, dw, dh, 256, 224);
+                    let r = layout(scale, dw, dh);
                     for y in 0..dh {
                         for x in 0..dw {
                             if !(r.x..r.x + r.w).contains(&x) || !(r.y..r.y + r.h).contains(&y) {
