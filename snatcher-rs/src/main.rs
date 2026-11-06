@@ -27,8 +27,10 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::window::{Fullscreen, Icon, Window, WindowId};
 
-/// Sound queued ahead of the device: enough to ride out one frame's work, little enough to stay in step with the picture.
-const QUEUE_LIMIT: usize = 1800;
+/// Sound kept queued ahead of the device: enough to ride out a frame's work, little enough to stay in step with the picture.
+const QUEUE_TARGET: usize = 1800;
+/// The console's frame time: 262 lines of 3420 master clocks at 53693175 Hz.
+const FRAME_SECONDS: f64 = 262.0 * 3420.0 / 53_693_175.0;
 
 #[derive(Default)]
 struct Video {
@@ -41,7 +43,12 @@ struct Shared {
     video: Mutex<Video>,
     keys: AtomicU32,
     audio: Mutex<VecDeque<(i16, i16)>>,
-    audio_room: Condvar,
+    underruns: AtomicU32,
+    /// refreshes of the display so far, counted by `vsync_thread`
+    vsync: Mutex<u64>,
+    vsync_tick: Condvar,
+    /// show one game frame per this many refreshes; 0 = the display's rate doesn't fit, use the clock
+    refreshes_per_frame: AtomicU32,
     has_audio: std::sync::atomic::AtomicBool,
     paused: std::sync::atomic::AtomicBool,
     focused: std::sync::atomic::AtomicBool,
@@ -56,6 +63,7 @@ struct Settings {
     pause_on_focus_loss: bool,
     fast_forward_speed: u32,
     fullscreen: bool,
+    follow_display: bool,
 }
 
 const SETTINGS_FILE: &str = "# Snatcher settings. Delete this file to get the defaults back.
@@ -71,12 +79,15 @@ fast_forward_speed = 8
 
 # Start in fullscreen (true or false). Alt+Enter or F11 switches at any time.
 fullscreen = false
+
+# Follow the display's refresh when it's a multiple of the game's 59.92 Hz, such as 60, 120 or 240 Hz (true or false).
+follow_display = true
 ";
 
 impl Settings {
     /// Reads the file, writing one with the defaults if there is none. Anything unreadable keeps its default.
     fn load(path: &Path) -> Settings {
-        let mut s = Settings { load_speed: 4, pause_on_focus_loss: true, fast_forward_speed: 8, fullscreen: false };
+        let mut s = Settings { load_speed: 4, pause_on_focus_loss: true, fast_forward_speed: 8, fullscreen: false, follow_display: true };
         let Ok(text) = std::fs::read_to_string(path) else {
             let _ = std::fs::write(path, SETTINGS_FILE);
             return s;
@@ -89,6 +100,7 @@ impl Settings {
                 "pause_on_focus_loss" => s.pause_on_focus_loss = v.parse().unwrap_or(s.pause_on_focus_loss),
                 "fast_forward_speed" => s.fast_forward_speed = v.parse().unwrap_or(s.fast_forward_speed).clamp(2, 32),
                 "fullscreen" => s.fullscreen = v.parse().unwrap_or(s.fullscreen),
+                "follow_display" => s.follow_display = v.parse().unwrap_or(s.follow_display),
                 _ => {}
             }
         }
@@ -248,6 +260,71 @@ fn xinput_pad() -> u16 {
     p
 }
 
+/// Refreshes per game frame if the display's rate is close enough to a multiple of the game's that the game can
+/// simply follow it; a 60 Hz display makes the game 0.13% fast, which nobody can see or hear. Otherwise 0.
+fn refreshes_per_frame(refresh_seconds: f64) -> u32 {
+    let n = (FRAME_SECONDS / refresh_seconds).round();
+    if n >= 1.0 && (n * refresh_seconds / FRAME_SECONDS - 1.0).abs() < 0.005 { n as u32 } else { 0 }
+}
+
+/// Counts the display's refreshes and measures its rate. Windows releases `DwmFlush` once per composed refresh.
+fn vsync_thread(shared: Arc<Shared>, follow_display: bool) {
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmFlush() -> i32;
+    }
+    // for testing other displays than the one at hand
+    let fake_hz: Option<f64> = std::env::var("SNATCHER_FAKE_HZ").ok().and_then(|v| v.parse().ok());
+    let start = Instant::now();
+    let mut ticks = 0u64;
+    let mut times: Vec<f64> = Vec::with_capacity(120);
+    let mut last = start.elapsed().as_secs_f64();
+    loop {
+        let failed = match fake_hz {
+            Some(hz) => {
+                ticks += 1;
+                sleep_until(start + Duration::from_secs_f64(ticks as f64 / hz));
+                false
+            }
+            None => unsafe { DwmFlush() != 0 },
+        };
+        let now = start.elapsed().as_secs_f64();
+        if failed || now - last < 0.001 {
+            // composition isn't running: leave pacing to the clock
+            shared.refreshes_per_frame.store(0, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(50));
+            last = start.elapsed().as_secs_f64();
+            continue;
+        }
+        times.push(now - last);
+        last = now;
+        *shared.vsync.lock().unwrap() += 1;
+        shared.vsync_tick.notify_all();
+        if times.len() == 120 {
+            times.sort_by(f64::total_cmp);
+            let n = if follow_display { refreshes_per_frame(times[60]) } else { 0 };
+            shared.refreshes_per_frame.store(n, Ordering::Relaxed);
+            times.clear();
+        }
+    }
+}
+
+/// Waits accurately: a timer for most of it, then a short spin.
+fn sleep_until(t: Instant) {
+    loop {
+        let now = Instant::now();
+        if now >= t {
+            return;
+        }
+        let left = t - now;
+        if left > Duration::from_millis(2) {
+            std::thread::sleep(left - Duration::from_millis(2));
+        } else {
+            std::thread::yield_now();
+        }
+    }
+}
+
 struct EmuHost {
     shared: Arc<Shared>,
     proxy: EventLoopProxy<()>,
@@ -255,20 +332,61 @@ struct EmuHost {
     next_frame: Instant,
     /// SNATCHER_STATS=file: frame times, for measuring the pace
     stats: Option<(Instant, u32, std::fs::File)>,
+    last_vsync: u64,
     pads: Option<Pads>,
     fast_forward: bool,
     fast_forward_speed: u32,
+}
+
+impl EmuHost {
+    /// The game's pace: the display's refreshes if they fit, else the clock. Never the sound device, whose requests come
+    /// in chunks of about 10 ms and would make frames alternate between 10 and 20 ms.
+    fn wait_for_next_frame(&mut self) {
+        let n = self.shared.refreshes_per_frame.load(Ordering::Relaxed);
+        if self.fast_forward || n == 0 {
+            let speed = if self.fast_forward { self.fast_forward_speed as f64 } else { 1.0 };
+            self.next_frame += Duration::from_secs_f64(FRAME_SECONDS / speed);
+            let now = Instant::now();
+            if self.next_frame > now {
+                sleep_until(self.next_frame);
+            } else if now - self.next_frame > Duration::from_millis(100) {
+                // far behind, after a stall: don't rush to catch up
+                self.next_frame = now;
+            }
+            self.last_vsync = *self.shared.vsync.lock().unwrap();
+            return;
+        }
+        let mut c = self.shared.vsync.lock().unwrap();
+        // if the refresh already came while this frame was being made, go straight on
+        let target = self.last_vsync + n as u64;
+        let give_up = Instant::now() + Duration::from_millis(50);
+        while *c < target {
+            let now = Instant::now();
+            if now >= give_up {
+                break;
+            }
+            c = self.shared.vsync_tick.wait_timeout(c, give_up - now).unwrap().0;
+        }
+        self.last_vsync = *c;
+        self.next_frame = Instant::now();
+    }
 }
 
 impl Host for EmuHost {
     fn frame(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
         if let Some((start, n, log)) = self.stats.as_mut() {
             *n += 1;
+            {
+                use std::io::Write;
+                let _ = writeln!(log, "t {} {:.6}", n, start.elapsed().as_secs_f64());
+            }
             if *n % 60 == 0 || *n < 10 {
                 use std::io::Write;
                 let q = self.shared.audio.lock().unwrap().len();
                 let pads = self.pads.as_ref().map(Pads::names);
-                let _ = writeln!(log, "frame {} at {:.3}s queue {} pads {:?}", n, start.elapsed().as_secs_f64(), q, pads);
+                let per = self.shared.refreshes_per_frame.load(Ordering::Relaxed);
+                let under = self.shared.underruns.load(Ordering::Relaxed);
+                let _ = writeln!(log, "frame {} at {:.3}s queue {} pads {:?} refreshes_per_frame {} underruns {}", n, start.elapsed().as_secs_f64(), q, pads, per, under);
                 let _ = log.flush();
             }
         }
@@ -291,31 +409,10 @@ impl Host for EmuHost {
     }
 
     fn audio(&mut self, samples: &[(i16, i16)]) {
-        if self.fast_forward {
-            // no sound, and paced by the clock
-            self.next_frame += Duration::from_nanos(16_688_000 / self.fast_forward_speed as u64);
-            let now = Instant::now();
-            if self.next_frame > now {
-                std::thread::sleep(self.next_frame - now);
-            } else {
-                self.next_frame = now;
-            }
-        } else if self.shared.has_audio.load(Ordering::Relaxed) {
-            let mut q = self.shared.audio.lock().unwrap();
-            q.extend(samples.iter().copied());
-            while q.len() > QUEUE_LIMIT {
-                q = self.shared.audio_room.wait(q).unwrap();
-            }
-        } else {
-            // no sound device: pace by the clock at 59.92 Hz
-            self.next_frame += Duration::from_nanos(16_688_000);
-            let now = Instant::now();
-            if self.next_frame > now {
-                std::thread::sleep(self.next_frame - now);
-            } else {
-                self.next_frame = now;
-            }
+        if !self.fast_forward && self.shared.has_audio.load(Ordering::Relaxed) {
+            self.shared.audio.lock().unwrap().extend(samples.iter().copied());
         }
+        self.wait_for_next_frame();
     }
 
     fn pad(&mut self) -> u16 {
@@ -494,23 +591,82 @@ fn scale_picture(buf: &mut [u32], dw: usize, dh: usize, src: &[u32], w: usize, h
     }
 }
 
+/// Plays the queue, reading it a hair faster or slower to hold it at `QUEUE_TARGET`: the game and the sound card run from
+/// different clocks, and a 60 Hz display runs the game 0.13% fast. At most 0.5% off, with interpolation, so it can't be heard.
+struct Resampler {
+    level: f64,
+    pos: f64,
+    prev: (f32, f32),
+    next: (f32, f32),
+    filling: bool,
+}
+
+impl Resampler {
+    fn new() -> Resampler {
+        Resampler { level: QUEUE_TARGET as f64, pos: 0.0, prev: (0.0, 0.0), next: (0.0, 0.0), filling: true }
+    }
+
+    fn rate(level: f64) -> f64 {
+        1.0 + ((level - QUEUE_TARGET as f64) / 900.0).clamp(-1.0, 1.0) * 0.005
+    }
+
+    /// Fills `out` (stereo); returns whether it ran out of sound partway.
+    fn fill(&mut self, q: &mut VecDeque<(i16, i16)>, out: &mut [i16]) -> bool {
+        // far too much queued only happens after a stall: drop the excess rather than lag behind the picture
+        if q.len() > QUEUE_TARGET * 4 {
+            let excess = q.len() - QUEUE_TARGET;
+            q.drain(..excess);
+            self.level = QUEUE_TARGET as f64;
+        }
+        // after running dry, wait for some sound before starting again, so it doesn't crackle
+        if self.filling {
+            if q.len() < QUEUE_TARGET * 2 / 3 {
+                out.fill(0);
+                return false;
+            }
+            self.filling = false;
+            self.level = q.len() as f64;
+        }
+        self.level += (q.len() as f64 - self.level) * 0.05;
+        let rate = Self::rate(self.level);
+        let mut ran_out = false;
+        for frame in out.chunks_mut(2) {
+            self.pos += rate;
+            while self.pos >= 1.0 {
+                self.pos -= 1.0;
+                self.prev = self.next;
+                match q.pop_front() {
+                    Some((l, r)) => self.next = (l as f32, r as f32),
+                    None => {
+                        ran_out = true;
+                        self.filling = true;
+                        self.next = (0.0, 0.0);
+                    }
+                }
+            }
+            let t = self.pos as f32;
+            frame[0] = (self.prev.0 + (self.next.0 - self.prev.0) * t) as i16;
+            if frame.len() > 1 {
+                frame[1] = (self.prev.1 + (self.next.1 - self.prev.1) * t) as i16;
+            }
+        }
+        ran_out
+    }
+}
+
 fn start_audio(shared: &Arc<Shared>) -> Option<cpal::Stream> {
     let host = cpal::default_host();
     let dev = host.default_output_device()?;
     let cfg = cpal::StreamConfig { channels: 2, sample_rate: 44100, buffer_size: cpal::BufferSize::Default };
     let sh = shared.clone();
+    let mut resampler = Resampler::new();
     let stream = dev
         .build_output_stream(
             cfg,
             move |out: &mut [i16], _| {
                 let mut q = sh.audio.lock().unwrap();
-                for frame in out.chunks_mut(2) {
-                    let (l, r) = q.pop_front().unwrap_or((0, 0));
-                    frame[0] = l;
-                    frame[1] = r;
-                }
-                if q.len() <= QUEUE_LIMIT {
-                    sh.audio_room.notify_all();
+                if resampler.fill(&mut q, out) {
+                    sh.underruns.fetch_add(1, Ordering::Relaxed);
                 }
             },
             |_| {},
@@ -593,7 +749,10 @@ Details are in {}", info, crash_path.display()));
         video: Mutex::new(Video::default()),
         keys: AtomicU32::new(0),
         audio: Mutex::new(VecDeque::new()),
-        audio_room: Condvar::new(),
+        underruns: AtomicU32::new(0),
+        vsync: Mutex::new(0),
+        vsync_tick: Condvar::new(),
+        refreshes_per_frame: AtomicU32::new(0),
         has_audio: Default::default(),
         paused: Default::default(),
         focused: std::sync::atomic::AtomicBool::new(true),
@@ -602,12 +761,17 @@ Details are in {}", info, crash_path.display()));
     shared.has_audio.store(stream.is_some(), Ordering::Relaxed);
 
     let stats = std::env::var("SNATCHER_STATS").ok().and_then(|p| std::fs::File::create(p).ok()).map(|f| (t0, 0, f));
+    {
+        let sh = shared.clone();
+        let follow = settings.follow_display;
+        std::thread::Builder::new().name("vsync".into()).spawn(move || vsync_thread(sh, follow)).expect("vsync thread");
+    }
     let sh = shared.clone();
     std::thread::Builder::new()
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), stats, pads: Pads::new(), fast_forward: false, fast_forward_speed });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, stats, pads: Pads::new(), fast_forward: false, fast_forward_speed });
             sched::run(machine, host);
         })
         .expect("game thread");
@@ -626,7 +790,9 @@ mod tests {
     #[test]
     fn controller_inputs_reach_the_pad() {
         let mut pads = Pads::new().expect("SDL");
-        assert_eq!(pads.read(), (0, false));
+        pads.read();
+        // real controllers may be connected too; they're expected to be left alone during the test
+        let already = pads.open.len();
         unsafe {
             let mut desc: sdl::SDL_VirtualJoystickDesc = std::mem::zeroed();
             desc.version = std::mem::size_of::<sdl::SDL_VirtualJoystickDesc>() as u32;
@@ -640,7 +806,7 @@ mod tests {
 
             pads.countdown = 0;
             assert_eq!(pads.read(), (0, false));
-            assert_eq!(pads.open.len(), 1, "the new pad should be picked up");
+            assert_eq!(pads.open.len(), already + 1, "the new pad should be picked up");
 
             let press = |pads: &mut Pads, b: sdl::SDL_GamepadButton| {
                 sdl::SDL_SetJoystickVirtualButton(js, b.0 as i32, true);
@@ -685,7 +851,7 @@ mod tests {
             sdl::SDL_DetachVirtualJoystick(id);
             pads.countdown = 0;
             pads.read();
-            assert_eq!(pads.open.len(), 0, "the unplugged pad should be let go");
+            assert_eq!(pads.open.len(), already, "the unplugged pad should be let go");
         }
     }
 
@@ -714,6 +880,48 @@ mod tests {
         scale_picture(&mut small, 100, 300, &src, w, h, &mut map);
         assert_eq!(small[0], 0);
         scale_picture(&mut small, 100, 300, &[], 0, 0, &mut map);
+    }
+
+    #[test]
+    fn which_displays_the_game_follows() {
+        for (hz, want) in [(60.0, 1), (59.94, 1), (59.92, 1), (120.0, 2), (119.88, 2), (180.0, 3), (240.0, 4), (360.0, 6), (165.0, 0), (144.0, 0), (75.0, 0), (100.0, 0), (50.0, 0)] {
+            assert_eq!(refreshes_per_frame(1.0 / hz), want, "{} Hz", hz);
+        }
+    }
+
+    #[test]
+    fn sound_stays_near_its_target_at_either_extreme_and_never_clicks_on_a_steady_tone() {
+        for ratio in [1.0013f64, 0.998] {
+            // the game makes this much sound per device chunk, for a minute
+            let (mut q, mut r) = (VecDeque::new(), Resampler::new());
+            let mut out = vec![0i16; 960];
+            let (mut made, mut phase) = (0.0f64, 0.0f64);
+            let (mut under, mut last, mut worst) = (0, None::<i32>, 0i32);
+            for chunk in 0..6000 {
+                made += 480.0 * ratio;
+                while made >= 1.0 {
+                    made -= 1.0;
+                    phase += 440.0 * std::f64::consts::TAU / 44100.0;
+                    let v = (phase.sin() * 8000.0) as i16;
+                    q.push_back((v, v));
+                }
+                if r.fill(&mut q, &mut out) && chunk > 50 {
+                    under += 1;
+                }
+                if chunk > 50 {
+                    for f in out.chunks(2) {
+                        if let Some(l) = last {
+                            worst = worst.max((f[0] as i32 - l).abs());
+                        }
+                        last = Some(f[0] as i32);
+                    }
+                }
+            }
+            assert_eq!(under, 0, "ran out at ratio {}", ratio);
+            assert!((q.len() as i64 - QUEUE_TARGET as i64).abs() < 1000, "level {} at ratio {}", q.len(), ratio);
+            // a 440 Hz sine at this level moves at most about 502 per sample
+            assert!(worst < 520, "jump of {} at ratio {}", worst, ratio);
+        }
     }
 
     #[test]
