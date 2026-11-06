@@ -278,7 +278,15 @@ impl Vdp {
             let sz = self.vram16(a + 2);
             let hcells = ((sz >> 10) & 3) as usize + 1;
             let vcells = ((sz >> 8) & 3) as usize + 1;
-            let attr = self.vram16(a + 4);
+            let mut attr = self.vram16(a + 4);
+            if let Some(p) = &self.sprite_patch {
+                if attr == p.hide {
+                    continue;
+                }
+                if let Some(r) = p.remap.iter().find(|r| r.0 == attr) {
+                    attr = r.1;
+                }
+            }
             let x0 = (self.vram16(a + 6) & 0x1FF) as i32;
             if x0 == 0 && found_any {
                 break;

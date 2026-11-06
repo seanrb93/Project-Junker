@@ -22,6 +22,11 @@ struct Out {
     prev: [Vec<u32>; 2],
     log: snatcher::textlog::TextLog,
     log_view: Option<u32>,
+    title_test: bool,
+    title: snatcher::title_menu::TitleMenu,
+    title_prev: (bool, bool, u16),
+    settings_view: Option<u32>,
+    title_shot: bool,
     cdlog: bool,
     backlog: [usize; 4],
     pace: bool,
@@ -32,6 +37,16 @@ struct Out {
 impl Host for Out {
     fn frame(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
         self.frame += 1;
+        let mut composed = Vec::new();
+        let (pixels, stride) = if self.title_test && self.title.active {
+            for y in 0..h {
+                composed.extend_from_slice(&pixels[y * stride..y * stride + w]);
+            }
+            self.title.draw(&mut composed, w, h);
+            (&composed[..], w)
+        } else {
+            (pixels, stride)
+        };
         if let Some(h) = self.hashes.as_mut() {
             let n = stride * 224.min(pixels.len() / stride);
             let d1 = pixels[..n].iter().zip(&self.prev[0]).filter(|(x, y)| x != y).count();
@@ -50,6 +65,46 @@ impl Host for Out {
                 self.pace_prev.clear();
                 self.pace_prev.extend_from_slice(rows);
             }
+        }
+        if self.settings_view == Some(self.frame) {
+            // the settings screen's pages over this frame, and this frame through every filter
+            use snatcher::settings::{Filter, Scale, Settings};
+            use snatcher::settings_screen::{Press, SettingsScreen};
+            let write = |name: &str, px: &[u32], pw: usize, ph: usize, dir: &str| {
+                let mut ppm = format!("P6\n{} {}\n255\n", pw, ph).into_bytes();
+                for p in px {
+                    ppm.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+                }
+                std::fs::write(format!("{}/{}.ppm", dir, name), ppm).unwrap();
+            };
+            let (vw, vh) = (snatcher::textlog::VIEW_W, snatcher::textlog::VIEW_H);
+            let mut canvas = vec![0u32; vw * vh];
+            let (mut sc, mut st) = (SettingsScreen::new(), Settings::default());
+            st.master = 7;
+            st.filter = Filter::Scanlines;
+            st.text_speed = snatcher::settings::TextSpeed::Fast;
+            for name in ["set_picture", "set_sound", "set_game", "set_controls"] {
+                if let Some(font) = &self.log.font {
+                    sc.draw(&mut canvas, pixels, w, h, stride, &st, font);
+                    write(name, &canvas, vw, vh, &self.dir);
+                }
+                sc.press(Press::Right, &mut st);
+            }
+            let (dw, dh) = (960usize, 720usize);
+            let mut big = vec![0u32; dw * dh];
+            for (name, f, sc2, b) in [
+                ("f_none", Filter::None, Scale::Fit, 100),
+                ("f_smooth", Filter::Smooth, Scale::Fit, 100),
+                ("f_scan", Filter::Scanlines, Scale::Fit, 100),
+                ("f_crt", Filter::Crt, Scale::Fit, 130),
+                ("f_sharp", Filter::None, Scale::Sharp, 100),
+                ("f_bright", Filter::None, Scale::Fit, 150),
+            ] {
+                let tight: Vec<u32> = (0..h).flat_map(|y| pixels[y * stride..y * stride + w].iter().copied()).collect();
+                snatcher::picture::render(&mut big, dw, dh, &tight, w, h, sc2, f, b);
+                write(name, &big, dw, dh, &self.dir);
+            }
+            self.title_shot = true;
         }
         if self.log_view == Some(self.frame) {
             // a picture of the log viewer at this frame, and the same again scrolled back one screen
@@ -111,10 +166,20 @@ impl Host for Out {
         }
     }
     fn inspect(&mut self, m: &mut Machine) {
+        if self.title_test {
+            self.title.observe(m);
+            let w = |a: usize| u16::from_be_bytes([m.prg_ram[a], m.prg_ram[a + 1]]);
+            let st = (self.title.active, self.title.on_settings, w(0x7F78));
+            if st != self.title_prev {
+                println!("title f{} active {} on_settings {} game cursor {:04x}", self.frame, st.0, st.1, st.2);
+                self.title_prev = st;
+            }
+        }
         if self.cdlog && self.frame % 30 == 0 {
             let w = |m: &Machine, a: usize| u16::from_be_bytes([m.prg_ram[a], m.prg_ram[a + 1]]);
             let l = |m: &Machine, a: usize| u32::from_be_bytes([m.prg_ram[a], m.prg_ram[a + 1], m.prg_ram[a + 2], m.prg_ram[a + 3]]);
             println!("f{} cd {:04x} track {} left {} q {} | 7856={:04x} 784e={:04x} 1511e={:02x} 15120={:04x} 7f80d={:02x} 7f80f={:02x} 7f900={:02x} pcm on {:02x} ctrl {:02x} ch0 {:x}/{:x}/{:x}", self.frame, m.cd.status_word(), m.cd.track_no, m.cd.left, m.cd.queue.len(), w(m, 0x7856), w(m, 0x784E), m.prg_ram[0x1511E], w(m, 0x15120), m.prg_ram[0x7F80D], m.prg_ram[0x7F80F], m.prg_ram[0x7F900], m.pcm.onoff, m.pcm.ctrl, m.pcm.ch[0].addr >> 11, m.pcm.ch[0].ls, m.pcm.ch[0].fd);
+            println!("   state 7842={:04x} 7844={:04x} 7846={:04x} 7896={:04x} 7898={:04x} 78ba={:04x} overlay {}", w(m, 0x7842), w(m, 0x7844), w(m, 0x7846), w(m, 0x7896), w(m, 0x7898), w(m, 0x78BA), String::from_utf8_lossy(&m.prg_ram[0x2800C..0x28017]));
             println!("   ch0 stop {:04x} pos {:04x} active {:02x} | ch1 stop {:04x} pos {:04x} active {:02x}", w(m, 0x7F912), w(m, 0x7F910), m.prg_ram[0x7F914], w(m, 0x7F952), w(m, 0x7F950), m.prg_ram[0x7F954]);
             let _ = l;
         }
@@ -127,6 +192,64 @@ impl Host for Out {
             }
             if self.log.font.is_none() {
                 self.log.font = Some(snatcher::textlog::Font::from_machine(m));
+            }
+        }
+        if std::env::var("TILEDUMP").ok().and_then(|v| v.parse::<u32>().ok()) == Some(self.frame) {
+            for (name, tiles) in [("CONTINUE selected", [0x1Eu16, 0x26, 0x2E]), ("CONTINUE plain", [0x5C, 0x64, 0x6C]), ("NEW GAME selected", [0x06, 0x0E, 0x16]), ("NEW GAME plain", [0x44, 0x4C, 0x54])] {
+                println!("{}", name);
+                for y in 0..16usize {
+                    let mut line = String::new();
+                    for t0 in tiles {
+                        for tx in 0..4usize {
+                            let t = t0 as usize + tx * 2 + y / 8;
+                            for x in 0..8usize {
+                                let b = m.vdp.vram[t * 32 + (y % 8) * 4 + x / 2];
+                                let c = if x % 2 == 0 { b >> 4 } else { b & 15 };
+                                line.push(if c == 0 { '.' } else { char::from_digit(c as u32, 16).unwrap() });
+                            }
+                        }
+                    }
+                    println!("{}", line);
+                }
+            }
+            println!("arrow");
+            for y in 0..16usize {
+                let mut line = String::new();
+                for tx in 0..2usize {
+                    let t = 2 + tx * 2 + y / 8;
+                    for x in 0..8usize {
+                        let b = m.vdp.vram[t * 32 + (y % 8) * 4 + x / 2];
+                        let c = if x % 2 == 0 { b >> 4 } else { b & 15 };
+                        line.push(if c == 0 { '.' } else { char::from_digit(c as u32, 16).unwrap() });
+                    }
+                }
+                println!("{}", line);
+            }
+            println!("palette 1 {:04x?}", &m.vdp.cram[16..32]);
+        }
+        if let Ok(v) = std::env::var("TITLEDUMP") {
+            let (from, to) = v.split_once(':').map(|(x, y)| (x.parse().unwrap_or(0), y.parse().unwrap_or(0))).unwrap_or((0, 0));
+            if self.frame >= from && self.frame <= to && self.frame % 10 == 0 {
+                let hex = |m: &Machine, a: usize, n: usize| m.prg_ram[a..a + n].iter().map(|b| format!("{:02x}", b)).collect::<String>();
+                println!("f{} 7896={} 7898={} 785c={} 7f20 {} 7f70 {}", self.frame, hex(m, 0x7896, 2), hex(m, 0x7898, 2), hex(m, 0x785C, 2), hex(m, 0x7F20, 0x30), hex(m, 0x7F70, 0x30));
+                // sprites, from the table the VDP is using
+                let sat = (m.vdp.reg[5] as usize & 0x7F) << 9;
+                let mut i = 0usize;
+                let mut line = String::new();
+                for _ in 0..80 {
+                    let e = &m.vdp.vram[sat + i * 8..sat + i * 8 + 8];
+                    let y = u16::from_be_bytes([e[0], e[1]]) & 0x3FF;
+                    let size = e[2];
+                    let link = e[3] as usize;
+                    let attr = u16::from_be_bytes([e[4], e[5]]);
+                    let x = u16::from_be_bytes([e[6], e[7]]) & 0x1FF;
+                    line += &format!(" [{}: x{} y{} s{:x} a{:04x}]", i, x as i32 - 128, y as i32 - 128, size, attr);
+                    if link == 0 {
+                        break;
+                    }
+                    i = link;
+                }
+                println!("   sprites{}", line);
             }
         }
         let b = m.audio.backlog();
@@ -147,7 +270,16 @@ impl Host for Out {
         }
     }
     fn pad(&mut self) -> u16 {
-        self.script.iter().filter(|(f, _, h)| self.frame >= *f && self.frame < *f + *h).fold(0, |a, (_, b, _)| a | b)
+        let p = self.script.iter().filter(|(f, _, h)| self.frame >= *f && self.frame < *f + *h).fold(0, |a, (_, b, _)| a | b);
+        if self.title_test {
+            let (p, open) = self.title.filter(p);
+            if open {
+                println!("title f{} SETTINGS OPENED", self.frame);
+            }
+            p
+        } else {
+            p
+        }
     }
     fn save(&mut self, data: &[u8]) {
         std::fs::write(format!("{}/save.sav", self.dir), data).unwrap();
@@ -178,10 +310,14 @@ fn main() {
             }
         }
     }
-    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())) };
+    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), title_test: std::env::var("TITLE_TEST").is_ok(), title: Default::default(), title_prev: (false, false, 0), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), settings_view: std::env::var("SETTINGS_VIEW").ok().and_then(|v| v.parse().ok()), title_shot: false, backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())) };
     let mut m = Machine::new(Some(Disc::open(Path::new(&a[1])).unwrap()));
     if let Some(v) = std::env::var("LOAD_SPEED").ok().and_then(|v| v.parse().ok()) {
         m.cd.load_speed = v;
+    }
+    m.skip_options = std::env::var("SKIP_OPTIONS").is_ok();
+    if let Some(v) = std::env::var("TEXT_SPEED").ok().and_then(|v| v.parse().ok()) {
+        m.text_speed = v;
     }
     if let Ok(p) = std::env::var("SAV") {
         m.brm.load_bytes(&std::fs::read(p).unwrap());

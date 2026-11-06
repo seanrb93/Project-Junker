@@ -47,9 +47,27 @@ impl Rate {
     }
 }
 
+/// The player's sound settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mix {
+    pub master: f32,
+    pub cd: f32,
+    pub fm_psg: f32,
+    pub pcm: f32,
+    pub output_filter: bool,
+    pub mono: bool,
+}
+
+impl Default for Mix {
+    fn default() -> Mix {
+        Mix { master: 1.0, cd: 1.0, fm_psg: 1.0, pcm: 1.0, output_filter: true, mono: false }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Audio {
     pub enabled: bool,
+    pub mix: Mix,
     /// finished 44100 Hz stereo samples, taken by the frontend
     pub out: Vec<(i16, i16)>,
     lp: (f32, f32),
@@ -123,9 +141,15 @@ impl Machine {
             let (gl, gr) = ((a.fm_buf[i].0 + a.psg_buf[i].0) as f32, (a.fm_buf[i].1 + a.psg_buf[i].1) as f32);
             a.lp.0 += LOWPASS * (gl - a.lp.0);
             a.lp.1 += LOWPASS * (gr - a.lp.1);
-            let l = a.lp.0 as i32 + a.pcm_buf[i].0 + a.cd_buf[i].0;
-            let r = a.lp.1 as i32 + a.pcm_buf[i].1 + a.cd_buf[i].1;
-            a.out.push((l.clamp(-32768, 32767) as i16, r.clamp(-32768, 32767) as i16));
+            let m = a.mix;
+            let (gl, gr) = if m.output_filter { a.lp } else { (gl, gr) };
+            let mut l = (gl * m.fm_psg + a.pcm_buf[i].0 as f32 * m.pcm + a.cd_buf[i].0 as f32 * m.cd) * m.master;
+            let mut r = (gr * m.fm_psg + a.pcm_buf[i].1 as f32 * m.pcm + a.cd_buf[i].1 as f32 * m.cd) * m.master;
+            if m.mono {
+                l = (l + r) / 2.0;
+                r = l;
+            }
+            a.out.push((l.clamp(-32768.0, 32767.0) as i16, r.clamp(-32768.0, 32767.0) as i16));
         }
         a.fm_buf.drain(..n);
         a.psg_buf.drain(..n);

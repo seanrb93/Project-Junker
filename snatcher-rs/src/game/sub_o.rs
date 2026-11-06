@@ -996,6 +996,11 @@ fn d2_28d26(m: &mut Machine, r: &mut Regs) {
 
 /// $28E32
 fn d2_28e32(m: &mut Machine, r: &mut Regs) {
+    if m.skip_options && m.srw(0x7898) == 0 && m.srw(0x784E) == 0 {
+        // the port's settings screen has these: leave as the screen's QUIT does, sound included, without having drawn it
+        d2_290ce(m, r);
+        return;
+    }
     let t = jump_table(m, r, 0x7898, 0x28E40);
     match t {
         0x28E4A => d2_28e4a(m, r),

@@ -37,21 +37,33 @@ impl Font {
     }
 
     fn glyph(&self, canvas: &mut [u32], x: i32, y: usize, code: u8, colour: u32) {
+        self.glyph_on(canvas, VIEW_W, VIEW_H, x, y, code, colour);
+    }
+
+    fn glyph_on(&self, canvas: &mut [u32], bw: usize, bh: usize, x: i32, y: usize, code: u8, colour: u32) {
         if !(0x20..0x80).contains(&code) {
             return;
         }
         let g = &self.bitmaps[(code as usize - 0x20) * 8..][..8];
         for (row, bits) in g.iter().enumerate() {
             let py = y + row;
-            if py >= VIEW_H {
+            if py >= bh {
                 return;
             }
             for col in 0..8 {
                 let px = x + col;
-                if bits & (0x80 >> col) != 0 && (0..VIEW_W as i32).contains(&px) {
-                    canvas[py * VIEW_W + px as usize] = colour;
+                if bits & (0x80 >> col) != 0 && (0..bw as i32).contains(&px) {
+                    canvas[py * bw + px as usize] = colour;
                 }
             }
+        }
+    }
+
+    /// Text at (x, y) on any buffer, one pixel of shadow behind it left to the caller.
+    pub fn text_on(&self, canvas: &mut [u32], bw: usize, bh: usize, mut x: usize, y: usize, s: &str, colour: u32) {
+        for b in s.bytes() {
+            self.glyph_on(canvas, bw, bh, x as i32, y, b, colour);
+            x += self.widths[(b.wrapping_sub(0x20) as usize).min(95)] as usize;
         }
     }
 

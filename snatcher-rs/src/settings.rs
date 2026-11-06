@@ -1,0 +1,333 @@
+//! Everything the player can change, kept in snatcher.ini next to the disc image.
+
+use std::path::Path;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scale {
+    /// 4:3, as large as fits
+    Fit,
+    /// whole-number multiples only, so every source pixel is the same size
+    Sharp,
+    /// fills the screen whatever its shape
+    Stretch,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Filter {
+    None,
+    Smooth,
+    Scanlines,
+    Crt,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TextSpeed {
+    Normal,
+    Fast,
+    Instant,
+}
+
+/// What can be bound. The first eight bits are the console pad's, in the game's order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Up,
+    Down,
+    Left,
+    Right,
+    /// the pad's B
+    Cancel,
+    /// the pad's C
+    Select,
+    /// the pad's A
+    Blaster,
+    Start,
+    Log,
+    FastForward,
+    Settings,
+}
+
+pub const ACTIONS: [Action; 11] =
+    [Action::Up, Action::Down, Action::Left, Action::Right, Action::Select, Action::Cancel, Action::Blaster, Action::Start, Action::Log, Action::FastForward, Action::Settings];
+
+impl Action {
+    pub fn index(self) -> usize {
+        self as usize
+    }
+    pub fn bit(self) -> u32 {
+        1 << self as u32
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Up => "Up",
+            Action::Down => "Down",
+            Action::Left => "Left",
+            Action::Right => "Right",
+            Action::Cancel => "Cancel",
+            Action::Select => "Select / shoot",
+            Action::Blaster => "Draw blaster",
+            Action::Start => "Start",
+            Action::Log => "Dialogue log",
+            Action::FastForward => "Fast-forward",
+            Action::Settings => "Settings",
+        }
+    }
+    fn ini_name(self) -> &'static str {
+        match self {
+            Action::Up => "up",
+            Action::Down => "down",
+            Action::Left => "left",
+            Action::Right => "right",
+            Action::Cancel => "cancel",
+            Action::Select => "select",
+            Action::Blaster => "blaster",
+            Action::Start => "start",
+            Action::Log => "log",
+            Action::FastForward => "fast_forward",
+            Action::Settings => "settings",
+        }
+    }
+}
+
+/// In `Action` order.
+pub const DEFAULT_KEYS: [&str; 11] = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyX", "KeyC", "KeyZ", "Enter", "KeyL", "Tab", "F1"];
+pub const DEFAULT_PADS: [&str; 11] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "West", "South", "Start", "Back", "RightTrigger", "None"];
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Settings {
+    // set in the file only
+    pub load_speed: u32,
+    pub pause_on_focus_loss: bool,
+    pub fast_forward_speed: u32,
+    pub follow_display: bool,
+    // picture
+    pub scale: Scale,
+    pub filter: Filter,
+    /// percent
+    pub brightness: u32,
+    pub fullscreen: bool,
+    // sound, 0 to 10
+    pub master: u32,
+    pub cd_music: u32,
+    pub fm_psg: u32,
+    pub pcm: u32,
+    pub output_filter: bool,
+    pub mono: bool,
+    pub mute_in_background: bool,
+    // game
+    pub text_speed: TextSpeed,
+    // controls, in `Action` order
+    pub keys: [String; 11],
+    pub pads: [String; 11],
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            load_speed: 4,
+            pause_on_focus_loss: true,
+            fast_forward_speed: 8,
+            follow_display: true,
+            scale: Scale::Fit,
+            filter: Filter::None,
+            brightness: 100,
+            fullscreen: false,
+            master: 10,
+            cd_music: 10,
+            fm_psg: 10,
+            pcm: 10,
+            output_filter: true,
+            mono: false,
+            mute_in_background: false,
+            text_speed: TextSpeed::Normal,
+            keys: DEFAULT_KEYS.map(String::from),
+            pads: DEFAULT_PADS.map(String::from),
+        }
+    }
+}
+
+fn scale_name(s: Scale) -> &'static str {
+    match s {
+        Scale::Fit => "fit",
+        Scale::Sharp => "sharp",
+        Scale::Stretch => "stretch",
+    }
+}
+fn filter_name(f: Filter) -> &'static str {
+    match f {
+        Filter::None => "none",
+        Filter::Smooth => "smooth",
+        Filter::Scanlines => "scanlines",
+        Filter::Crt => "crt",
+    }
+}
+fn text_name(t: TextSpeed) -> &'static str {
+    match t {
+        TextSpeed::Normal => "normal",
+        TextSpeed::Fast => "fast",
+        TextSpeed::Instant => "instant",
+    }
+}
+
+impl Settings {
+    /// Anything missing or unreadable keeps its default.
+    pub fn parse(text: &str) -> Settings {
+        let mut s = Settings::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            let num = |cur: u32, lo: u32, hi: u32| v.parse().unwrap_or(cur).clamp(lo, hi);
+            match k {
+                "load_speed" => s.load_speed = num(s.load_speed, 1, 16),
+                "pause_on_focus_loss" => s.pause_on_focus_loss = v.parse().unwrap_or(s.pause_on_focus_loss),
+                "fast_forward_speed" => s.fast_forward_speed = num(s.fast_forward_speed, 2, 32),
+                "follow_display" => s.follow_display = v.parse().unwrap_or(s.follow_display),
+                "scale" => {
+                    s.scale = match v {
+                        "sharp" => Scale::Sharp,
+                        "stretch" => Scale::Stretch,
+                        "fit" => Scale::Fit,
+                        _ => s.scale,
+                    }
+                }
+                "filter" => {
+                    s.filter = match v {
+                        "smooth" => Filter::Smooth,
+                        "scanlines" => Filter::Scanlines,
+                        "crt" => Filter::Crt,
+                        "none" => Filter::None,
+                        _ => s.filter,
+                    }
+                }
+                "brightness" => s.brightness = num(s.brightness, 50, 150),
+                "fullscreen" => s.fullscreen = v.parse().unwrap_or(s.fullscreen),
+                "volume_master" => s.master = num(s.master, 0, 10),
+                "volume_cd_music" => s.cd_music = num(s.cd_music, 0, 10),
+                "volume_fm_psg" => s.fm_psg = num(s.fm_psg, 0, 10),
+                "volume_pcm" => s.pcm = num(s.pcm, 0, 10),
+                "output_filter" => s.output_filter = v.parse().unwrap_or(s.output_filter),
+                "mono" => s.mono = v.parse().unwrap_or(s.mono),
+                "mute_in_background" => s.mute_in_background = v.parse().unwrap_or(s.mute_in_background),
+                "text_speed" => {
+                    s.text_speed = match v {
+                        "fast" => TextSpeed::Fast,
+                        "instant" => TextSpeed::Instant,
+                        "normal" => TextSpeed::Normal,
+                        _ => s.text_speed,
+                    }
+                }
+                _ => {
+                    for a in ACTIONS {
+                        if k.strip_prefix("key.") == Some(a.ini_name()) {
+                            s.keys[a.index()] = v.to_string();
+                        }
+                        if k.strip_prefix("pad.") == Some(a.ini_name()) {
+                            s.pads[a.index()] = v.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        s
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut o = String::from("# Snatcher settings. Most of these are on the settings screen (F1, or hold the controller's Back button).\n# Delete this file to get the defaults back.\n\n");
+        o += "# How many times faster than a real CD drive data loads (1 = as on the console).\n";
+        o += &format!("load_speed = {}\n", self.load_speed);
+        o += "# Stop the game while its window isn't the active one.\n";
+        o += &format!("pause_on_focus_loss = {}\n", self.pause_on_focus_loss);
+        o += "# How many times normal speed fast-forward runs. Sound is muted meanwhile.\n";
+        o += &format!("fast_forward_speed = {}\n", self.fast_forward_speed);
+        o += "# Follow the display's refresh when it's a multiple of the game's 59.92 Hz, such as 60, 120 or 240 Hz.\n";
+        o += &format!("follow_display = {}\n\n", self.follow_display);
+        o += &format!("scale = {}\nfilter = {}\nbrightness = {}\nfullscreen = {}\n\n", scale_name(self.scale), filter_name(self.filter), self.brightness, self.fullscreen);
+        o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
+        o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
+        o += &format!("text_speed = {}\n\n", text_name(self.text_speed));
+        for a in ACTIONS {
+            o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
+        }
+        for a in ACTIONS {
+            o += &format!("pad.{} = {}\n", a.ini_name(), self.pads[a.index()]);
+        }
+        o
+    }
+
+    /// Reads the file, writing one with the defaults if there is none.
+    pub fn load(path: &Path) -> Settings {
+        match std::fs::read_to_string(path) {
+            Ok(t) => Settings::parse(&t),
+            Err(_) => {
+                let s = Settings::default();
+                s.save(path);
+                s
+            }
+        }
+    }
+
+    pub fn save(&self, path: &Path) {
+        let _ = std::fs::write(path, self.to_text());
+    }
+
+    /// Sound gain for a 0 to 10 setting: 10 is unchanged, and steps sound roughly even.
+    pub fn gain(v: u32) -> f32 {
+        let x = v as f32 / 10.0;
+        x * x
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_survives_a_round_trip() {
+        let mut s = Settings::default();
+        s.scale = Scale::Sharp;
+        s.filter = Filter::Crt;
+        s.brightness = 120;
+        s.fullscreen = true;
+        s.master = 7;
+        s.cd_music = 0;
+        s.fm_psg = 3;
+        s.pcm = 9;
+        s.output_filter = false;
+        s.mono = true;
+        s.mute_in_background = true;
+        s.text_speed = TextSpeed::Instant;
+        s.load_speed = 2;
+        s.keys[Action::Log.index()] = "KeyJ".into();
+        s.pads[Action::Blaster.index()] = "North".into();
+        assert_eq!(Settings::parse(&s.to_text()), s);
+    }
+
+    #[test]
+    fn an_old_file_keeps_what_it_has_and_defaults_the_rest() {
+        let s = Settings::parse("# comment\nload_speed = 1\npause_on_focus_loss = false\nfast_forward_speed = 900\nfullscreen = maybe\nbrightness = 5\nnonsense\n");
+        assert_eq!(s.load_speed, 1);
+        assert!(!s.pause_on_focus_loss);
+        assert_eq!(s.fast_forward_speed, 32);
+        assert!(!s.fullscreen);
+        assert_eq!(s.brightness, 50);
+        assert_eq!(s.master, 10);
+        assert_eq!(s.keys[Action::Up.index()], "ArrowUp");
+    }
+
+    #[test]
+    fn actions_line_up_with_the_console_pad() {
+        // the game reads these bits: up, down, left, right, B, C, A, start
+        assert_eq!(Action::Up.bit(), 1);
+        assert_eq!(Action::Right.bit(), 8);
+        assert_eq!(Action::Cancel.bit(), 16);
+        assert_eq!(Action::Select.bit(), 32);
+        assert_eq!(Action::Blaster.bit(), 64);
+        assert_eq!(Action::Start.bit(), 128);
+        assert_eq!(DEFAULT_KEYS[Action::Blaster.index()], "KeyZ");
+        assert_eq!(DEFAULT_PADS[Action::Cancel.index()], "East");
+        assert_eq!(Settings::gain(10), 1.0);
+    }
+}

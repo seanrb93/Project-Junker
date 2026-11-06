@@ -144,6 +144,10 @@ pub struct Machine {
     /// so it can't change the game's timing.
     pub text_capture: bool,
     pub text_events: Vec<TextEvent>,
+    /// Options for the port, all off in comparison runs. 1 = fast text, 2 = instant.
+    pub text_speed: u8,
+    /// go straight into the game from the title, past the options screen
+    pub skip_options: bool,
     pub log_mmio: bool,
     pub mmio_log: Vec<String>,
     pub unhandled: Vec<String>,
@@ -208,6 +212,8 @@ impl Machine {
             sub_waiting: false,
             text_capture: false,
             text_events: Vec::new(),
+            text_speed: 0,
+            skip_options: false,
             log_mmio: false,
             mmio_log: Vec::new(),
             unhandled: Vec::new(),
@@ -228,6 +234,8 @@ impl Machine {
         n.bios_reset = self.bios_reset;
         n.cd.load_speed = self.cd.load_speed;
         n.text_capture = self.text_capture;
+        n.text_speed = self.text_speed;
+        n.skip_options = self.skip_options;
         *self = n;
     }
 

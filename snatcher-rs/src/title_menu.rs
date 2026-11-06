@@ -1,0 +1,343 @@
+//! A SETTINGS line on the title menu, below the game's own.
+//!
+//! The game's menu is left to itself: this only looks at it, draws one more line in its lettering, and decides which
+//! Up, Down and Start presses it gets to see. The word is put together from the game's own letters, read from video
+//! memory, except for the S, which the game doesn't have and is drawn here to match.
+
+use crate::hw::Machine;
+use crate::hw::vdp::SpritePatch;
+use crate::hw::vdp_render::cram_rgb;
+
+const LEFT: usize = 88;
+const ARROW_X: usize = 72;
+/// Video memory tiles of the words: three sprites each, four cells wide and two high.
+const CONTINUE_LIT: [usize; 3] = [0x1E, 0x26, 0x2E];
+const CONTINUE_DIM: [usize; 3] = [0x5C, 0x64, 0x6C];
+const NEW_GAME_LIT: [usize; 3] = [0x06, 0x0E, 0x16];
+const NEW_GAME_DIM: [usize; 3] = [0x44, 0x4C, 0x54];
+const ARROW: usize = 0x02;
+/// The sprite attribute words the game uses: palette 1 and the tile.
+const ARROW_ATTR: u16 = 0x2002;
+
+const UP: u16 = 1;
+const DOWN: u16 = 2;
+const START: u16 = 128;
+
+/// The S, in the lit word's colours: d and e are the letter; digits are its shadow.
+const S_LIT: [&str; 12] = [
+    "...dddd.d...",
+    "..ddeeedde3.",
+    ".dde34.ede2.",
+    ".ddde3..ee3.",
+    "..edddd3..4.",
+    "...eedddd.3.",
+    ".d..3eeddd3.",
+    ".dd3..3dde3.",
+    ".ddd3..dde3.",
+    ".e.edddde33.",
+    "..3.eeee333.",
+    "....34333...",
+];
+
+/// A word's colour indexes: 16 rows of up to 96 columns, 0 clear.
+type Word = [[u8; 96]; 16];
+
+fn word(vram: &[u8], tiles: [usize; 3]) -> Word {
+    let mut w = [[0u8; 96]; 16];
+    for (si, &t0) in tiles.iter().enumerate() {
+        for tx in 0..4 {
+            for y in 0..16 {
+                let t = t0 + tx * 2 + y / 8;
+                for x in 0..8 {
+                    let b = vram[(t * 32 + (y % 8) * 4 + x / 2) & 0xFFFF];
+                    w[y][si * 32 + tx * 8 + x] = if x % 2 == 0 { b >> 4 } else { b & 15 };
+                }
+            }
+        }
+    }
+    w
+}
+
+/// The line's pixels as colour indexes, and how wide it came out.
+pub fn settings_word(vram: &[u8], lit: bool) -> (Word, usize) {
+    let cont = word(vram, if lit { CONTINUE_LIT } else { CONTINUE_DIM });
+    let new = word(vram, if lit { NEW_GAME_LIT } else { NEW_GAME_DIM });
+    let mut out = [[0u8; 96]; 16];
+    let mut x = 0;
+    let s = |out: &mut Word, x: &mut usize| {
+        for (row, line) in S_LIT.iter().enumerate() {
+            for (i, ch) in line.bytes().enumerate() {
+                let c = match ch {
+                    b'.' => 0,
+                    b'd' => if lit { 13 } else { 12 },
+                    b'e' => if lit { 14 } else { 15 },
+                    d => d - b'0',
+                };
+                if c != 0 {
+                    out[row + 4][*x + i] = c;
+                }
+            }
+        }
+        *x += 10;
+    };
+    let letter = |out: &mut Word, x: &mut usize, from: &Word, a: usize, b: usize| {
+        for row in 0..16 {
+            for col in a..b {
+                if from[row][col] != 0 && *x + col - a < 96 {
+                    out[row][*x + col - a] = from[row][col];
+                }
+            }
+        }
+        *x += b - a - 1; // the letters as cut bring their own gap, a little wide once S is among them
+    };
+    s(&mut out, &mut x);
+    letter(&mut out, &mut x, &new, 14, 25); // E, of NEW
+    letter(&mut out, &mut x, &cont, 33, 44); // T
+    letter(&mut out, &mut x, &cont, 33, 44); // T
+    letter(&mut out, &mut x, &cont, 44, 50); // I
+    letter(&mut out, &mut x, &cont, 50, 62); // N
+    letter(&mut out, &mut x, &new, 44, 55); // G
+    s(&mut out, &mut x);
+    (out, x)
+}
+
+/// What the menu is doing, seen once a frame.
+#[derive(Default)]
+pub struct TitleMenu {
+    pub active: bool,
+    /// the cursor is on our line
+    pub on_settings: bool,
+    has_saves: bool,
+    game_on_new_game: bool,
+    prev: u16,
+    /// presses kept from the game until they're let go, so a held button can't reach it late
+    swallow: u16,
+    /// pixels to put over the picture
+    pixels: Vec<(u16, u16, u32)>,
+}
+
+impl TitleMenu {
+    /// The game is at its title menu, waiting for a choice.
+    fn at_menu(m: &Machine) -> bool {
+        let w = |a: usize| u16::from_be_bytes([m.prg_ram[a], m.prg_ram[a + 1]]);
+        w(0x7842) == 1 && w(0x7896) == 9 && matches!(w(0x7898), 1 | 2) && m.prg_ram[0x2800C..].starts_with(b"DATA_D2")
+    }
+
+    /// Once a frame, with the machine at hand.
+    pub fn observe(&mut self, m: &mut Machine) {
+        self.active = Self::at_menu(m);
+        self.pixels.clear();
+        if !self.active {
+            self.on_settings = false;
+            self.swallow = 0;
+            m.vdp.sprite_patch = None;
+            return;
+        }
+        let w = |a: usize| u16::from_be_bytes([m.prg_ram[a], m.prg_ram[a + 1]]);
+        // with saves the menu has two lines, and $7F78 says which; without, one
+        self.has_saves = w(0x7898) == 1;
+        self.game_on_new_game = !self.has_saves || w(0x7F78) == 3;
+        let line_y = if self.has_saves { 192 } else { 176 };
+        let rgb = |c: u8| cram_rgb(m.vdp.cram[16 + c as usize], 0);
+        let (word, width) = settings_word(&m.vdp.vram, self.on_settings);
+        for (y, row) in word.iter().enumerate() {
+            for (x, &c) in row.iter().enumerate().take(width + 2) {
+                if c != 0 {
+                    self.pixels.push(((LEFT + x) as u16, (line_y + y) as u16, rgb(c)));
+                }
+            }
+        }
+        if self.on_settings {
+            // the game's arrow, moved here
+            for y in 0..16 {
+                for tx in 0..2 {
+                    let t = ARROW + tx * 2 + y / 8;
+                    for x in 0..8 {
+                        let b = m.vdp.vram[t * 32 + (y % 8) * 4 + x / 2];
+                        let c = if x % 2 == 0 { b >> 4 } else { b & 15 };
+                        if c != 0 {
+                            self.pixels.push(((ARROW_X + tx * 8 + x) as u16, (line_y + y) as u16, rgb(c)));
+                        }
+                    }
+                }
+            }
+            // while it's here the game's own arrow goes, and the word it's on goes dim
+            let (lit, dim) = if self.has_saves { (CONTINUE_LIT, CONTINUE_DIM) } else { (NEW_GAME_LIT, NEW_GAME_DIM) };
+            let attr = |t: usize| 0x2000 | t as u16;
+            m.vdp.sprite_patch = Some(SpritePatch {
+                hide: ARROW_ATTR,
+                remap: [(attr(lit[0]), attr(dim[0])), (attr(lit[1]), attr(dim[1])), (attr(lit[2]), attr(dim[2]))],
+            });
+        } else {
+            m.vdp.sprite_patch = None;
+        }
+    }
+
+    /// What the game should see of this pad, and whether Start was just pressed on our line.
+    pub fn filter(&mut self, pad: u16) -> (u16, bool) {
+        if !self.active {
+            self.prev = pad;
+            return (pad, false);
+        }
+        let fresh = pad & !self.prev;
+        self.prev = pad;
+        self.swallow &= pad;
+        let mut open = false;
+        if self.on_settings {
+            if fresh & UP != 0 {
+                // back to the line above, which is where the game's cursor already is
+                self.on_settings = false;
+                self.swallow |= UP;
+            } else if fresh & DOWN != 0 {
+                // round to the top: with two lines the game has to move its cursor, with one it's there
+                self.on_settings = false;
+                if !self.has_saves {
+                    self.swallow |= DOWN;
+                }
+            } else {
+                if fresh & START != 0 {
+                    open = true;
+                }
+                // nothing else reaches the game while the cursor is here
+                self.swallow |= pad;
+            }
+        } else if self.has_saves {
+            if fresh & DOWN != 0 && !self.game_on_new_game {
+                self.on_settings = true;
+                self.swallow |= DOWN;
+            } else if fresh & UP != 0 && self.game_on_new_game {
+                // round from the top: the game's cursor has to come off NEW GAME, so it gets this press
+                self.on_settings = true;
+            }
+        } else if fresh & (UP | DOWN) != 0 {
+            self.on_settings = true;
+            self.swallow |= fresh & (UP | DOWN);
+        }
+        (pad & !self.swallow, open)
+    }
+
+    /// Puts the line over a tightly packed picture.
+    pub fn draw(&self, pixels: &mut [u32], w: usize, h: usize) {
+        for &(x, y, c) in &self.pixels {
+            if (x as usize) < w && (y as usize) < h {
+                pixels[y as usize * w + x as usize] = c;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(has_saves: bool, on_new: bool) -> TitleMenu {
+        TitleMenu { active: true, has_saves, game_on_new_game: on_new, ..Default::default() }
+    }
+
+    fn tap(t: &mut TitleMenu, b: u16) -> (u16, bool) {
+        let r = t.filter(b);
+        t.filter(0);
+        r
+    }
+
+    #[test]
+    fn with_saves_the_cursor_goes_round_three_lines() {
+        // from CONTINUE, down: onto our line, and the game sees nothing
+        let mut t = menu(true, false);
+        assert_eq!(tap(&mut t, DOWN), (0, false));
+        assert!(t.on_settings);
+        // up: back on CONTINUE, the game sees nothing and its cursor never moved
+        assert_eq!(tap(&mut t, UP), (0, false));
+        assert!(!t.on_settings);
+        // down again, then down: round to NEW GAME, so the game does see this one
+        tap(&mut t, DOWN);
+        assert_eq!(tap(&mut t, DOWN), (DOWN, false));
+        assert!(!t.on_settings);
+        t.game_on_new_game = true;
+        // from NEW GAME, up: round to our line, the game's cursor moving off to CONTINUE underneath
+        assert_eq!(tap(&mut t, UP), (UP, false));
+        assert!(t.on_settings);
+        t.game_on_new_game = false;
+        // from NEW GAME, down: the ordinary move, ours to leave alone
+        let mut t = menu(true, true);
+        assert_eq!(tap(&mut t, DOWN), (DOWN, false));
+        assert!(!t.on_settings);
+        // from CONTINUE, up: the same
+        let mut t = menu(true, false);
+        assert_eq!(tap(&mut t, UP), (UP, false));
+        assert!(!t.on_settings);
+    }
+
+    #[test]
+    fn without_saves_two_lines_and_the_game_never_notices() {
+        let mut t = menu(false, true);
+        assert_eq!(tap(&mut t, DOWN), (0, false));
+        assert!(t.on_settings);
+        assert_eq!(tap(&mut t, DOWN), (0, false));
+        assert!(!t.on_settings);
+        assert_eq!(tap(&mut t, UP), (0, false));
+        assert!(t.on_settings);
+        assert_eq!(tap(&mut t, UP), (0, false));
+        assert!(!t.on_settings);
+    }
+
+    #[test]
+    fn start_on_our_line_opens_and_reaches_only_us() {
+        let mut t = menu(true, false);
+        tap(&mut t, DOWN);
+        assert_eq!(t.filter(START), (0, true));
+        // held: only once
+        assert_eq!(t.filter(START), (0, false));
+        t.filter(0);
+        // other buttons don't reach the game here either
+        assert_eq!(tap(&mut t, 64), (0, false));
+        // but Start elsewhere is the game's
+        let mut t = menu(true, false);
+        assert_eq!(t.filter(START), (START, false));
+    }
+
+    #[test]
+    fn a_held_button_cant_reach_the_game_late() {
+        let mut t = menu(true, false);
+        assert_eq!(t.filter(DOWN), (0, false));
+        assert_eq!(t.filter(DOWN), (0, false));
+        assert_eq!(t.filter(0), (0, false));
+        // leaving with up held: swallowed until let go
+        assert_eq!(t.filter(UP), (0, false));
+        assert!(!t.on_settings);
+        assert_eq!(t.filter(UP), (0, false));
+        assert_eq!(t.filter(0), (0, false));
+        assert_eq!(tap(&mut t, UP), (UP, false));
+    }
+
+    #[test]
+    fn away_from_the_menu_it_does_nothing() {
+        let mut t = TitleMenu::default();
+        assert_eq!(t.filter(DOWN | START), (DOWN | START, false));
+    }
+
+    #[test]
+    fn words_read_tiles_column_first() {
+        // the sprite hardware's order: down each column of cells, then across
+        let mut vram = vec![0u8; 0x10000];
+        let t = CONTINUE_LIT[0] + 2; // second column, top cell
+        vram[t * 32] = 0xD0;
+        let w = word(&vram, CONTINUE_LIT);
+        assert_eq!(w[0][8], 0xD);
+        assert_eq!(w[0][0], 0);
+        let t = CONTINUE_LIT[1] + 1; // the second sprite, first column, lower cell
+        vram[t * 32 + 4] = 0x0E;
+        let w = word(&vram, CONTINUE_LIT);
+        assert_eq!(w[9][33], 0xE);
+    }
+
+    #[test]
+    fn the_word_fits_and_the_s_changes_with_it() {
+        let vram = vec![0u8; 0x10000];
+        let (lit, width) = settings_word(&vram, true);
+        let (dim, _) = settings_word(&vram, false);
+        assert!(width <= 96, "{}", width);
+        assert_eq!(lit[4][3], 13);
+        assert_eq!(dim[4][3], 12);
+    }
+}

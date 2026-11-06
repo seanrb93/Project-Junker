@@ -98,6 +98,8 @@ RF5C164 end marker: a step that reads $FF only reloads the address from the loop
 its stop address exactly, and script command $1016C waits for that with a 3600-frame timeout. Advancing after the reload meant the position never matched: 60-second stalls wherever a script waits for a sound effect.
 Replaying from a real save: `SAV=<file> CDLOG=1 headless ...` with a pad script.
 
+Settings (`src/settings.rs`, `settings_screen.rs`, `picture.rs`): the game's options screen is skipped by `Machine::skip_options`, leaving through its normal exit ($290E2). The front end holds the game's control preset at 0 and rebinds before the game, so its A, B and C are the console pad's. Port options are off by default on `Machine`, so comparison runs still compare the original behaviour. Text speed works on the printer's delay at $9721; delays above 2 frames count as the script's pauses and survive Fast.
+
 ## Status
 - Everything is translated: IP, overlay at `$FFE100`, FM/PSG driver, SP, SUBCODE, DATA_D0/D1/D2/Y16. Sub translators' guide: `docs/TRANSLATING.md`.
 - Game binary: `src/main.rs` (winit, softbuffer, cpal). `examples/headless.rs` runs the same scheduler with a scripted pad and dumps frames and audio.

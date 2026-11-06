@@ -5,8 +5,18 @@
 
 pub const VRAM_SIZE: usize = 0x10000;
 
+/// A change to what the sprites draw, not to the game's sprite table. Off unless the port's title menu asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpritePatch {
+    /// sprites with exactly this attribute word aren't drawn
+    pub hide: u16,
+    /// attribute words drawn as others
+    pub remap: [(u16, u16); 3],
+}
+
 #[derive(Clone)]
 pub struct Vdp {
+    pub sprite_patch: Option<SpritePatch>,
     /// diagnostics
     pub log_vsram: bool,
     pub vsram_log: Vec<(u16, u16, u16, u16)>,
@@ -48,6 +58,7 @@ impl Default for Vdp {
 impl Vdp {
     pub fn new() -> Vdp {
         Vdp {
+            sprite_patch: None,
             log_vsram: false,
             vsram_log: Vec::new(),
             line_now: 0,

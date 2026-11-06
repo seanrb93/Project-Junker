@@ -498,6 +498,7 @@ pub fn text_13cd8(m: &mut Machine, r: &mut Regs) {
 
 /// The body of $13BC8, as a `match` on the 68k addresses of its labels.
 fn text_run(m: &mut Machine, r: &mut Regs, mut pc: u32) {
+    let mut fast_budget = 3i32;
     loop {
         pc = match pc {
             0x13BC8 => {
@@ -512,6 +513,11 @@ fn text_run(m: &mut Machine, r: &mut Regs, mut pc: u32) {
                 }
             }
             0x13BE8 => {
+                // the port's text speed: delays of a frame or two go, longer ones are the script's pauses; instant drops all
+                if m.text_speed != 0 && m.srb(0x9721) != 0 && (m.text_speed == 2 || (m.srb(0x9722) <= 2 && fast_budget > 0)) {
+                    fast_budget -= 1;
+                    m.swb(0x9721, 0);
+                }
                 if m.srb(0x9721) != 0 {
                     let v = m.srb(0x9721).wrapping_sub(1);
                     m.swb(0x9721, v);
