@@ -210,6 +210,7 @@ impl Machine {
         n.call_orig = self.call_orig;
         n.sub_call_orig = self.sub_call_orig;
         n.bios_reset = self.bios_reset;
+        n.cd.load_speed = self.cd.load_speed;
         *self = n;
     }
 

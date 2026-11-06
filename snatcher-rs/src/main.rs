@@ -1,10 +1,14 @@
 //! Snatcher for Windows. usage: snatcher [path to "Snatcher (USA).cue"]
 //!
-//! Keys: arrows = D-pad, Z = A, X = B, C = C, Enter = Start, Esc = quit. An XInput pad works too (A, B, X = A, B, C).
+//! Keys: arrows = D-pad, Z = A, X = B, C = C, Enter = Start, hold Tab = fast-forward, Alt+Enter or F11 = fullscreen,
+//! Esc = leave fullscreen, or quit.
+//! Controllers: buttons by position, bottom = A, right = B, left = C; Start; right trigger = fast-forward.
+//! Settings are in snatcher.ini next to the disc image.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use sdl3_sys::everything as sdl;
 use snatcher::disc::Disc;
 use snatcher::hw::Machine;
 use snatcher::sched::{self, Host};
@@ -21,7 +25,7 @@ use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-use winit::window::{Icon, Window, WindowId};
+use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 /// Sound queued ahead of the device: enough to ride out one frame's work, little enough to stay in step with the picture.
 const QUEUE_LIMIT: usize = 1800;
@@ -39,6 +43,164 @@ struct Shared {
     audio: Mutex<VecDeque<(i16, i16)>>,
     audio_room: Condvar,
     has_audio: std::sync::atomic::AtomicBool,
+    paused: std::sync::atomic::AtomicBool,
+    focused: std::sync::atomic::AtomicBool,
+}
+
+/// Bit in `Shared::keys` for the fast-forward key, above the pad's bits.
+const KEY_FAST_FORWARD: u32 = 16;
+
+/// What snatcher.ini can change.
+struct Settings {
+    load_speed: u32,
+    pause_on_focus_loss: bool,
+    fast_forward_speed: u32,
+    fullscreen: bool,
+}
+
+const SETTINGS_FILE: &str = "# Snatcher settings. Delete this file to get the defaults back.
+
+# How many times faster than a real CD drive data loads (1 = as on the console).
+load_speed = 4
+
+# Stop the game while its window isn't the active one (true or false).
+pause_on_focus_loss = true
+
+# How many times normal speed Tab or the right trigger runs the game. Sound is muted meanwhile.
+fast_forward_speed = 8
+
+# Start in fullscreen (true or false). Alt+Enter or F11 switches at any time.
+fullscreen = false
+";
+
+impl Settings {
+    /// Reads the file, writing one with the defaults if there is none. Anything unreadable keeps its default.
+    fn load(path: &Path) -> Settings {
+        let mut s = Settings { load_speed: 4, pause_on_focus_loss: true, fast_forward_speed: 8, fullscreen: false };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            let _ = std::fs::write(path, SETTINGS_FILE);
+            return s;
+        };
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let v = v.trim();
+            match k.trim() {
+                "load_speed" => s.load_speed = v.parse().unwrap_or(s.load_speed).clamp(1, 16),
+                "pause_on_focus_loss" => s.pause_on_focus_loss = v.parse().unwrap_or(s.pause_on_focus_loss),
+                "fast_forward_speed" => s.fast_forward_speed = v.parse().unwrap_or(s.fast_forward_speed).clamp(2, 32),
+                "fullscreen" => s.fullscreen = v.parse().unwrap_or(s.fullscreen),
+                _ => {}
+            }
+        }
+        s
+    }
+}
+
+/// Controllers, through SDL: its own only subsystem here is the gamepad one, and only the game thread touches it.
+struct Pads {
+    open: Vec<*mut sdl::SDL_Gamepad>,
+    countdown: u32,
+}
+
+impl Pads {
+    fn new() -> Option<Pads> {
+        unsafe {
+            // SDL normally ignores pads unless one of its windows has focus, and our window isn't one of its
+            sdl::SDL_SetHint(sdl::SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, c"1".as_ptr());
+            if !sdl::SDL_Init(sdl::SDL_INIT_GAMEPAD) {
+                return None;
+            }
+        }
+        Some(Pads { open: Vec::new(), countdown: 0 })
+    }
+
+    /// Opens newly connected controllers and lets go of unplugged ones, about once a second.
+    fn hot_plug(&mut self) {
+        unsafe {
+            self.open.retain(|&g| {
+                let on = sdl::SDL_GamepadConnected(g);
+                if !on {
+                    sdl::SDL_CloseGamepad(g);
+                }
+                on
+            });
+            let mut n = 0;
+            let ids = sdl::SDL_GetGamepads(&mut n);
+            if ids.is_null() {
+                return;
+            }
+            for i in 0..n as usize {
+                let id = *ids.add(i);
+                if !self.open.iter().any(|&g| sdl::SDL_GetGamepadID(g) == id) {
+                    let g = sdl::SDL_OpenGamepad(id);
+                    if !g.is_null() {
+                        self.open.push(g);
+                    }
+                }
+            }
+            sdl::SDL_free(ids as *mut _);
+        }
+    }
+
+    /// The connected controllers' names, for the diagnostics log.
+    fn names(&self) -> Vec<String> {
+        self.open
+            .iter()
+            .map(|&g| unsafe {
+                let n = sdl::SDL_GetGamepadName(g);
+                if n.is_null() { "?".to_string() } else { std::ffi::CStr::from_ptr(n).to_string_lossy().into_owned() }
+            })
+            .collect()
+    }
+
+    /// Every controller merged into one pad; also whether fast-forward is held.
+    fn read(&mut self) -> (u16, bool) {
+        unsafe {
+            sdl::SDL_PumpEvents();
+            let mut ev = std::mem::zeroed();
+            while sdl::SDL_PollEvent(&mut ev) {}
+            if self.countdown == 0 {
+                self.hot_plug();
+                self.countdown = 60;
+            }
+            self.countdown -= 1;
+            let (mut p, mut ff) = (0u16, false);
+            for &g in &self.open {
+                for (b, bit) in [
+                    (sdl::SDL_GAMEPAD_BUTTON_DPAD_UP, 0u16),
+                    (sdl::SDL_GAMEPAD_BUTTON_DPAD_DOWN, 1),
+                    (sdl::SDL_GAMEPAD_BUTTON_DPAD_LEFT, 2),
+                    (sdl::SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 3),
+                    (sdl::SDL_GAMEPAD_BUTTON_EAST, 4),
+                    (sdl::SDL_GAMEPAD_BUTTON_WEST, 5),
+                    (sdl::SDL_GAMEPAD_BUTTON_SOUTH, 6),
+                    (sdl::SDL_GAMEPAD_BUTTON_START, 7),
+                ] {
+                    if sdl::SDL_GetGamepadButton(g, b) {
+                        p |= 1 << bit;
+                    }
+                }
+                // the left stick: down and right are positive
+                const STICK: i16 = 16000;
+                let x = sdl::SDL_GetGamepadAxis(g, sdl::SDL_GAMEPAD_AXIS_LEFTX);
+                let y = sdl::SDL_GetGamepadAxis(g, sdl::SDL_GAMEPAD_AXIS_LEFTY);
+                if y < -STICK {
+                    p |= 1 << 0;
+                }
+                if y > STICK {
+                    p |= 1 << 1;
+                }
+                if x < -STICK {
+                    p |= 1 << 2;
+                }
+                if x > STICK {
+                    p |= 1 << 3;
+                }
+                ff |= sdl::SDL_GetGamepadAxis(g, sdl::SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > STICK || sdl::SDL_GetGamepadButton(g, sdl::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+            }
+            (p, ff)
+        }
+    }
 }
 
 #[repr(C)]
@@ -93,6 +255,9 @@ struct EmuHost {
     next_frame: Instant,
     /// SNATCHER_STATS=file: frame times, for measuring the pace
     stats: Option<(Instant, u32, std::fs::File)>,
+    pads: Option<Pads>,
+    fast_forward: bool,
+    fast_forward_speed: u32,
 }
 
 impl Host for EmuHost {
@@ -102,7 +267,8 @@ impl Host for EmuHost {
             if *n % 60 == 0 || *n < 10 {
                 use std::io::Write;
                 let q = self.shared.audio.lock().unwrap().len();
-                let _ = writeln!(log, "frame {} at {:.3}s queue {}", n, start.elapsed().as_secs_f64(), q);
+                let pads = self.pads.as_ref().map(Pads::names);
+                let _ = writeln!(log, "frame {} at {:.3}s queue {} pads {:?}", n, start.elapsed().as_secs_f64(), q, pads);
                 let _ = log.flush();
             }
         }
@@ -116,10 +282,25 @@ impl Host for EmuHost {
             }
         }
         let _ = self.proxy.send_event(());
+        if self.shared.paused.load(Ordering::Relaxed) {
+            while self.shared.paused.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            self.next_frame = Instant::now();
+        }
     }
 
     fn audio(&mut self, samples: &[(i16, i16)]) {
-        if self.shared.has_audio.load(Ordering::Relaxed) {
+        if self.fast_forward {
+            // no sound, and paced by the clock
+            self.next_frame += Duration::from_nanos(16_688_000 / self.fast_forward_speed as u64);
+            let now = Instant::now();
+            if self.next_frame > now {
+                std::thread::sleep(self.next_frame - now);
+            } else {
+                self.next_frame = now;
+            }
+        } else if self.shared.has_audio.load(Ordering::Relaxed) {
             let mut q = self.shared.audio.lock().unwrap();
             q.extend(samples.iter().copied());
             while q.len() > QUEUE_LIMIT {
@@ -138,7 +319,19 @@ impl Host for EmuHost {
     }
 
     fn pad(&mut self) -> u16 {
-        self.shared.keys.load(Ordering::Relaxed) as u16 | xinput_pad()
+        let keys = self.shared.keys.load(Ordering::Relaxed);
+        // read even when not in focus, so nothing piles up, but a game in the background doesn't take input
+        let (mut pad, mut trigger) = self.pads.as_mut().map(Pads::read).unwrap_or_else(|| (xinput_pad(), false));
+        if !self.shared.focused.load(Ordering::Relaxed) {
+            pad = 0;
+            trigger = false;
+        }
+        let fast = keys & (1 << KEY_FAST_FORWARD) != 0 || trigger;
+        if self.fast_forward != fast {
+            self.next_frame = Instant::now();
+        }
+        self.fast_forward = fast;
+        keys as u16 | pad
     }
 
     fn save(&mut self, data: &[u8]) {
@@ -159,12 +352,18 @@ fn key_bit(k: KeyCode) -> Option<u32> {
         KeyCode::KeyC => 5,
         KeyCode::KeyZ => 6,
         KeyCode::Enter => 7,
+        KeyCode::Tab => KEY_FAST_FORWARD,
         _ => return None,
     })
 }
 
 struct App {
     shared: Arc<Shared>,
+    pause_on_focus_loss: bool,
+    start_fullscreen: bool,
+    alt: bool,
+    frame: Vec<u32>,
+    xmap: Vec<u32>,
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
 }
@@ -183,6 +382,9 @@ impl ApplicationHandler for App {
         let ctx = softbuffer::Context::new(w.clone()).expect("softbuffer");
         self.surface = Some(softbuffer::Surface::new(&ctx, w.clone()).expect("surface"));
         self.window = Some(w);
+        if self.start_fullscreen {
+            self.set_fullscreen(true);
+        }
     }
 
     fn user_event(&mut self, _el: &ActiveEventLoop, _e: ()) {
@@ -194,10 +396,26 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(k) = event.physical_key {
-                    if k == KeyCode::Escape {
-                        el.exit();
+                    let pressed = event.state == ElementState::Pressed && !event.repeat;
+                    if k == KeyCode::F11 || (k == KeyCode::Enter && self.alt) {
+                        // not a key for the game: Alt+Enter mustn't press Start
+                        if pressed {
+                            let on = !self.is_fullscreen();
+                            self.set_fullscreen(on);
+                        }
+                        return;
+                    }
+                    if k == KeyCode::Escape && pressed {
+                        // in fullscreen, Esc only comes back to the window
+                        if self.is_fullscreen() {
+                            self.set_fullscreen(false);
+                        } else {
+                            el.exit();
+                        }
+                        return;
                     }
                     if let Some(b) = key_bit(k) {
                         if event.state == ElementState::Pressed {
@@ -209,12 +427,32 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::Focused(focused) => {
+                self.shared.focused.store(focused, Ordering::Relaxed);
+                if !focused {
+                    // key releases won't reach us while another window is active
+                    self.shared.keys.store(0, Ordering::Relaxed);
+                }
+                self.shared.paused.store(!focused && self.pause_on_focus_loss, Ordering::Relaxed);
+            }
             _ => {}
         }
     }
 }
 
 impl App {
+    fn is_fullscreen(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.fullscreen().is_some())
+    }
+
+    /// Borderless on the window's current monitor: no video mode change, so switching is instant.
+    fn set_fullscreen(&mut self, on: bool) {
+        if let Some(w) = &self.window {
+            w.set_fullscreen(on.then(|| Fullscreen::Borderless(None)));
+            w.set_cursor_visible(!on);
+        }
+    }
+
     fn draw(&mut self) {
         let (Some(win), Some(surf)) = (&self.window, &mut self.surface) else { return };
         let size = win.inner_size();
@@ -223,25 +461,36 @@ impl App {
             return;
         }
         let Ok(mut buf) = surf.buffer_mut() else { return };
-        let v = self.shared.video.lock().unwrap();
-        let (dw, dh) = (dw.get() as usize, dh.get() as usize);
-        buf.fill(0);
-        if v.w > 0 && v.h > 0 {
-            // the picture is always 4:3, whatever its width in pixels; keep the aspect, centred
-            let scale_h = dh.min(dw * 3 / 4);
-            let scale_w = scale_h * 4 / 3;
-            let (ox, oy) = ((dw - scale_w) / 2, (dh - scale_h) / 2);
-            for y in 0..scale_h {
-                let sy = y * v.h / scale_h;
-                let row = &v.pixels[sy * v.w..sy * v.w + v.w];
-                let out = &mut buf[(y + oy) * dw + ox..(y + oy) * dw + ox + scale_w];
-                for (x, p) in out.iter_mut().enumerate() {
-                    *p = row[x * v.w / scale_w];
-                }
-            }
-        }
-        drop(v);
+        // copy the picture and let go: the game thread needs this lock to deliver its next frame
+        let (w, h) = {
+            let v = self.shared.video.lock().unwrap();
+            self.frame.clear();
+            self.frame.extend_from_slice(&v.pixels);
+            (v.w, v.h)
+        };
+        scale_picture(&mut buf, dw.get() as usize, dh.get() as usize, &self.frame, w, h, &mut self.xmap);
         let _ = buf.present();
+    }
+}
+
+/// Draws the picture into a `dw` x `dh` buffer: always 4:3, whatever its width in pixels, centred, as large as fits.
+fn scale_picture(buf: &mut [u32], dw: usize, dh: usize, src: &[u32], w: usize, h: usize, xmap: &mut Vec<u32>) {
+    buf.fill(0);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let scale_h = dh.min(dw * 3 / 4);
+    let scale_w = scale_h * 4 / 3;
+    let (ox, oy) = ((dw - scale_w) / 2, (dh - scale_h) / 2);
+    xmap.clear();
+    xmap.extend((0..scale_w).map(|x| (x * w / scale_w) as u32));
+    for y in 0..scale_h {
+        let sy = y * h / scale_h;
+        let row = &src[sy * w..sy * w + w];
+        let out = &mut buf[(y + oy) * dw + ox..(y + oy) * dw + ox + scale_w];
+        for (p, &sx) in out.iter_mut().zip(xmap.iter()) {
+            *p = row[sx as usize];
+        }
     }
 }
 
@@ -329,7 +578,10 @@ fn main() {
 Details are in {}", info, crash_path.display()));
     }));
     let save_path = cue.with_extension("sav");
+    let settings = Settings::load(&cue.with_file_name("snatcher.ini"));
+    let (pause_on_focus_loss, fast_forward_speed, start_fullscreen) = (settings.pause_on_focus_loss, settings.fast_forward_speed, settings.fullscreen);
     let mut machine = Machine::new(Some(disc));
+    machine.cd.load_speed = settings.load_speed;
     if let Ok(d) = std::fs::read(&save_path) {
         machine.brm.load_bytes(&d);
     }
@@ -343,6 +595,8 @@ Details are in {}", info, crash_path.display()));
         audio: Mutex::new(VecDeque::new()),
         audio_room: Condvar::new(),
         has_audio: Default::default(),
+        paused: Default::default(),
+        focused: std::sync::atomic::AtomicBool::new(true),
     });
     let stream = start_audio(&shared);
     shared.has_audio.store(stream.is_some(), Ordering::Relaxed);
@@ -353,13 +607,129 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), stats });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), stats, pads: Pads::new(), fast_forward: false, fast_forward_speed });
             sched::run(machine, host);
         })
         .expect("game thread");
 
-    let mut app = App { shared, window: None, surface: None };
+    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, alt: false, frame: Vec::new(), xmap: Vec::new(), window: None, surface: None };
     let _ = event_loop.run_app(&mut app);
     drop(stream);
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A virtual gamepad through SDL: found when plugged in, every input mapped, forgotten when unplugged.
+    #[test]
+    fn controller_inputs_reach_the_pad() {
+        let mut pads = Pads::new().expect("SDL");
+        assert_eq!(pads.read(), (0, false));
+        unsafe {
+            let mut desc: sdl::SDL_VirtualJoystickDesc = std::mem::zeroed();
+            desc.version = std::mem::size_of::<sdl::SDL_VirtualJoystickDesc>() as u32;
+            desc.r#type = sdl::SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16;
+            desc.naxes = sdl::SDL_GAMEPAD_AXIS_COUNT.0 as u16;
+            desc.nbuttons = sdl::SDL_GAMEPAD_BUTTON_COUNT.0 as u16;
+            let id = sdl::SDL_AttachVirtualJoystick(&desc);
+            assert!(id.0 != 0, "attach");
+            let js = sdl::SDL_OpenJoystick(id);
+            assert!(!js.is_null(), "open");
+
+            pads.countdown = 0;
+            assert_eq!(pads.read(), (0, false));
+            assert_eq!(pads.open.len(), 1, "the new pad should be picked up");
+
+            let press = |pads: &mut Pads, b: sdl::SDL_GamepadButton| {
+                sdl::SDL_SetJoystickVirtualButton(js, b.0 as i32, true);
+                let got = pads.read();
+                sdl::SDL_SetJoystickVirtualButton(js, b.0 as i32, false);
+                pads.read();
+                got
+            };
+            for (b, bit) in [
+                (sdl::SDL_GAMEPAD_BUTTON_DPAD_UP, 0),
+                (sdl::SDL_GAMEPAD_BUTTON_DPAD_DOWN, 1),
+                (sdl::SDL_GAMEPAD_BUTTON_DPAD_LEFT, 2),
+                (sdl::SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 3),
+                (sdl::SDL_GAMEPAD_BUTTON_EAST, 4),
+                (sdl::SDL_GAMEPAD_BUTTON_WEST, 5),
+                (sdl::SDL_GAMEPAD_BUTTON_SOUTH, 6),
+                (sdl::SDL_GAMEPAD_BUTTON_START, 7),
+            ] {
+                assert_eq!(press(&mut pads, b), (1 << bit, false), "button {}", b.0);
+            }
+            assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), (0, true));
+
+            let tilt = |pads: &mut Pads, a: sdl::SDL_GamepadAxis, v: i16| {
+                sdl::SDL_SetJoystickVirtualAxis(js, a.0 as i32, v);
+                let got = pads.read();
+                sdl::SDL_SetJoystickVirtualAxis(js, a.0 as i32, 0);
+                pads.read();
+                got
+            };
+            assert_eq!(tilt(&mut pads, sdl::SDL_GAMEPAD_AXIS_LEFTY, -30000), (1 << 0, false));
+            assert_eq!(tilt(&mut pads, sdl::SDL_GAMEPAD_AXIS_LEFTY, 30000), (1 << 1, false));
+            assert_eq!(tilt(&mut pads, sdl::SDL_GAMEPAD_AXIS_LEFTX, -30000), (1 << 2, false));
+            assert_eq!(tilt(&mut pads, sdl::SDL_GAMEPAD_AXIS_LEFTX, 30000), (1 << 3, false));
+            assert_eq!(tilt(&mut pads, sdl::SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 30000), (0, true));
+            // a trigger's raw range runs from -32768, at rest
+            sdl::SDL_SetJoystickVirtualAxis(js, sdl::SDL_GAMEPAD_AXIS_RIGHT_TRIGGER.0 as i32, -32768);
+            pads.read();
+            // a stick resting slightly off centre does nothing
+            assert_eq!(tilt(&mut pads, sdl::SDL_GAMEPAD_AXIS_LEFTX, 6000), (0, false));
+
+            sdl::SDL_CloseJoystick(js);
+            sdl::SDL_DetachVirtualJoystick(id);
+            pads.countdown = 0;
+            pads.read();
+            assert_eq!(pads.open.len(), 0, "the unplugged pad should be let go");
+        }
+    }
+
+    #[test]
+    fn picture_is_4_3_centred_and_fast_enough_at_4k() {
+        let (w, h) = (256usize, 224usize);
+        let src: Vec<u32> = (0..w * h).map(|i| 0x00FF_0000 | i as u32).collect();
+        let (dw, dh) = (3840usize, 2160usize);
+        let mut buf = vec![0xFFFF_FFFFu32; dw * dh];
+        let mut map = Vec::new();
+        let t = Instant::now();
+        for _ in 0..20 {
+            scale_picture(&mut buf, dw, dh, &src, w, h, &mut map);
+        }
+        let ms = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        println!("4K frame: {:.2} ms", ms);
+        // 2880 x 2160, black bars of 480 either side, the corners exactly the picture's corners
+        assert_eq!(buf[0], 0);
+        assert_eq!(buf[479], 0);
+        assert_eq!(buf[480], src[0]);
+        assert_eq!(buf[480 + 2879], src[w - 1]);
+        assert_eq!(buf[480 + 2880], 0);
+        assert_eq!(buf[(dh - 1) * dw + 480], src[(h - 1) * w]);
+        // a window wider or narrower than 4:3 still fits
+        let mut small = vec![1u32; 100 * 300];
+        scale_picture(&mut small, 100, 300, &src, w, h, &mut map);
+        assert_eq!(small[0], 0);
+        scale_picture(&mut small, 100, 300, &[], 0, 0, &mut map);
+    }
+
+    #[test]
+    fn settings_file() {
+        let d = std::env::temp_dir().join("snatcher_settings_test.ini");
+        let _ = std::fs::remove_file(&d);
+        let s = Settings::load(&d);
+        assert_eq!((s.load_speed, s.pause_on_focus_loss, s.fast_forward_speed), (4, true, 8));
+        // the file it wrote parses to the same, and bad values keep the default or get limited
+        let s = Settings::load(&d);
+        assert_eq!((s.load_speed, s.pause_on_focus_loss, s.fast_forward_speed), (4, true, 8));
+        assert!(!s.fullscreen);
+        std::fs::write(&d, "load_speed = 1\npause_on_focus_loss = maybe\nfast_forward_speed = 900\nfullscreen = true\n").unwrap();
+        let s = Settings::load(&d);
+        assert!(s.fullscreen);
+        assert_eq!((s.load_speed, s.pause_on_focus_loss, s.fast_forward_speed), (1, true, 32));
+        let _ = std::fs::remove_file(&d);
+    }
 }

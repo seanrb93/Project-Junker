@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 cpal = "0.18.2"
+sdl3-sys = { version = "0.7.3", features = ["build-from-source-static"] }
 softbuffer = "0.4.8"
 winit = "0.30.13"
 

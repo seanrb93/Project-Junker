@@ -1281,6 +1281,7 @@ fn main() {
     let sys = disc.system_area();
     let subcode = disc.read_file("SUBCODE.BIN").unwrap();
     let mut m = Machine::new(Some(disc));
+    m.cd.load_speed = std::env::var("LOAD_SPEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
 
     // main: IP at $FF0000 (disc offset 0x200..0x6800)
     m.main_ram[..0x6600].copy_from_slice(&sys[0x200..0x6800]);

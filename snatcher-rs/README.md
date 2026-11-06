@@ -4,7 +4,11 @@ A native Rust translation of the Sega CD game Snatcher (USA). It uses your own d
 
 Build: `cargo build --release`, then run `target/release/snatcher.exe "path/to/Snatcher (USA).cue"`, or put the exe next to the `.cue`.
 
-Keys: arrows = D-pad, Z = A, X = B, C = C, Enter = Start, Esc = quit. An XInput pad works too (A, B, X = A, B, C).
+Keys: arrows = D-pad, Z = A, X = B, C = C, Enter = Start, hold Tab = fast-forward, Alt+Enter or F11 = fullscreen, Esc = leave fullscreen, or quit.
+
+Controllers: Xbox, PlayStation, Switch and most others. Buttons go by position: bottom = A, right = B, left = C, plus Start and the D-pad or left stick. Hold the right trigger to fast-forward.
+
+Settings are in `snatcher.ini` next to the `.cue`, written with the defaults on first run: `load_speed` (1 = as on the console), `pause_on_focus_loss`, `fast_forward_speed`, `fullscreen`.
 Saves go in `<cue name>.sav` next to the image.
 
 How it was made and checked: `../docs/NOTES.md`.

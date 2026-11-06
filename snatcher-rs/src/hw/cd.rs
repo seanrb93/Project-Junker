@@ -32,6 +32,8 @@ const LINES_PER_SECTOR: u32 = 209;
 
 #[derive(Clone)]
 pub struct Cd {
+    /// How many times faster than a real drive data is read and heads seek (1 = as on the console). Audio always plays at 1x.
+    pub load_speed: u32,
     /// scanlines until the next sector is decoded
     pub latency: u32,
     // ---- data reading (ROMREADN)
@@ -80,6 +82,7 @@ pub fn lba_to_bcd_msf(lba: u32) -> [u8; 4] {
 impl Cd {
     pub fn new() -> Cd {
         Cd {
+            load_speed: 1,
             latency: 0,
             next_lba: 0,
             left: 0,
@@ -163,7 +166,7 @@ impl Cd {
                     self.queue.push_back(self.next_lba);
                     self.next_lba += 1;
                     self.left -= 1;
-                    self.latency = LINES_PER_SECTOR;
+                    self.latency = LINES_PER_SECTOR / self.load_speed;
                     if self.left == 0 {
                         // the BIOS pauses by itself after the last sector ($0500 on the reference)
                         self.reading = false;
@@ -178,7 +181,7 @@ impl Cd {
     /// Command $12: play one track, then pause. Seek timing is approximate.
     pub fn start_audio(&mut self, no: u8, start: u32, end: u32) {
         let dist = start.abs_diff(self.next_lba);
-        self.latency = (11 + dist * 120 / 270000) * LINES_PER_SECTOR;
+        self.latency = (11 + dist * 120 / 270000) * LINES_PER_SECTOR / self.load_speed;
         self.reading = false;
         self.queue.clear();
         self.track_no = no;
@@ -224,7 +227,7 @@ impl Cd {
     /// ROMREADN: seek time grows with distance (*approximate*, not measured on hardware).
     pub fn start_read(&mut self, start: u32, count: u32) {
         let dist = start.abs_diff(self.next_lba);
-        self.latency = (11 + dist * 120 / 270000) * LINES_PER_SECTOR;
+        self.latency = (11 + dist * 120 / 270000) * LINES_PER_SECTOR / self.load_speed;
         self.next_lba = start;
         self.left = count;
         self.reading = count > 0;
