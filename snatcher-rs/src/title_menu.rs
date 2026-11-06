@@ -24,7 +24,8 @@ const DOWN: u16 = 2;
 const START: u16 = 128;
 
 /// The S, in the lit word's colours: d and e are the letter; digits are its shadow.
-const S_LIT: [&str; 12] = [
+/// Nine rows of letter and one of shadow, the same as the game's letters.
+const S_LIT: [&str; 10] = [
     "...dddd.d...",
     "..ddeeedde3.",
     ".dde34.ede2.",
@@ -32,11 +33,9 @@ const S_LIT: [&str; 12] = [
     "..edddd3..4.",
     "...eedddd.3.",
     ".d..3eeddd3.",
-    ".dd3..3dde3.",
-    ".ddd3..dde3.",
+    ".dd3...dde3.",
     ".e.edddde33.",
     "..3.eeee333.",
-    "....34333...",
 ];
 
 /// A word's colour indexes: 16 rows of up to 96 columns, 0 clear.
@@ -255,6 +254,15 @@ mod tests {
         let r = t.filter(b);
         t.filter(0);
         r
+    }
+
+    #[test]
+    fn the_drawn_s_sits_on_the_same_line_as_the_game_s_letters() {
+        let has_letter = |row: &str| row.contains('d');
+        assert!(has_letter(S_LIT[0]));
+        assert!(has_letter(S_LIT[8]));
+        assert!(!has_letter(S_LIT[9]), "the row under the letters is shadow");
+        assert_eq!(S_LIT.len(), 10);
     }
 
     #[test]

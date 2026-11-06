@@ -157,7 +157,6 @@ pub struct Settings {
     pub auto_advance: AutoAdvance,
     /// 1 to 4, or 0 for the last one free
     pub auto_save_slot: u32,
-    pub keep_blaster: bool,
     pub mouse_aim: bool,
     pub rumble: bool,
     // controls, in `Action` order
@@ -188,7 +187,6 @@ impl Default for Settings {
             text_speed: TextSpeed::Normal,
             auto_advance: AutoAdvance::Off,
             auto_save_slot: 0,
-            keep_blaster: true,
             mouse_aim: false,
             rumble: true,
             keys: DEFAULT_KEYS.map(String::from),
@@ -294,7 +292,6 @@ impl Settings {
                 "mute_in_background" => s.mute_in_background = v.parse().unwrap_or(s.mute_in_background),
                 "mouse_aim" => s.mouse_aim = v.parse().unwrap_or(s.mouse_aim),
                 "auto_save_slot" => s.auto_save_slot = num(s.auto_save_slot, 0, 4),
-                "keep_blaster" => s.keep_blaster = v.parse().unwrap_or(s.keep_blaster),
                 "rumble" => s.rumble = v.parse().unwrap_or(s.rumble),
                 "auto_advance" => {
                     s.auto_advance = match v {
@@ -349,7 +346,7 @@ impl Settings {
         o += &format!("scale = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\n\n", scale_name(self.scale), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen);
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
-        o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\nkeep_blaster = {}\nmouse_aim = {}\nrumble = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.keep_blaster, self.mouse_aim, self.rumble);
+        o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\nmouse_aim = {}\nrumble = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble);
         for a in ACTIONS {
             o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
         }

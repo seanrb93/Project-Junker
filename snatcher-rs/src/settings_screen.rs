@@ -41,7 +41,6 @@ enum Item {
     TextSpeed,
     AutoAdvance,
     AutoSaveSlot,
-    KeepBlaster,
     MouseAim,
     Rumble,
     Bind(Action),
@@ -100,7 +99,7 @@ fn items(p: Page, filter: Filter) -> Vec<Item> {
             v.extend([Item::Brightness, Item::Fullscreen]);
         },
         Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
-        Page::Game => v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::KeepBlaster, Item::MouseAim, Item::Rumble]),
+        Page::Game => v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::MouseAim, Item::Rumble]),
         Page::Controls => v.extend(ACTIONS.map(Item::Bind)),
     }
     v.extend([Item::Reset, Item::Close]);
@@ -358,10 +357,6 @@ impl SettingsScreen {
                 s.auto_save_slot = cycle(&[0, 1, 2, 3, 4], s.auto_save_slot, dir);
                 true
             }
-            Item::KeepBlaster => {
-                s.keep_blaster = !s.keep_blaster;
-                true
-            }
             Item::MouseAim => {
                 s.mouse_aim = !s.mouse_aim;
                 true
@@ -398,7 +393,6 @@ impl SettingsScreen {
                 s.text_speed = d.text_speed;
                 s.auto_advance = d.auto_advance;
                 s.auto_save_slot = d.auto_save_slot;
-                s.keep_blaster = d.keep_blaster;
                 s.mouse_aim = d.mouse_aim;
                 s.rumble = d.rumble;
             }
@@ -487,7 +481,6 @@ impl SettingsScreen {
                 n if self.auto_save_no_slot => format!("{} (no room)", n),
                 n => format!("{}", n),
             },
-            Item::KeepBlaster => onoff(s.keep_blaster),
             Item::MouseAim => onoff(s.mouse_aim),
             Item::Rumble => onoff(s.rumble),
             Item::Bind(a) => format!("{} / {}", key_label(&s.keys[a.index()]), pad_label(&s.pads[a.index()], self.pad_style)),
@@ -514,7 +507,6 @@ impl SettingsScreen {
             Item::TextSpeed => "Text speed".into(),
             Item::AutoAdvance => "Auto-advance text".into(),
             Item::AutoSaveSlot => "Auto-save slot".into(),
-            Item::KeepBlaster => "Keep blaster drawn".into(),
             Item::MouseAim => "Aim with mouse".into(),
             Item::Rumble => "Rumble".into(),
             Item::Bind(a) => a.label().into(),
@@ -749,19 +741,6 @@ mod tests {
         select(&mut sc, &s, Item::Reset);
         sc.press(Press::Confirm, &mut s);
         assert_eq!(s.auto_save_slot, 0);
-    }
-
-    #[test]
-    fn keep_blaster_starts_on_is_saved_and_resets() {
-        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
-        go_to(&mut sc, &mut s, Page::Game);
-        select(&mut sc, &s, Item::KeepBlaster);
-        assert!(s.keep_blaster);
-        assert!(sc.press(Press::Right, &mut s).changed);
-        assert!(!Settings::parse(&s.to_text()).keep_blaster);
-        select(&mut sc, &s, Item::Reset);
-        sc.press(Press::Confirm, &mut s);
-        assert!(s.keep_blaster);
     }
 
     #[test]

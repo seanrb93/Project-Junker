@@ -514,7 +514,19 @@ impl EmuHost {
             return;
         }
         if let Some(font) = &self.log.font {
-            screen.draw(&mut canvas, pixels, w, h, stride, &self.settings, font);
+            if self.title.active {
+                // the title menu's extra line is part of the picture behind
+                let mut frame = std::mem::take(&mut self.title_frame);
+                frame.clear();
+                for y in 0..h {
+                    frame.extend_from_slice(&pixels[y * stride..y * stride + w]);
+                }
+                self.title.draw(&mut frame, w, h);
+                screen.draw(&mut canvas, &frame, w, h, w, &self.settings, font);
+                self.title_frame = frame;
+            } else {
+                screen.draw(&mut canvas, pixels, w, h, stride, &self.settings, font);
+            }
             self.show(&canvas, textlog::VIEW_W, textlog::VIEW_H, textlog::VIEW_W);
         }
         self.screen = Some(screen);
@@ -811,7 +823,6 @@ impl Host for EmuHost {
         self.shake = shake;
         // not while the settings are up: pages shouldn't turn behind them
         m.auto_advance = if self.screen.is_some() { 0 } else { s.auto_advance as u8 };
-        m.keep_blaster = s.keep_blaster;
         // not with the settings up: going past a slot on the way to another mustn't save there
         m.auto_save = self.screen.is_none();
         m.auto_save_slot = s.auto_save_slot as u8;

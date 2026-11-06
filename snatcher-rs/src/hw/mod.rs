@@ -152,8 +152,6 @@ pub struct Machine {
     pub auto_save_slot: u8,
     /// the game's play clock, in seconds, at the last auto-save or the first menu since switching on
     pub auto_save_clock: Option<u32>,
-    /// the blaster button only draws: it doesn't put the blaster away again
-    pub keep_blaster: bool,
     /// turn the pages of dialogue without a press: 0 = off, 1 = slow, 2 = normal, 3 = fast
     pub auto_advance: u8,
     /// glyphs printed since the text area was last cleared, frames this page has been waiting, and of those the
@@ -265,7 +263,6 @@ impl Machine {
             auto_save: false,
             auto_save_slot: 0,
             auto_save_clock: None,
-            keep_blaster: false,
             auto_advance: 0,
             auto_glyphs: 0,
             auto_waited: 0,
@@ -295,7 +292,6 @@ impl Machine {
         n.text_speed = self.text_speed;
         n.auto_save = self.auto_save;
         n.auto_save_slot = self.auto_save_slot;
-        n.keep_blaster = self.keep_blaster;
         n.auto_advance = self.auto_advance;
         n.skip_options = self.skip_options;
         n.gun = self.gun;
