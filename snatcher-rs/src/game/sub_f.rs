@@ -7,7 +7,7 @@
 
 use super::{call_sub, Native, S};
 use crate::cpu::Regs;
-use crate::hw::Machine;
+use crate::hw::{Machine, TextEvent};
 
 /// Sign-extended word index or displacement.
 #[inline]
@@ -598,6 +598,10 @@ fn text_run(m: &mut Machine, r: &mut Regs, mut pc: u32) {
                         r.d[1] = 0;
                         r.db(1, r.d[0] as u8);
                         r.db(1, (r.d[1] as u8).wrapping_sub(0x20));
+                        if m.text_capture {
+                            let e = TextEvent::Glyph { code: v, x: m.prg_ram[0x972A], y: m.prg_ram[0x972B], colour: m.prg_ram[0x9723] };
+                            m.text_events.push(e);
+                        }
                         let a0 = r.a[0];
                         glyph_address(m, r);
                         glyph_draw(m, r);
@@ -650,6 +654,9 @@ pub fn sub_13d1c(m: &mut Machine, r: &mut Regs) {
 
 /// $13D4E: fills the table at $BD000 and the area at $BE000, passing both to $E322.
 pub fn text_clear(m: &mut Machine, r: &mut Regs) {
+    if m.text_capture {
+        m.text_events.push(TextEvent::Clear);
+    }
     r.a[6] = 0xBD000;
     r.d[4] = 0x8000;
     r.dw(2, 0xFE);
@@ -708,6 +715,9 @@ pub fn text_clear_area(m: &mut Machine, r: &mut Regs) {
 
 /// $13DD0: starts the printer on the text at A0.
 pub fn text_start(m: &mut Machine, r: &mut Regs) {
+    if m.text_capture {
+        m.text_events.push(TextEvent::Start(r.a[0]));
+    }
     m.swl(0x9730, r.a[0]);
     m.swb(0x9722, 0);
     m.swb(0x9721, 0);

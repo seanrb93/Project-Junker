@@ -4,3 +4,4 @@ pub mod disc;
 pub mod game;
 pub mod hw;
 pub mod sched;
+pub mod textlog;

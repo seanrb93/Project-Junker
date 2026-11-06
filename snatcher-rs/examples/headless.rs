@@ -20,6 +20,8 @@ struct Out {
     snaps: Option<(u32, u32)>,
     hashes: Option<Vec<u8>>,
     prev: [Vec<u32>; 2],
+    log: snatcher::textlog::TextLog,
+    log_view: Option<u32>,
     cdlog: bool,
     backlog: [usize; 4],
     pace: bool,
@@ -48,6 +50,22 @@ impl Host for Out {
                 self.pace_prev.clear();
                 self.pace_prev.extend_from_slice(rows);
             }
+        }
+        if self.log_view == Some(self.frame) {
+            // a picture of the log viewer at this frame, and the same again scrolled back one screen
+            let (vw, vh) = (snatcher::textlog::VIEW_W, snatcher::textlog::VIEW_H);
+            let mut canvas = vec![0u32; vw * vh];
+            let bottom = self.log.bottom();
+            for (name, scroll) in [("log_end", bottom), ("log_back", bottom.saturating_sub(snatcher::textlog::VIEW_ROWS))] {
+                self.log.draw(&mut canvas, pixels, w, h, stride, scroll);
+                let mut ppm = format!("P6\n{} {}\n255\n", vw, vh).into_bytes();
+                for p in &canvas {
+                    ppm.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+                }
+                std::fs::write(format!("{}/{}.ppm", self.dir, name), ppm).unwrap();
+            }
+            let rows: Vec<String> = self.log.rows().iter().map(|r| r.map(|l| l.text()).unwrap_or_default()).collect();
+            std::fs::write(format!("{}/log.txt", self.dir), rows.join("\n")).unwrap();
         }
         let in_range = self.snaps.is_some_and(|(a, b)| self.frame >= a && self.frame <= b);
         if in_range || (self.snap > 0 && self.frame % self.snap == 0) {
@@ -100,6 +118,17 @@ impl Host for Out {
             println!("   ch0 stop {:04x} pos {:04x} active {:02x} | ch1 stop {:04x} pos {:04x} active {:02x}", w(m, 0x7F912), w(m, 0x7F910), m.prg_ram[0x7F914], w(m, 0x7F952), w(m, 0x7F950), m.prg_ram[0x7F954]);
             let _ = l;
         }
+        if std::env::var("TEXTLOG").is_ok() {
+            m.text_capture = true;
+            let f = self.frame;
+            for e in m.text_events.drain(..) {
+                println!("{} {:?}", f, e);
+                self.log.feed(e);
+            }
+            if self.log.font.is_none() {
+                self.log.font = Some(snatcher::textlog::Font::from_machine(m));
+            }
+        }
         let b = m.audio.backlog();
         for i in 0..4 {
             self.backlog[i] = self.backlog[i].max(b[i]);
@@ -149,7 +178,7 @@ fn main() {
             }
         }
     }
-    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())) };
+    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())) };
     let mut m = Machine::new(Some(Disc::open(Path::new(&a[1])).unwrap()));
     if let Some(v) = std::env::var("LOAD_SPEED").ok().and_then(|v| v.parse().ok()) {
         m.cd.load_speed = v;

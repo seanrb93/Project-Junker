@@ -28,6 +28,16 @@ pub const LINE_MCLK: u64 = 3420;
 /// The main CPU runs at the master clock / 7, the sub CPU at 12.5 MHz from its own crystal.
 pub const SUB_CLOCK: u64 = 12_500_000;
 
+/// One step of the game's text printer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextEvent {
+    /// the printer started on the text at this address
+    Start(u32),
+    /// the text area was cleared
+    Clear,
+    Glyph { code: u8, x: u8, y: u8, colour: u8 },
+}
+
 /// Which CPU currently owns the 2M-mode Word RAM.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WordOwner {
@@ -130,6 +140,10 @@ pub struct Machine {
     pub sub_call_orig: Option<fn(&mut Machine, &mut crate::cpu::Regs, u32)>,
     /// the sub CPU is inside BIOS `$5F10`, waiting for the next level 2 interrupt
     pub sub_waiting: bool,
+    /// what the game's text printer does, when someone wants it (the dialogue log). Recording makes no bus accesses,
+    /// so it can't change the game's timing.
+    pub text_capture: bool,
+    pub text_events: Vec<TextEvent>,
     pub log_mmio: bool,
     pub mmio_log: Vec<String>,
     pub unhandled: Vec<String>,
@@ -192,6 +206,8 @@ impl Machine {
             sub_int_mask: 0,
             sub_call_orig: None,
             sub_waiting: false,
+            text_capture: false,
+            text_events: Vec::new(),
             log_mmio: false,
             mmio_log: Vec::new(),
             unhandled: Vec::new(),
@@ -211,6 +227,7 @@ impl Machine {
         n.sub_call_orig = self.sub_call_orig;
         n.bios_reset = self.bios_reset;
         n.cd.load_speed = self.cd.load_speed;
+        n.text_capture = self.text_capture;
         *self = n;
     }
 

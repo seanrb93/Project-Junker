@@ -1,8 +1,8 @@
 //! Snatcher for Windows. usage: snatcher [path to "Snatcher (USA).cue"]
 //!
 //! Keys: arrows = D-pad, Z = A, X = B, C = C, Enter = Start, hold Tab = fast-forward, Alt+Enter or F11 = fullscreen,
-//! Esc = leave fullscreen, or quit.
-//! Controllers: buttons by position, bottom = A, right = B, left = C; Start; right trigger = fast-forward.
+//! L = dialogue log, Esc = leave fullscreen, or quit.
+//! Controllers: buttons by position, bottom = A, right = B, left = C; Start; right trigger = fast-forward; Back = dialogue log.
 //! Settings are in snatcher.ini next to the disc image.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -12,6 +12,7 @@ use sdl3_sys::everything as sdl;
 use snatcher::disc::Disc;
 use snatcher::hw::Machine;
 use snatcher::sched::{self, Host};
+use snatcher::textlog::{self, TextLog};
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -52,10 +53,14 @@ struct Shared {
     has_audio: std::sync::atomic::AtomicBool,
     paused: std::sync::atomic::AtomicBool,
     focused: std::sync::atomic::AtomicBool,
+    /// the dialogue log is on screen; Esc belongs to it
+    log_open: std::sync::atomic::AtomicBool,
+    log_close: std::sync::atomic::AtomicBool,
 }
 
-/// Bit in `Shared::keys` for the fast-forward key, above the pad's bits.
+/// Bits in `Shared::keys` above the pad's: the fast-forward key and the dialogue log key.
 const KEY_FAST_FORWARD: u32 = 16;
+const KEY_LOG: u32 = 17;
 
 /// What snatcher.ini can change.
 struct Settings {
@@ -112,6 +117,8 @@ impl Settings {
 struct Pads {
     open: Vec<*mut sdl::SDL_Gamepad>,
     countdown: u32,
+    /// the Back / Create / Minus button, which the game has no use for: it opens the dialogue log
+    back: bool,
 }
 
 impl Pads {
@@ -123,7 +130,7 @@ impl Pads {
                 return None;
             }
         }
-        Some(Pads { open: Vec::new(), countdown: 0 })
+        Some(Pads { open: Vec::new(), countdown: 0, back: false })
     }
 
     /// Opens newly connected controllers and lets go of unplugged ones, about once a second.
@@ -177,7 +184,9 @@ impl Pads {
             }
             self.countdown -= 1;
             let (mut p, mut ff) = (0u16, false);
+            self.back = false;
             for &g in &self.open {
+                self.back |= sdl::SDL_GetGamepadButton(g, sdl::SDL_GAMEPAD_BUTTON_BACK);
                 for (b, bit) in [
                     (sdl::SDL_GAMEPAD_BUTTON_DPAD_UP, 0u16),
                     (sdl::SDL_GAMEPAD_BUTTON_DPAD_DOWN, 1),
@@ -334,11 +343,105 @@ struct EmuHost {
     stats: Option<(Instant, u32, std::fs::File)>,
     last_vsync: u64,
     pads: Option<Pads>,
+    pad: u16,
+    /// held until every button is up: whatever closed the log mustn't also reach the game
+    hold_pad: bool,
+    log_button: bool,
+    log: TextLog,
     fast_forward: bool,
     fast_forward_speed: u32,
 }
 
+/// Up/Down hold: one row at once, then repeating after a moment.
+struct Repeat {
+    held: u32,
+}
+
+impl Repeat {
+    fn fire(&mut self, down: bool) -> bool {
+        if !down {
+            self.held = 0;
+            return false;
+        }
+        self.held += 1;
+        self.held == 1 || (self.held > 15 && self.held % 3 == 0)
+    }
+}
+
 impl EmuHost {
+    /// Reads the keyboard and controllers: what the game sees, fast-forward, and whether the log button is down.
+    fn poll_input(&mut self) -> (u16, bool, bool) {
+        let keys = self.shared.keys.load(Ordering::Relaxed);
+        // read even when not in focus, so nothing piles up, but a game in the background doesn't take input
+        let (mut pad, mut trigger) = self.pads.as_mut().map(Pads::read).unwrap_or_else(|| (xinput_pad(), false));
+        let mut back = self.pads.as_ref().is_some_and(|p| p.back);
+        if !self.shared.focused.load(Ordering::Relaxed) {
+            pad = 0;
+            trigger = false;
+            back = false;
+        }
+        (keys as u16 | pad, keys & (1 << KEY_FAST_FORWARD) != 0 || trigger, keys & (1 << KEY_LOG) != 0 || back)
+    }
+
+    /// The dialogue log, with the game stopped until it closes.
+    fn log_viewer(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        self.shared.log_close.store(false, Ordering::Relaxed);
+        self.shared.log_open.store(true, Ordering::Relaxed);
+        let mut canvas = vec![0u32; textlog::VIEW_W * textlog::VIEW_H];
+        let mut scroll = self.log.bottom();
+        let (mut up, mut down, mut left, mut right) = (Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 });
+        // wait for what opened it to be let go, so it can close it again
+        let mut armed = false;
+        let mut last_drawn = usize::MAX;
+        loop {
+            let (pad, _, log_button) = self.poll_input();
+            if self.shared.log_close.swap(false, Ordering::Relaxed) {
+                break;
+            }
+            let close = pad & (1 << 4 | 1 << 7) != 0 || log_button;
+            if armed && close {
+                break;
+            }
+            armed |= !close;
+            let bottom = self.log.bottom();
+            if up.fire(pad & 1 != 0) {
+                scroll = scroll.saturating_sub(1);
+            }
+            if down.fire(pad & 2 != 0) {
+                scroll = (scroll + 1).min(bottom);
+            }
+            if left.fire(pad & 4 != 0) {
+                scroll = scroll.saturating_sub(textlog::VIEW_ROWS);
+            }
+            if right.fire(pad & 8 != 0) {
+                scroll = (scroll + textlog::VIEW_ROWS).min(bottom);
+            }
+            if scroll != last_drawn {
+                self.log.draw(&mut canvas, pixels, w, h, stride, scroll);
+                self.show(&canvas, textlog::VIEW_W, textlog::VIEW_H, textlog::VIEW_W);
+                last_drawn = scroll;
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        self.shared.log_open.store(false, Ordering::Relaxed);
+        self.show(pixels, w, h, stride);
+        self.hold_pad = true;
+        self.next_frame = Instant::now();
+    }
+
+    fn show(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        {
+            let mut v = self.shared.video.lock().unwrap();
+            v.w = w;
+            v.h = h;
+            v.pixels.clear();
+            for y in 0..h {
+                v.pixels.extend_from_slice(&pixels[y * stride..y * stride + w]);
+            }
+        }
+        let _ = self.proxy.send_event(());
+    }
+
     /// The game's pace: the display's refreshes if they fit, else the clock. Never the sound device, whose requests come
     /// in chunks of about 10 ms and would make frames alternate between 10 and 20 ms.
     fn wait_for_next_frame(&mut self) {
@@ -390,16 +493,18 @@ impl Host for EmuHost {
                 let _ = log.flush();
             }
         }
-        {
-            let mut v = self.shared.video.lock().unwrap();
-            v.w = w;
-            v.h = h;
-            v.pixels.clear();
-            for y in 0..h {
-                v.pixels.extend_from_slice(&pixels[y * stride..y * stride + w]);
-            }
+        self.show(pixels, w, h, stride);
+        let (pad, fast, log_button) = self.poll_input();
+        if log_button && !self.log_button {
+            self.log_viewer(pixels, w, h, stride);
         }
-        let _ = self.proxy.send_event(());
+        self.log_button = log_button;
+        if self.fast_forward != fast {
+            self.next_frame = Instant::now();
+        }
+        self.fast_forward = fast;
+        self.hold_pad &= pad != 0;
+        self.pad = if self.hold_pad { 0 } else { pad };
         if self.shared.paused.load(Ordering::Relaxed) {
             while self.shared.paused.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(10));
@@ -416,19 +521,16 @@ impl Host for EmuHost {
     }
 
     fn pad(&mut self) -> u16 {
-        let keys = self.shared.keys.load(Ordering::Relaxed);
-        // read even when not in focus, so nothing piles up, but a game in the background doesn't take input
-        let (mut pad, mut trigger) = self.pads.as_mut().map(Pads::read).unwrap_or_else(|| (xinput_pad(), false));
-        if !self.shared.focused.load(Ordering::Relaxed) {
-            pad = 0;
-            trigger = false;
+        self.pad
+    }
+
+    fn inspect(&mut self, m: &mut Machine) {
+        if self.log.font.is_none() {
+            self.log.font = Some(textlog::Font::from_machine(m));
         }
-        let fast = keys & (1 << KEY_FAST_FORWARD) != 0 || trigger;
-        if self.fast_forward != fast {
-            self.next_frame = Instant::now();
+        for e in m.text_events.drain(..) {
+            self.log.feed(e);
         }
-        self.fast_forward = fast;
-        keys as u16 | pad
     }
 
     fn save(&mut self, data: &[u8]) {
@@ -450,6 +552,7 @@ fn key_bit(k: KeyCode) -> Option<u32> {
         KeyCode::KeyZ => 6,
         KeyCode::Enter => 7,
         KeyCode::Tab => KEY_FAST_FORWARD,
+        KeyCode::KeyL => KEY_LOG,
         _ => return None,
     })
 }
@@ -506,6 +609,10 @@ impl ApplicationHandler for App {
                         return;
                     }
                     if k == KeyCode::Escape && pressed {
+                        if self.shared.log_open.load(Ordering::Relaxed) {
+                            self.shared.log_close.store(true, Ordering::Relaxed);
+                            return;
+                        }
                         // in fullscreen, Esc only comes back to the window
                         if self.is_fullscreen() {
                             self.set_fullscreen(false);
@@ -738,6 +845,7 @@ Details are in {}", info, crash_path.display()));
     let (pause_on_focus_loss, fast_forward_speed, start_fullscreen) = (settings.pause_on_focus_loss, settings.fast_forward_speed, settings.fullscreen);
     let mut machine = Machine::new(Some(disc));
     machine.cd.load_speed = settings.load_speed;
+    machine.text_capture = true;
     if let Ok(d) = std::fs::read(&save_path) {
         machine.brm.load_bytes(&d);
     }
@@ -756,6 +864,8 @@ Details are in {}", info, crash_path.display()));
         has_audio: Default::default(),
         paused: Default::default(),
         focused: std::sync::atomic::AtomicBool::new(true),
+        log_open: Default::default(),
+        log_close: Default::default(),
     });
     let stream = start_audio(&shared);
     shared.has_audio.store(stream.is_some(), Ordering::Relaxed);
@@ -771,7 +881,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, stats, pads: Pads::new(), fast_forward: false, fast_forward_speed });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, log: TextLog::default(), stats, pads: Pads::new(), fast_forward: false, fast_forward_speed });
             sched::run(machine, host);
         })
         .expect("game thread");
