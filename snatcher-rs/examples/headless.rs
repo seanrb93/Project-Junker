@@ -33,6 +33,8 @@ struct Out {
     pace: bool,
     pace_prev: Vec<u32>,
     auto_mark: Option<u64>,
+    voice: u16,
+    snd: u16,
     text_state: (u8, u8, u8, u8),
     shoot_state: (u8, u16, u16, u16, u16, u16, u16),
     ymlog: Option<std::io::BufWriter<std::fs::File>>,
@@ -41,6 +43,20 @@ struct Out {
 impl Host for Out {
     fn frame(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
         self.frame += 1;
+        if std::env::var("SAVED_VIEW").ok().and_then(|v| v.parse::<u32>().ok()) == Some(self.frame) {
+            if let Some(font) = &self.log.font {
+                let mut c: Vec<u32> = (0..h).flat_map(|y| pixels[y * stride..y * stride + w].iter().copied()).collect();
+                snatcher::textlog::draw_saved(&mut c, w, h, font);
+                let mut ppm = format!("P6
+{} {}
+255
+", w, h).into_bytes();
+                for p in &c {
+                    ppm.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+                }
+                std::fs::write(format!("{}/saved.ppm", self.dir), ppm).unwrap();
+            }
+        }
         let mut composed = Vec::new();
         let (pixels, stride) = if self.title_test && self.title.active {
             for y in 0..h {
@@ -214,6 +230,18 @@ impl Host for Out {
                 std::fs::write(format!("{}/mem{}.bin", self.dir, self.frame), &m.prg_ram).unwrap();
             }
         }
+        if std::env::var("VOICELOG").is_ok() {
+            let snd = u16::from_be_bytes([m.prg_ram[0x7F84A], m.prg_ram[0x7F84B]]);
+            if snd != self.snd {
+                println!("{} sound {:04x} driver {:02x}", self.frame, snd, m.prg_ram[0x1511E]);
+                self.snd = snd;
+            }
+            let id = u16::from_be_bytes([m.prg_ram[0x15120], m.prg_ram[0x15121]]);
+            if id != self.voice {
+                println!("{} voice {:04x} driver {:02x}", self.frame, id, m.prg_ram[0x1511E]);
+                self.voice = id;
+            }
+        }
         if std::env::var("AUTOSAVELOG").is_ok() {
             let mark = m.brm.auto_mark.as_ref().map(|x| x.1);
             if mark != self.auto_mark {
@@ -369,7 +397,7 @@ fn main() {
             }
         }
     }
-    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), gun_prev: Default::default(), title_test: std::env::var("TITLE_TEST").is_ok(), title: Default::default(), title_prev: (false, false, 0), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), settings_view: std::env::var("SETTINGS_VIEW").ok().and_then(|v| v.parse().ok()), title_shot: false, backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), auto_mark: None, text_state: Default::default(), shoot_state: Default::default(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())) };
+    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), gun_prev: Default::default(), title_test: std::env::var("TITLE_TEST").is_ok(), title: Default::default(), title_prev: (false, false, 0), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), settings_view: std::env::var("SETTINGS_VIEW").ok().and_then(|v| v.parse().ok()), title_shot: false, backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), auto_mark: None, voice: 0, snd: 0, text_state: Default::default(), shoot_state: Default::default(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())) };
     let mut m = Machine::new(Some(Disc::open(Path::new(&a[1])).unwrap()));
     if let Some(v) = std::env::var("LOAD_SPEED").ok().and_then(|v| v.parse().ok()) {
         m.cd.load_speed = v;

@@ -26,16 +26,16 @@ const START: u16 = 128;
 /// The S, in the lit word's colours: d and e are the letter; digits are its shadow.
 /// Nine rows of letter and one of shadow, the same as the game's letters.
 const S_LIT: [&str; 10] = [
-    "...dddd.d...",
+    "...dddd6d...",
     "..ddeeedde3.",
-    ".dde34.ede2.",
+    ".dde34.ede3.",
     ".ddde3..ee3.",
     "..edddd3..4.",
     "...eedddd.3.",
     ".d..3eeddd3.",
     ".dd3...dde3.",
-    ".e.edddde33.",
-    "..3.eeee333.",
+    "..dddddde33.",
+    "...eeeeee3..",
 ];
 
 /// A word's colour indexes: 16 rows of up to 96 columns, 0 clear.

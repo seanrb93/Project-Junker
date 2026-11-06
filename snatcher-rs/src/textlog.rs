@@ -75,17 +75,29 @@ impl Font {
     }
 }
 
-/// The word PAUSED on a dark strip across the top of a picture of `w` x `h` pixels.
-pub fn draw_paused(frame: &mut [u32], w: usize, h: usize, font: &Font) {
+/// A word on a dark strip, near the top of a picture of `w` x `h` pixels.
+fn draw_strip(frame: &mut [u32], w: usize, h: usize, font: &Font, left: usize, strip_w: usize, text: &str) {
     const TOP: usize = 6;
     const STRIP_H: usize = 12;
-    const STRIP_W: usize = 64;
-    let left = w.saturating_sub(STRIP_W) / 2;
+    let strip_w = strip_w.min(w.saturating_sub(left));
     for y in TOP..(TOP + STRIP_H).min(h) {
         let row = y * w + left;
-        frame[row..row + STRIP_W.min(w)].fill(0);
+        frame[row..row + strip_w].fill(0);
     }
-    font.text_on(frame, w, h, left + 8, TOP + 2, "PAUSED", WHITE);
+    font.text_on(frame, w, h, left + 8, TOP + 2, text, WHITE);
+}
+
+/// PAUSED, across the middle.
+pub fn draw_paused(frame: &mut [u32], w: usize, h: usize, font: &Font) {
+    const STRIP_W: usize = 64;
+    draw_strip(frame, w, h, font, w.saturating_sub(STRIP_W) / 2, STRIP_W, "PAUSED");
+}
+
+/// Saved, in the top right corner.
+pub fn draw_saved(frame: &mut [u32], w: usize, h: usize, font: &Font) {
+    const STRIP_W: usize = 52;
+    const MARGIN: usize = 8;
+    draw_strip(frame, w, h, font, w.saturating_sub(STRIP_W + MARGIN), STRIP_W, "Saved");
 }
 
 /// One row of a page, with each glyph where the game put it.

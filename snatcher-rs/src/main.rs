@@ -82,6 +82,8 @@ struct Shared {
     focused: std::sync::atomic::AtomicBool,
     /// the dialogue log is on screen; Esc belongs to it
     log_open: std::sync::atomic::AtomicBool,
+    /// the mouse is aiming the blaster right now
+    aiming: std::sync::atomic::AtomicBool,
     log_close: std::sync::atomic::AtomicBool,
 }
 
@@ -403,6 +405,10 @@ struct EmuHost {
     shake: u16,
     auto_save_no_slot: bool,
     auto_save_overwrites: bool,
+    /// the mark of the last auto-save, once it's been looked at
+    auto_mark_seen: Option<Option<u64>>,
+    /// the Saved notice is up until then
+    saved_until: Option<Instant>,
     fast_forward_speed: u32,
 }
 
@@ -615,6 +621,8 @@ impl EmuHost {
                 self.show(&canvas, textlog::VIEW_W, textlog::VIEW_H, textlog::VIEW_W);
                 last_drawn = scroll;
             }
+            // nothing else wakes the window while the game's stopped, and an idle pointer is its to hide
+            let _ = self.proxy.send_event(());
             std::thread::sleep(Duration::from_millis(16));
         }
         self.shared.log_open.store(false, Ordering::Relaxed);
@@ -647,6 +655,7 @@ impl EmuHost {
             if pressed(&mut self.pause_button, actions & Action::Pause.bit() != 0) || self.shared.log_close.swap(false, Ordering::Relaxed) {
                 break;
             }
+            let _ = self.proxy.send_event(());
             std::thread::sleep(Duration::from_millis(16));
         }
         self.shared.log_open.store(false, Ordering::Relaxed);
@@ -657,7 +666,8 @@ impl EmuHost {
 
     /// The picture, with the title menu's extra line when it's there.
     fn show_game(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
-        if !self.title.active {
+        let saved = self.saved_until.is_some_and(|t| Instant::now() < t);
+        if !self.title.active && !saved {
             self.show(pixels, w, h, stride);
             return;
         }
@@ -666,7 +676,12 @@ impl EmuHost {
         for y in 0..h {
             frame.extend_from_slice(&pixels[y * stride..y * stride + w]);
         }
-        self.title.draw(&mut frame, w, h);
+        if self.title.active {
+            self.title.draw(&mut frame, w, h);
+        }
+        if let (true, Some(font)) = (saved, &self.log.font) {
+            textlog::draw_saved(&mut frame, w, h, font);
+        }
         self.show(&frame, w, h, w);
         self.title_frame = frame;
     }
@@ -823,6 +838,15 @@ impl Host for EmuHost {
         self.shake = shake;
         // not while the settings are up: pages shouldn't turn behind them
         m.auto_advance = if self.screen.is_some() { 0 } else { s.auto_advance as u8 };
+        // a new auto-save shows for a moment, but not the one found already there on starting up
+        let mark = m.brm.auto_mark.as_ref().map(|x| x.1);
+        if self.auto_mark_seen.is_some_and(|seen| seen != mark) {
+            self.saved_until = Some(Instant::now() + Duration::from_secs(2));
+        }
+        self.auto_mark_seen = Some(mark);
+        // aiming with the mouse, the pointer is the only crosshair: it mustn't go away while it's held still
+        let blaster_out = m.prg_ram[0x78F9] & 1 != 0 && u16::from_be_bytes([m.prg_ram[0x78E8], m.prg_ram[0x78E9]]) < 4;
+        self.shared.aiming.store(s.mouse_aim && self.in_play && blaster_out, Ordering::Relaxed);
         // not with the settings up: going past a slot on the way to another mustn't save there
         m.auto_save = self.screen.is_none();
         m.auto_save_slot = s.auto_save_slot as u8;
@@ -870,6 +894,9 @@ struct App {
     start_fullscreen: bool,
     /// whether the window's been told to show the pointer
     cursor_shown: bool,
+    /// where the pointer was last seen, and when it last did anything
+    pointer_at: (f64, f64),
+    pointer_active: Instant,
     alt: bool,
     frame: Vec<u32>,
     window: Option<Rc<Window>>,
@@ -992,6 +1019,12 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                // Windows also reports the pointer "moving" when a window changes under it: only real movement counts
+                if (position.x, position.y) != self.pointer_at {
+                    self.pointer_at = (position.x, position.y);
+                    self.pointer_active = Instant::now();
+                    self.sync_cursor();
+                }
                 let Some(win) = &self.window else { return };
                 let size = win.inner_size();
                 let scale = self.shared.settings.lock().unwrap().scale;
@@ -1000,6 +1033,8 @@ impl ApplicationHandler for App {
                 self.shared.mouse_at.store((x as u32) << 8 | y as u32, Ordering::Relaxed);
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                self.pointer_active = Instant::now();
+                self.sync_cursor();
                 let bit = match button {
                     MouseButton::Left => 1,
                     MouseButton::Right => 2,
@@ -1040,9 +1075,12 @@ impl App {
         self.sync_cursor();
     }
 
-    /// The pointer goes away in fullscreen, unless it's what the player is aiming with.
+    /// The pointer goes away a moment after it stops moving, unless it's the crosshair. In fullscreen it stays away unless
+    /// it's what the player is aiming with.
     fn sync_cursor(&mut self) {
-        let want = !self.is_fullscreen() || self.shared.settings.lock().unwrap().mouse_aim;
+        const IDLE: Duration = Duration::from_secs(3);
+        let awake = self.pointer_active.elapsed() < IDLE || self.shared.aiming.load(Ordering::Relaxed);
+        let want = awake && (!self.is_fullscreen() || self.shared.settings.lock().unwrap().mouse_aim);
         if want != self.cursor_shown {
             if let Some(w) = &self.window {
                 w.set_cursor_visible(want);
@@ -1281,6 +1319,7 @@ Details are in {}", info, crash_path.display()));
         paused: Default::default(),
         focused: std::sync::atomic::AtomicBool::new(true),
         log_open: Default::default(),
+        aiming: Default::default(),
         log_close: Default::default(),
     });
     let stream = start_audio(&shared);
@@ -1297,12 +1336,12 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, fast_forward_speed });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, fast_forward_speed });
             sched::run(machine, host);
         })
         .expect("game thread");
 
-    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), told_crt_error: false };
+    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), told_crt_error: false };
     let _ = event_loop.run_app(&mut app);
     drop(stream);
     std::process::exit(0);
