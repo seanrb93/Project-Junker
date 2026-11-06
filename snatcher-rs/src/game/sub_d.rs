@@ -1,0 +1,1297 @@
+//! Sub CPU program, $10CBE up to $12030. From $11E6A on the range holds only data, read by later code.
+//!
+//! Routines keep the 68k entry address in their name. `movem.l dN,-(a7)` ... `movem.l (a7)+,dN` pairs are Rust
+//! locals; none of this code addresses the stack otherwise.
+
+use super::{call_sub, Native, C, S, Z};
+use crate::cpu::Regs;
+use crate::hw::Machine;
+
+/// `(aN,dM.w)`: `a` plus the sign-extended low word of `d`.
+#[inline]
+fn ix(a: u32, d: u32) -> u32 {
+    a.wrapping_add(d as u16 as i16 as i32 as u32)
+}
+
+/// `addq.b`/`subq.b` on memory: returns the new value.
+fn add_b(m: &mut Machine, a: u32, n: u8) -> u8 {
+    let v = m.srb(a).wrapping_add(n);
+    m.swb(a, v);
+    v
+}
+
+/// `move.b a,b` between memory.
+fn copy_b(m: &mut Machine, from: u32, to: u32) {
+    let v = m.srb(from);
+    m.swb(to, v);
+}
+
+/// `tst.b $9B44` / `bne` spin.
+fn wait_9b44(m: &mut Machine) {
+    while m.srb(0x9B44) != 0 {}
+}
+
+/// `clr.w $9B40`, `move.b #1,$9B44` and the spin.
+fn flush_9b40(m: &mut Machine) {
+    m.sww(0x9B40, 0);
+    m.swb(0x9B44, 1);
+    wait_9b44(m);
+}
+
+/// $10DE4 and $112D0: the same loop in both places, D1.b counting from 0. Ends on $FF from $10E5A or at $10CBC.
+fn entries_loop(m: &mut Machine, r: &mut Regs) {
+    r.db(1, 0);
+    loop {
+        let d1 = r.d[1];
+        r.db(0, d1 as u8);
+        s_10e5a(m, r);
+        r.d[1] = d1;
+        let v = r.d[0] as u8;
+        if v == 0xFF {
+            break;
+        }
+        if v != 0x80 {
+            s_10f3c(m, r);
+            s_10f5c(m, r);
+        }
+        r.db(1, (r.d[1] as u8).wrapping_add(1));
+        let lim = m.srb(0x10CBC);
+        if (r.d[1] as u8) >= lim {
+            break;
+        }
+    }
+}
+
+/// $10CBE: does nothing when $971A.w is 2. Otherwise sets the bytes at $10CB8-$10CBC and the variables at $96E0 etc.
+pub fn s_10cbe(m: &mut Machine, r: &mut Regs) {
+    if m.srw(0x971A) == 2 {
+        return;
+    }
+    m.swb(0x10CB8, 6);
+    m.swb(0x10CB9, 5);
+    m.swb(0x10CBA, 2);
+    m.swb(0x10CBB, 3);
+    m.swb(0x10CBC, 7);
+    if m.srb(0x7893) != 0 {
+        m.swb(0x10CB8, 5);
+        m.swb(0x10CB9, 4);
+        m.swb(0x10CBA, 3);
+        m.swb(0x10CBB, 4);
+        m.swb(0x10CBC, 6);
+    }
+    s_1130a(m, r);
+    call_sub(m, r, 0x13D1C);
+    call_sub(m, r, 0xD4AC);
+    m.sww(0x971C, 0);
+    let v = m.srb(0x79FF);
+    r.db(0, v);
+    if v >= 2 {
+        s_113a0(m, r);
+        return;
+    }
+    m.swb(0x96E0, 0xFC);
+    m.swb(0x96E1, 0);
+    m.swb(0x96E2, 0xF9);
+    m.swb(0x96E3, 1);
+    m.swb(0x96E4, 0xFE);
+    m.swb(0x96E5, 4);
+    m.swb(0x96E6, 0xFB);
+    m.swb(0x9709, 0xFF);
+    m.swb(0x9715, 0);
+    let mut two = m.srb(0x9853) == 8;
+    if !two && m.srb(0x7893) != 0 && m.srb(0x9853) == 7 {
+        m.swb(0x10CBA, 2);
+        m.swb(0x10CBB, 3);
+        two = true;
+    }
+    if two {
+        m.swb(0x9715, 1);
+        s_10f84(m, r);
+        if r.z {
+            let v = m.srb(0x10CB8);
+            r.db(6, v);
+            let v = m.srb(0x9716);
+            r.db(5, v);
+            if (r.d[5] as u8) >= (r.d[6] as u8) {
+                m.swb(0x9715, 2);
+                let v = m.srb(0x10CB9);
+                r.db(6, v);
+                add_b(m, 0x9716, (r.d[6] as u8).wrapping_neg());
+            }
+        }
+    }
+    entries_loop(m, r);
+    m.swb(0x9712, r.d[1] as u8);
+    if m.srb(0x9715) == 2 {
+        copy_b(m, 0x10CBC, 0x9712);
+    }
+    m.swb(0x79F4, 0);
+    s_10f84(m, r);
+    if !r.z {
+        r.d[0] = 0;
+    } else {
+        r.db(1, (r.d[1] as u8).wrapping_sub(1));
+        let v = m.srb(0x9716);
+        if (r.d[1] as u8) >= v {
+            let v = m.srb(0x9716);
+            r.db(0, v);
+        }
+        r.db(1, (r.d[1] as u8).wrapping_add(1));
+    }
+    m.swb(0x9710, r.d[0] as u8);
+    m.swb(0x9711, r.d[0] as u8);
+    s_10f90(m, r);
+}
+
+/// $10EA4: `bsr $10F62`, D0.b = $80.
+fn s_10ea4(m: &mut Machine, r: &mut Regs) {
+    s_10f62(m, r);
+    r.db(0, 0x80);
+}
+
+/// $10EB2: looks up D0 in the list at $9852, and copies the $1E000 data found there to $96E9. `saved` is the D0 pushed
+/// at entry to $10E5A, which comes back at the end.
+fn s_10eb2(m: &mut Machine, r: &mut Regs, saved: u32) {
+    r.a[0] = 0x9852;
+    call_sub(m, r, 0x107DC);
+    if r.z {
+        r.d[0] = saved;
+        r.db(0, 0xFF);
+        return;
+    }
+    r.dw(1, 0x20);
+    r.a[0] = 0x1E000;
+    r.a[0] = ix(r.a[0], r.d[7]);
+    r.a[1] = 0x96E9;
+    let mut ended = false;
+    loop {
+        let v = m.srb(r.a[0]);
+        r.a[0] = r.a[0].wrapping_add(1);
+        m.swb(r.a[1], v);
+        r.a[1] = r.a[1].wrapping_add(1);
+        if m.srb(r.a[0].wrapping_sub(1)) == 0xFF {
+            ended = true;
+            break;
+        }
+        if !r.dbf(1) {
+            break;
+        }
+    }
+    if !ended {
+        m.swb(0x970F, 0xFF);
+    }
+    r.d[0] = saved;
+}
+
+/// $10E5A: D0.b = entry. Returns D0.b = $80 when one of the three data blocks at $10EFA was sent, $FF when the entry
+/// is not in the list, otherwise D0 as it came in.
+pub fn s_10e5a(m: &mut Machine, r: &mut Regs) {
+    if m.srb(0x9715) == 0 {
+        let saved = r.d[0];
+        s_10eb2(m, r, saved);
+        return;
+    }
+    if m.srb(0x9715) == 1 {
+        if (r.d[0] as u8) != m.srb(0x10CB8) {
+            let saved = r.d[0];
+            s_10eb2(m, r, saved);
+            return;
+        }
+        r.a[0] = 0x10F10;
+        if m.srb(0x7893) != 0 {
+            r.a[0] = 0x10F26;
+        }
+        s_10ea4(m, r);
+        return;
+    }
+    let saved = r.d[0];
+    let v = m.srb(0x10CB9);
+    r.db(0, (r.d[0] as u8).wrapping_add(v));
+    let v = m.srb(0x10CB9);
+    if (r.d[0] as u8) != v {
+        s_10eb2(m, r, saved);
+        return;
+    }
+    r.d[0] = saved;
+    r.a[0] = 0x10EFA;
+    s_10ea4(m, r);
+}
+
+/// $10F3C: $96E7 = $10, $96E8 = D0.b * 9. Registers are kept.
+pub fn s_10f3c(m: &mut Machine, r: &mut Regs) {
+    m.swb(0x96E7, 0x10);
+    let d0 = (r.d[0] & 0xFF).wrapping_mul(9);
+    m.swb(0x96E8, d0 as u8);
+}
+
+/// $10F5C: $10F62 with A0 = $96E0.
+pub fn s_10f5c(m: &mut Machine, r: &mut Regs) {
+    r.a[0] = 0x96E0;
+    s_10f62(m, r);
+}
+
+/// $10F62: calls $13DEC with A0, flushes $9B40 and waits at $D4AC.
+pub fn s_10f62(m: &mut Machine, r: &mut Regs) {
+    call_sub(m, r, 0x13DEC);
+    flush_9b40(m);
+    call_sub(m, r, 0xD4AC);
+}
+
+/// $10F84: D0.b = $9893, Z set when it is 0.
+pub fn s_10f84(m: &mut Machine, r: &mut Regs) {
+    let v = m.srb(0x9893);
+    r.db(0, v);
+    r.n = v & 0x80 != 0;
+    r.z = v == 0;
+    r.v = false;
+    r.c = false;
+}
+
+/// $10F90
+pub fn s_10f90(m: &mut Machine, r: &mut Regs) {
+    m.swb(0x96E5, 4);
+    let v = m.srb(0x9711);
+    r.db(0, v);
+    s_10e5a(m, r);
+    if (r.d[0] as u8) != 0x80 {
+        s_10f3c(m, r);
+        s_10f5c(m, r);
+    }
+    m.sww(0x7A06, 0x10);
+    r.d[0] = m.srb(0x9710) as u32;
+    r.d[0] = (r.d[0] & 0xFFFF).wrapping_mul(9);
+    r.dw(0, (r.d[0] as u16).wrapping_add(0x8F));
+    if m.srb(0x7893) != 0 {
+        r.dw(0, (r.d[0] as u16).wrapping_add(0x10));
+    }
+    m.sww(0x7A0A, r.d[0] as u16);
+    m.swb(0x96E5, 1);
+    let v = m.srb(0x9710);
+    r.db(0, v);
+    s_10e5a(m, r);
+    if (r.d[0] as u8) != 0x80 {
+        s_10f3c(m, r);
+        s_10f5c(m, r);
+    }
+    copy_b(m, 0x9710, 0x9711);
+    m.swb(0x7A25, 0);
+}
+
+/// $11004
+pub fn s_11004(m: &mut Machine, r: &mut Regs) {
+    if m.srw(0x971A) == 2 {
+        s_11aa8(m, r);
+    } else {
+        if m.srw(0x79FE) < 2 {
+            r.d[0] = if m.srb(0x7893) != 0 { 0x12 } else { 0xD };
+            call_sub(m, r, 0xF3F8);
+            call_sub(m, r, 0xD4AC);
+            call_sub(m, r, 0xD4AC);
+            while m.srw(0x788C) == 0 {}
+            m.swb(0x9717, 0);
+        }
+        m.swb(0x7A25, 0);
+        m.sww(0x7A00, 1);
+        s_11496(m, r);
+        call_sub(m, r, 0xD4AC);
+        loop {
+            s_11078(m, r);
+            if m.srb(0xFF802F) != 0 {
+                break;
+            }
+            if m.srb(0x79F4) != 0 {
+                break;
+            }
+        }
+    }
+    m.swb(0x7A25, 3);
+    s_11dce(m, r);
+}
+
+/// $11078
+pub fn s_11078(m: &mut Machine, r: &mut Regs) {
+    if m.srw(0x79FE) == 1 {
+        call_sub(m, r, 0x10846);
+        s_10f84(m, r);
+        if r.z && m.stst(0x7990, 4) {
+            return;
+        }
+    } else if m.srw(0x79FE) >= 2 {
+        call_sub(m, r, 0xD4AC);
+        s_11b7a(m, r);
+        s_110b0(m, r);
+        s_11684(m, r);
+        return;
+    }
+    s_110b0(m, r);
+    s_11150(m, r);
+}
+
+/// $110F8, $11112, $1112C: D0.w = $7848, D1.b = $9714, D0.b = (D0.b ^ D1.b) & mask. True when that is not zero.
+fn s_masked(m: &mut Machine, r: &mut Regs, mask: u8) -> bool {
+    let v = m.srw(0x7848);
+    r.dw(0, v);
+    let v = m.srb(0x9714);
+    r.db(1, v);
+    r.db(0, r.d[0] as u8 ^ r.d[1] as u8);
+    r.db(0, r.d[0] as u8 & mask);
+    r.d[0] as u8 != 0
+}
+
+/// $110B0: returns a value in D0.b from $7991, $7990 or $7992, 0 between repeats.
+pub fn s_110b0(m: &mut Machine, r: &mut Regs) {
+    let v = m.srb(0x7991);
+    r.db(0, v);
+    if v != 0 {
+        m.swb(0x9713, 0);
+        return;
+    }
+    let first = if m.srb(0x9713) == 0 {
+        let v = m.srw(0x7848);
+        r.dw(0, v);
+        m.swb(0x9714, v as u8);
+        if m.srb(0x7990) == 0 {
+            r.d[0] = 0;
+            return;
+        }
+        add_b(m, 0x9713, 1);
+        add_b(m, 0x9714, 0xFF);
+        true
+    } else {
+        m.srb(0x9713) == 1
+    };
+    if first {
+        if s_masked(m, r, 0x1F) {
+            r.d[0] = 0;
+            return;
+        }
+        add_b(m, 0x9713, 1);
+    } else if m.srw(0x79FE) == 3 {
+        let v = m.srb(0x7992);
+        r.db(0, v);
+        return;
+    } else {
+        let mask = if m.srw(0x79FE) >= 2 { 7 } else { 0xF };
+        if s_masked(m, r, mask) {
+            r.d[0] = 0;
+            return;
+        }
+    }
+    let v = m.srb(0x7990);
+    r.db(0, v);
+}
+
+/// $1118A: moves $9710 down, then falls through to $10F90.
+fn s_1118a(m: &mut Machine, r: &mut Regs) {
+    loop {
+        let v = add_b(m, 0x9710, 0xFF);
+        if v == 0 {
+            if m.srb(0x9715) == 2 {
+                continue;
+            }
+        } else if v & 0x80 != 0 {
+            let v = m.srb(0x9712);
+            r.db(0, v);
+            r.db(0, (r.d[0] as u8).wrapping_sub(1));
+            m.swb(0x9710, r.d[0] as u8);
+            if m.srb(0x9715) != 0 {
+                add_b(m, 0x9710, 0xFF);
+                if m.srb(0x9715) == 1 {
+                    copy_b(m, 0x10CBA, 0x9710);
+                }
+                s_112b2(m, r);
+            }
+        }
+        break;
+    }
+    s_10f90(m, r);
+}
+
+/// $111D8: moves $9710 up, then falls through to $10F90.
+fn s_111d8(m: &mut Machine, r: &mut Regs) {
+    loop {
+        add_b(m, 0x9710, 1);
+        let v = m.srb(0x9710);
+        r.db(0, v);
+        r.db(0, (r.d[0] as u8).wrapping_add(1));
+        if (r.d[0] as u8) == m.srb(0x9712) && m.srb(0x9715) == 1 {
+            continue;
+        }
+        break;
+    }
+    r.db(0, (r.d[0] as u8).wrapping_sub(1));
+    let mut wrap = (r.d[0] as u8) == m.srb(0x9712);
+    if !wrap && m.srb(0x9715) == 2 {
+        wrap = (r.d[0] as u8) == m.srb(0x10CBB);
+    }
+    if wrap {
+        m.swb(0x9710, 0);
+        if m.srb(0x9715) != 0 {
+            if m.srb(0x9715) == 1 {
+                m.swb(0x9710, 1);
+            }
+            s_112b2(m, r);
+        }
+    }
+    s_10f90(m, r);
+}
+
+/// $1124A
+fn s_1124a(m: &mut Machine, r: &mut Regs) {
+    if m.srb(0x9715) != 0 {
+        if m.srb(0x9715) == 1 {
+            let v = m.srb(0x10CB8);
+            r.db(6, v);
+            if (r.d[6] as u8) == m.srb(0x9710) {
+                return;
+            }
+        } else if m.srb(0x9710) == 0 {
+            return;
+        }
+    }
+    let v = m.srb(0x9710);
+    r.db(0, v);
+    r.db(0, (r.d[0] as u8).wrapping_add(1));
+    m.swb(0x79F4, r.d[0] as u8);
+    if m.srb(0x9715) == 2 {
+        let v = m.srb(0x10CB9);
+        r.db(6, v);
+        add_b(m, 0x79F4, r.d[6] as u8);
+    }
+    s_10f84(m, r);
+    if r.z {
+        let v = m.srb(0x79F4);
+        r.db(0, v);
+        r.db(0, (r.d[0] as u8).wrapping_sub(1));
+        m.swb(0x9716, r.d[0] as u8);
+    }
+    r.dw(0, 0x1D);
+    call_sub(m, r, 0x13E0A);
+}
+
+/// $11150: acts on the value D0.b from $110B0.
+pub fn s_11150(m: &mut Machine, r: &mut Regs) {
+    if m.srb(0x9853) != 1 {
+        let v = r.d[0] as u8;
+        if v == 1 {
+            s_1118a(m, r);
+            return;
+        }
+        if v == 2 {
+            s_111d8(m, r);
+            return;
+        }
+        if v == 4 {
+            s_1118a(m, r);
+            return;
+        }
+        if v == 8 {
+            s_111d8(m, r);
+            return;
+        }
+    }
+    if m.srb(0x7991) == 0x10 {
+        s_10f84(m, r);
+        if !r.z {
+            m.swb(0x79F4, 0xFF);
+        }
+        return;
+    }
+    if m.srb(0x7991) == 0x20 {
+        s_1124a(m, r);
+    }
+}
+
+/// $112B2
+pub fn s_112b2(m: &mut Machine, r: &mut Regs) {
+    m.swb(0x7A25, 3);
+    call_sub(m, r, 0x13D1C);
+    call_sub(m, r, 0xD4AC);
+    m.swb(0x96E5, 4);
+    let v = m.srb(0x9715) ^ 3;
+    m.swb(0x9715, v);
+    entries_loop(m, r);
+    copy_b(m, 0x9710, 0x9711);
+}
+
+/// $1130A: when $9853 >= 9, sets $79FE.w to 2 or 3 and queues command $22 with a data pointer.
+pub fn s_1130a(m: &mut Machine, r: &mut Regs) {
+    if m.srb(0x9853) < 9 {
+        return;
+    }
+    r.d[0] = 0;
+    r.a[0] = 0x9852;
+    call_sub(m, r, 0x107DC);
+    r.a[0] = 0x1E000;
+    let v = m.srb(ix(r.a[0], r.d[7]));
+    r.db(0, v);
+    m.sww(0x79FE, 2);
+    if v >= 0x41 {
+        m.sww(0x79FE, 3);
+        r.a[0] = 0x11382;
+    } else {
+        r.a[0] = 0x1138C;
+    }
+    let v = m.srw(0x9B40);
+    r.dw(0, v);
+    r.a[1] = 0x9940;
+    r.a[1] = ix(r.a[1], r.d[0]);
+    m.sww(r.a[1], 0x22);
+    r.a[1] = r.a[1].wrapping_add(2);
+    m.swl(r.a[1], r.a[0]);
+    r.a[1] = r.a[1].wrapping_add(4);
+    let v = m.srw(0x9B40).wrapping_add(6);
+    m.sww(0x9B40, v);
+    flush_9b40(m);
+}
+
+/// $113A0: reached from $10CBE with D0.b = $79FF.
+pub fn s_113a0(m: &mut Machine, r: &mut Regs) {
+    if (r.d[0] as u8) != 3 {
+        s_1144a(m, r);
+        s_11bde(m, r);
+        m.swb(0x97F6, 0x40);
+        if m.srw(0x9718) == 0 {
+            m.swb(0x97F6, 0x18);
+            m.sww(0x9718, 0xA);
+            m.sww(0x8DD8, 2);
+        }
+    } else {
+        s_11bee(m, r);
+        m.swb(0x97F6, 0x40);
+        if m.srw(0x9718) == 0 {
+            m.sww(0x9718, 0x11);
+            m.swb(0x97F6, 0x30);
+            m.sww(0x8DD8, 0);
+        }
+    }
+    s_11c30(m, r);
+    s_11cb0(m, r);
+    m.swb(0x79F4, 0);
+    r.d[0] = 0;
+    let v = m.srw(0x79FE);
+    r.dw(0, v);
+    r.dw(0, (r.d[0] as u16).wrapping_sub(2));
+    r.dw(0, (r.d[0] as u16).wrapping_add(r.d[0] as u16));
+    let v = m.srb(ix(0x1148E, r.d[0]));
+    m.swb(0x97F0, v);
+    let v = m.srb(ix(0x1148F, r.d[0]));
+    m.swb(0x97F1, v);
+    let v = m.srb(ix(0x11492, r.d[0]));
+    m.swb(0x97F7, v);
+    let v = m.srb(ix(0x11493, r.d[0]));
+    m.swb(0x97F8, v);
+    s_11d62(m, r);
+    call_sub(m, r, 0xD4AC);
+    m.swb(0x9717, 0);
+}
+
+/// $1144A: $1194A with A0 = $11454.
+pub fn s_1144a(m: &mut Machine, r: &mut Regs) {
+    r.a[0] = 0x11454;
+    s_1194a(m, r);
+}
+
+/// $11496: when $79FE.w >= 2, picks the table pointer for $79F6 from $114D4.
+pub fn s_11496(m: &mut Machine, r: &mut Regs) {
+    let v = m.srw(0x79FE);
+    r.dw(0, v);
+    if v < 2 {
+        return;
+    }
+    r.dw(0, (r.d[0] as u16).wrapping_sub(2));
+    r.dw(0, (r.d[0] as u16).wrapping_add(r.d[0] as u16));
+    r.dw(0, (r.d[0] as u16).wrapping_add(r.d[0] as u16));
+    let v = m.srl(ix(0x114D4, r.d[0]));
+    m.swl(0x79F6, v);
+    m.swb(0x7A25, 3);
+    call_sub(m, r, 0xD4AC);
+    m.swb(0x8DD5, 0);
+    m.sww(0x8DD8, 0);
+    if m.srw(0x79FE) == 2 {
+        m.sww(0x8DD8, 2);
+    }
+}
+
+/// $116CC: `sub.b $97F1,d0` / `bsr $119E0` / `bcs` loop.
+fn s_116cc(m: &mut Machine, r: &mut Regs) {
+    loop {
+        let v = m.srb(0x97F1);
+        r.db(0, (r.d[0] as u8).wrapping_sub(v));
+        s_119e0(m, r);
+        if !r.c {
+            break;
+        }
+    }
+}
+
+/// $116E0: `add.b $97F1,d0` / `bsr $119E0` / `bcs` loop.
+fn s_116e0(m: &mut Machine, r: &mut Regs) {
+    loop {
+        let v = m.srb(0x97F1);
+        r.db(0, (r.d[0] as u8).wrapping_add(v));
+        s_119e0(m, r);
+        if !r.c {
+            break;
+        }
+    }
+}
+
+/// $116F4: `addq.b #1,d0` / `bsr $119E0` / `bcs` loop.
+fn s_116f4(m: &mut Machine, r: &mut Regs) {
+    loop {
+        r.db(0, (r.d[0] as u8).wrapping_add(1));
+        s_119e0(m, r);
+        if !r.c {
+            break;
+        }
+    }
+}
+
+/// $11704: `subq.b #1,d0` / `bsr $119E0` / `bcs` loop.
+fn s_11704(m: &mut Machine, r: &mut Regs) {
+    loop {
+        r.db(0, (r.d[0] as u8).wrapping_sub(1));
+        s_119e0(m, r);
+        if !r.c {
+            break;
+        }
+    }
+}
+
+/// $11684: acts on the bits of D0 from $110B0.
+pub fn s_11684(m: &mut Machine, r: &mut Regs) {
+    let d0 = r.d[0];
+    if d0 & 1 != 0 {
+        let v = m.srb(0x97F0);
+        r.db(0, v);
+        s_116cc(m, r);
+        return;
+    }
+    if d0 & 2 != 0 {
+        let v = m.srb(0x97F0);
+        r.db(0, v);
+        s_116e0(m, r);
+        return;
+    }
+    if d0 & 8 != 0 {
+        let v = m.srb(0x97F0);
+        r.db(0, v);
+        s_116f4(m, r);
+        return;
+    }
+    if d0 & 4 != 0 {
+        let v = m.srb(0x97F0);
+        r.db(0, v);
+        s_11704(m, r);
+        return;
+    }
+    if d0 & 0x10 != 0 {
+        s_11710(m, r);
+        return;
+    }
+    if m.srw(0x971E) == 0 && m.stst(0x7991, 7) {
+        s_11792(m, r);
+        return;
+    }
+    if d0 & 0x20 != 0 {
+        s_11808(m, r);
+        if r.c {
+            s_118d4(m, r);
+        }
+    }
+}
+
+/// $11710
+fn s_11710(m: &mut Machine, r: &mut Regs) {
+    if m.srw(0x79FE) == 3 {
+        copy_b(m, 0x8D67, 0x1170E);
+        copy_b(m, 0x8D6B, 0x1170F);
+        m.swb(0x8D67, 0x58);
+        m.swb(0x8D6B, 0xC0);
+        m.sww(0x8D88, 0x68);
+        m.swb(0x8D85, 0);
+        if m.srb(0x97F0) != 0x8B {
+            m.swb(0x8DD5, 3);
+        }
+    }
+    s_11a64(m, r);
+    s_118d4(m, r);
+    if m.srw(0x79FE) == 3 {
+        while m.srb(0x8D85) != 3 {}
+        m.swb(0x8DD5, 0);
+        copy_b(m, 0x1170E, 0x8D67);
+        copy_b(m, 0x1170F, 0x8D6B);
+    }
+}
+
+/// $11792
+fn s_11792(m: &mut Machine, r: &mut Regs) {
+    if m.srw(0x79FE) == 3 {
+        copy_b(m, 0x8D67, 0x1170E);
+        copy_b(m, 0x8D6B, 0x1170F);
+        m.swb(0x8D67, 0xC8);
+        m.swb(0x8D6B, 0xC0);
+        m.sww(0x8D88, 0x6C);
+        m.swb(0x8D85, 0);
+        m.swb(0x8DD5, 3);
+    }
+    s_117d4(m, r);
+}
+
+/// $117D4: the second half of $11792, also reached from $11854. Ends in $11AA8, whose C goes back to $11808's caller.
+fn s_117d4(m: &mut Machine, r: &mut Regs) {
+    s_11a94(m, r);
+    while m.srb(0x8D85) != 3 {}
+    if m.srw(0x79FE) == 3 {
+        m.swb(0x8DD5, 0);
+        copy_b(m, 0x1170E, 0x8D67);
+        copy_b(m, 0x1170F, 0x8D6B);
+    }
+    s_11aa8(m, r);
+}
+
+/// $11808: takes the table byte at $97F0 and acts on it. C set: the caller goes on to $118D4.
+pub fn s_11808(m: &mut Machine, r: &mut Regs) {
+    r.d[1] = m.srb(0x97F0) as u32;
+    r.a[0] = m.srl(0x79F6);
+    let v = m.srb(ix(r.a[0], r.d[1]));
+    r.db(0, v);
+    if m.srw(0x971E) != 0 {
+        // $1189E
+        let saved = r.d[0];
+        let v = r.d[0] as u8;
+        if v == 0x2A {
+            m.swb(0x7AC5, 0);
+        } else if v == 0x23 {
+            m.swb(0x7B15, 0);
+        } else {
+            r.dw(0, r.d[0] as u16 & 0x1F);
+            r.dw(1, r.d[0] as u16);
+            r.a[0] = 0x7A00;
+            r.d[0] = (r.d[0] & 0xFFFF).wrapping_mul(0x50);
+            m.swb(ix(r.a[0].wrapping_add(0x25), r.d[0]), 0);
+        }
+        r.d[0] = saved;
+    } else {
+        let saved = r.d[0];
+        s_11a94(m, r);
+        if m.srw(0x79FE) == 3 {
+            r.d[0] = m.srb(0x97F0) as u32;
+            r.a[0] = 0x115CA;
+            let v = m.srb(ix(r.a[0], r.d[0]));
+            r.db(0, v);
+            m.sww(0x8D88, r.d[0] as u16);
+            m.swb(0x8D85, 0);
+        }
+        r.d[0] = saved;
+    }
+    // $11854
+    let v = r.d[0] as u8;
+    if v == 8 {
+        s_117d4(m, r);
+    } else if v == 9 {
+        s_11a64(m, r);
+    } else {
+        s_11868(m, r);
+    }
+}
+
+/// $11868: stores D0.b at $97D0 + $97F2. C set when stored.
+fn s_11868(m: &mut Machine, r: &mut Regs) {
+    r.d[1] = m.srb(0x97F2) as u32;
+    if (r.d[1] as u8) >= m.srb(0x9719) {
+        r.c = false;
+        return;
+    }
+    r.a[0] = 0x97D0;
+    m.swb(ix(r.a[0], r.d[1]), r.d[0] as u8);
+    r.db(1, (r.d[1] as u8).wrapping_add(1));
+    if (r.d[1] as u8) != m.srb(0x9719) {
+        add_b(m, 0x97F2, 1);
+    }
+    r.c = true;
+}
+
+/// $118D4
+pub fn s_118d4(m: &mut Machine, r: &mut Regs) {
+    s_11966(m, r);
+    r.a[0] = 0x11946;
+    s_1194a(m, r);
+    r.a[0] = 0x9750;
+    s_1194a(m, r);
+    r.a[0] = 0x11942;
+    s_1194a(m, r);
+    s_11b86(m, r);
+    if m.srw(0x971E) == 0 {
+        return;
+    }
+    r.d[1] = m.srb(0x97D0) as u32;
+    let v = r.d[1] as u8;
+    if v == 0x2A || v == 0x23 {
+        r.db(1, 2);
+    } else {
+        r.dw(1, r.d[1] as u16 & 0xF);
+        let v = m.srb(ix(0x11938, r.d[1]));
+        r.db(1, v);
+    }
+    m.swb(0x9B44, 1);
+    r.a[0] = 0x97CF;
+    if m.srb(ix(r.a[0], r.d[1])) != 0 {
+        s_11aa8(m, r);
+    }
+}
+
+/// $1194A: calls $13DEC with A0 and flushes $9B40.
+pub fn s_1194a(m: &mut Machine, r: &mut Regs) {
+    call_sub(m, r, 0x13DEC);
+    flush_9b40(m);
+}
+
+/// $11966: queues command $23, then copies the non-zero bytes of $97D0-$97E1 to $9759 with an $FF end.
+pub fn s_11966(m: &mut Machine, r: &mut Regs) {
+    let v = m.srw(0x9B40);
+    r.dw(0, v);
+    r.a[1] = 0x9940;
+    r.a[1] = ix(r.a[1], r.d[0]);
+    m.sww(r.a[1], 0x23);
+    r.a[1] = r.a[1].wrapping_add(2);
+    let v = m.srw(0x9B40).wrapping_add(2);
+    m.sww(0x9B40, v);
+    flush_9b40(m);
+    r.d[2] = 0;
+    r.a[0] = 0x97D0;
+    r.a[1] = 0x9759;
+    while (r.d[2] as u8) != 0x12 {
+        let v = m.srb(ix(r.a[0], r.d[2]));
+        r.db(0, v);
+        if v != 0 {
+            m.swb(r.a[1], v);
+            r.a[1] = r.a[1].wrapping_add(1);
+        }
+        r.db(2, (r.d[2] as u8).wrapping_add(1));
+    }
+    if r.a[1] == 0x9759 {
+        m.swb(r.a[1], 0x20);
+        r.a[1] = r.a[1].wrapping_add(1);
+    }
+    m.swb(r.a[1], 0xFF);
+}
+
+/// $119C8: copies $24 bytes from $9782 to $9759. No caller in the listing.
+pub fn s_119c8(m: &mut Machine, r: &mut Regs) {
+    r.dw(2, 0x23);
+    r.a[0] = 0x9782;
+    r.a[1] = 0x9759;
+    loop {
+        let v = m.srb(r.a[0]);
+        r.a[0] = r.a[0].wrapping_add(1);
+        m.swb(r.a[1], v);
+        r.a[1] = r.a[1].wrapping_add(1);
+        if !r.dbf(2) {
+            break;
+        }
+    }
+}
+
+/// $119E0: D0.b = position, looked up in the table at $79F6. C set: the caller's loop steps again. The values 4, 5, 2,
+/// 3, 7 and 6 `bra` into the loops at $116E0, $116CC, $116F4 and $11704, so those loops' RTS returns to this routine's
+/// caller, always with C clear.
+pub fn s_119e0(m: &mut Machine, r: &mut Regs) {
+    r.d[2] = r.d[0] & 0xFF;
+    r.a[0] = m.srl(0x79F6);
+    let v = m.srb(ix(r.a[0], r.d[2]));
+    r.db(0, v);
+    let d2 = r.d[2] as u8;
+    match v {
+        0 => r.c = false,
+        1 => {
+            r.db(0, d2);
+            r.c = true;
+        }
+        4 => {
+            r.db(0, d2);
+            s_116e0(m, r);
+        }
+        5 => {
+            r.db(0, d2);
+            s_116cc(m, r);
+        }
+        2 => {
+            r.db(0, d2);
+            s_116f4(m, r);
+        }
+        3 => {
+            r.db(0, d2);
+            s_11704(m, r);
+        }
+        7 => {
+            r.db(0, d2);
+            let v = m.srb(0x97F1);
+            r.db(0, d2.wrapping_sub(v));
+            s_116f4(m, r);
+        }
+        6 => {
+            r.db(0, d2);
+            let v = m.srb(0x97F1);
+            r.db(0, d2.wrapping_add(v));
+            s_11704(m, r);
+        }
+        _ => {
+            m.swb(0x97F0, d2);
+            s_11d62(m, r);
+            r.c = false;
+        }
+    }
+}
+
+/// $11A64: calls $11A94, then removes the last byte of $97D0. C set when $97F2 was not 0.
+pub fn s_11a64(m: &mut Machine, r: &mut Regs) {
+    s_11a94(m, r);
+    let v = m.srb(0x97F2);
+    r.db(0, v);
+    if v == 0 {
+        r.c = false;
+        return;
+    }
+    r.d[1] = v as u32;
+    r.a[0] = 0x97D0;
+    let v = m.srb(ix(r.a[0], r.d[1]));
+    r.db(0, v);
+    if v == 0 {
+        r.db(1, (r.d[1] as u8).wrapping_sub(1));
+    }
+    m.swb(ix(r.a[0], r.d[1]), 0);
+    m.swb(0x97F2, r.d[1] as u8);
+    r.c = true;
+}
+
+/// $11A94: $13E0A with D0.w = $1D. D0 is kept.
+pub fn s_11a94(m: &mut Machine, r: &mut Regs) {
+    let d0 = r.d[0];
+    r.dw(0, 0x1D);
+    call_sub(m, r, 0x13E0A);
+    r.d[0] = d0;
+}
+
+/// $11AA8: ends the text at $9759 and looks for it in the list at $9852; $79F4 = entry + 1, or 1. C is always clear.
+pub fn s_11aa8(m: &mut Machine, r: &mut Regs) {
+    r.d[2] = m.srb(0x97F2) as u32;
+    r.a[0] = 0x97D0;
+    if m.srb(ix(r.a[0], r.d[2])) != 0 {
+        r.db(2, (r.d[2] as u8).wrapping_add(1));
+    }
+    r.a[0] = 0x9759;
+    m.swb(ix(r.a[0], r.d[2]), 0xFF);
+    r.dw(3, 0);
+    loop {
+        if m.srb(ix(r.a[0], r.d[3])) == 0xFF {
+            m.swb(r.a[0], 0x20);
+            m.swb(r.a[0].wrapping_add(1), 0xFF);
+            break;
+        }
+        if m.srb(ix(r.a[0], r.d[3])) != 0x20 {
+            break;
+        }
+        r.dw(3, (r.d[3] as u16).wrapping_add(1));
+    }
+    r.d[1] = 0;
+    loop {
+        r.db(0, r.d[1] as u8);
+        let d1 = r.d[1];
+        r.a[0] = 0x9852;
+        call_sub(m, r, 0x107DC);
+        let z = r.z;
+        r.d[1] = d1;
+        if z {
+            m.swb(0x79F4, 1);
+            r.c = false;
+            return;
+        }
+        r.a[1] = 0x1E000;
+        r.a[1] = ix(r.a[1], r.d[7]);
+        s_11b26(m, r);
+        let c = r.c;
+        r.db(1, (r.d[1] as u8).wrapping_add(1));
+        if !c {
+            m.swb(0x79F4, r.d[1] as u8);
+            r.c = false;
+            return;
+        }
+    }
+}
+
+/// $11B26: compares the text at A1 with $9759. C clear on a match; when $971A.w is 1, a match is any byte of A1
+/// (up to $FF) equal to the first byte at $9759.
+pub fn s_11b26(m: &mut Machine, r: &mut Regs) {
+    r.dw(2, 0xFFFF);
+    if m.srw(0x971A) == 1 {
+        loop {
+            r.dw(2, (r.d[2] as u16).wrapping_add(1));
+            let v = m.srb(ix(r.a[1], r.d[2]));
+            r.db(0, v);
+            if v == 0xFF {
+                r.c = true;
+                return;
+            }
+            if v == m.srb(0x9759) {
+                r.c = false;
+                return;
+            }
+        }
+    }
+    loop {
+        r.dw(2, (r.d[2] as u16).wrapping_add(1));
+        let v = m.srb(ix(r.a[1], r.d[2]));
+        r.db(0, v);
+        r.a[0] = 0x9759;
+        if v != m.srb(ix(r.a[0], r.d[2])) {
+            r.c = true;
+            return;
+        }
+        if v == 0xFF {
+            r.c = false;
+            return;
+        }
+    }
+}
+
+/// $11B50: C clear when $97F2 is 0. No caller in the listing; follows a `bra` inside $11B26.
+pub fn s_11b50(m: &mut Machine, r: &mut Regs) {
+    r.c = m.srb(0x97F2) != 0;
+}
+
+/// $11B7A: $11B86 when the low byte of $7848 equals $97F5.
+pub fn s_11b7a(m: &mut Machine, r: &mut Regs) {
+    let v = m.srw(0x7848);
+    r.dw(0, v);
+    if (r.d[0] as u8) == m.srb(0x97F5) {
+        s_11b86(m, r);
+    }
+}
+
+/// $11B86: toggles $97A8 and $97F4, sends the block at $97A0, $97F5 = low byte of $7848 + $20.
+pub fn s_11b86(m: &mut Machine, r: &mut Regs) {
+    if m.srb(0x97F4) == 0 {
+        r.d[0] = m.srb(0x97F2) as u32;
+        r.d[0] = (r.d[0] & 0xFFFF).wrapping_mul(9);
+        let v = m.srb(0x97F6);
+        r.db(0, (r.d[0] as u8).wrapping_add(v));
+        m.swb(0x97A5, r.d[0] as u8);
+        m.swb(0x97A8, 0);
+        add_b(m, 0x97F4, 1);
+    } else {
+        m.swb(0x97A8, 1);
+        m.swb(0x97F4, 0);
+    }
+    r.a[0] = 0x97A0;
+    s_1194a(m, r);
+    let v = m.srw(0x7848);
+    r.dw(0, v);
+    r.db(0, (r.d[0] as u8).wrapping_add(0x20));
+    m.swb(0x97F5, r.d[0] as u8);
+}
+
+/// $11BDE: $F3F8 with D0 = $F, then $D4AC.
+pub fn s_11bde(m: &mut Machine, r: &mut Regs) {
+    r.d[0] = 0xF;
+    call_sub(m, r, 0xF3F8);
+    call_sub(m, r, 0xD4AC);
+}
+
+/// $11BEE: $78AC = 1, $F3F8 with D0 = $10, $D4AC twice, then waits for $788C.w.
+pub fn s_11bee(m: &mut Machine, r: &mut Regs) {
+    m.swb(0x78AC, 1);
+    r.d[0] = 0x10;
+    call_sub(m, r, 0xF3F8);
+    call_sub(m, r, 0xD4AC);
+    call_sub(m, r, 0xD4AC);
+    while m.srw(0x788C) == 0 {}
+}
+
+/// $11C10: if $78AC is set: clears it, $F3F8 with D0 = $11, $D4AC, then waits for $7892 to be 0.
+pub fn s_11c10(m: &mut Machine, r: &mut Regs) {
+    if m.srb(0x78AC) == 0 {
+        return;
+    }
+    m.swb(0x78AC, 0);
+    r.d[0] = 0x11;
+    call_sub(m, r, 0xF3F8);
+    call_sub(m, r, 0xD4AC);
+    while m.srb(0x7892) != 0 {}
+}
+
+/// `move.w #0,d1` then copies the bytes at A0 to A1 up to and including $FF, indexed by D1.b, working in D0.
+fn copy_ff(m: &mut Machine, r: &mut Regs) {
+    r.dw(1, 0);
+    loop {
+        let v = m.srb(ix(r.a[0], r.d[1]));
+        r.db(0, v);
+        m.swb(ix(r.a[1], r.d[1]), v);
+        r.db(1, (r.d[1] as u8).wrapping_add(1));
+        if v == 0xFF {
+            break;
+        }
+    }
+}
+
+/// $11C30
+pub fn s_11c30(m: &mut Machine, r: &mut Regs) {
+    r.a[0] = 0x11CA4;
+    r.a[1] = 0x97A0;
+    copy_ff(m, r);
+    m.swb(0x97F2, 0);
+    loop {
+        r.d[0] = m.srb(0x97F2) as u32;
+        r.d[0] = (r.d[0] & 0xFFFF).wrapping_mul(9);
+        let v = m.srb(0x97F6);
+        r.db(0, (r.d[0] as u8).wrapping_add(v));
+        m.swb(0x97A5, r.d[0] as u8);
+        m.swb(0x97A6, 0x21);
+        r.a[0] = 0x97A0;
+        s_1194a(m, r);
+        add_b(m, 0x97F2, 1);
+        let v = m.srb(0x97F2);
+        r.db(0, v);
+        if v >= m.srb(0x9719) {
+            break;
+        }
+    }
+    m.swb(0x97F2, 0);
+    m.swb(0x97F4, 0);
+    s_11b86(m, r);
+}
+
+/// $11CB0
+pub fn s_11cb0(m: &mut Machine, r: &mut Regs) {
+    m.swb(0x97F2, 0);
+    r.a[0] = 0x11D12;
+    r.a[1] = 0x9750;
+    copy_ff(m, r);
+    copy_b(m, 0x97F6, 0x9755);
+    copy_b(m, 0x97F6, 0x977E);
+    r.db(0, 0x18);
+    m.swb(0x9756, 0x18);
+    m.swb(0x977F, 0x18);
+    r.dw(1, 0);
+    r.a[0] = 0x97D0;
+    loop {
+        m.swb(ix(r.a[0], r.d[1]), 0);
+        r.db(1, (r.d[1] as u8).wrapping_add(1));
+        if (r.d[1] as u8) == 0x12 {
+            break;
+        }
+    }
+}
+
+/// $11D62: from $97F0 and $97F1 works out a column and row and stores the positions at $8DB7, $8D67, $8DBB, $8D6B.
+pub fn s_11d62(m: &mut Machine, r: &mut Regs) {
+    m.swb(0x8DD5, 0);
+    m.sww(0x8DD8, 0);
+    if m.srw(0x79FE) == 2 {
+        m.sww(0x8DD8, 2);
+    }
+    m.swb(0x8D85, 3);
+    r.dw(1, 1);
+    let v = m.srb(0x97F0);
+    r.db(0, v);
+    loop {
+        let w = m.srb(0x97F1);
+        if (r.d[0] as u8) < w {
+            break;
+        }
+        r.db(1, (r.d[1] as u8).wrapping_add(1));
+        let w = m.srb(0x97F1);
+        r.db(0, (r.d[0] as u8).wrapping_sub(w));
+    }
+    r.db(0, (r.d[0] as u8) << 3);
+    let v = m.srb(0x97F7);
+    r.db(0, (r.d[0] as u8).wrapping_add(v));
+    m.swb(0x8DB7, r.d[0] as u8);
+    m.swb(0x8D67, r.d[0] as u8);
+    r.db(0, r.d[1] as u8);
+    r.db(0, (r.d[0] as u8) << 3);
+    let v = m.srb(0x97F8);
+    r.db(0, (r.d[0] as u8).wrapping_add(v));
+    m.swb(0x8DBB, r.d[0] as u8);
+    m.swb(0x8D6B, r.d[0] as u8);
+}
+
+/// $11DCE
+pub fn s_11dce(m: &mut Machine, r: &mut Regs) {
+    if m.srw(0x79FE) >= 2 {
+        m.swb(0x8DD5, 3);
+        m.swb(0x8D85, 3);
+        if m.srw(0x79FE) == 2 {
+            s_11e56(m, r);
+        } else {
+            s_11c10(m, r);
+        }
+        call_sub(m, r, 0xD4AC);
+        call_sub(m, r, 0x13D1C);
+        call_sub(m, r, 0xD4AC);
+        let v = m.srw(0x971A).wrapping_add(1);
+        m.sww(0x971A, v);
+        if m.srw(0x971A) != 2 {
+            m.sww(0x971A, 0);
+            m.sww(0x79FE, 0);
+        }
+        m.sww(0x971E, 0);
+        m.sww(0x9718, 0);
+    } else {
+        r.d[0] = if m.srb(0x7893) != 0 { 0x13 } else { 0xE };
+        call_sub(m, r, 0xF3F8);
+        call_sub(m, r, 0xD4AC);
+        while m.srb(0x7892) != 0 {}
+        m.sww(0x971E, 0);
+        m.sww(0x9718, 0);
+    }
+}
+
+/// $11E56: $F3F8 with D0 = $FE, then $D4AC.
+pub fn s_11e56(m: &mut Machine, r: &mut Regs) {
+    r.d[0] = 0xFE;
+    call_sub(m, r, 0xF3F8);
+    call_sub(m, r, 0xD4AC);
+}
+
+pub const TABLE: &[Native] = &[
+    Native { pc: 0x10CBE, name: "s_10cbe", f: s_10cbe, flags: 0, blocking: true },
+    Native { pc: 0x10E5A, name: "s_10e5a", f: s_10e5a, flags: 0, blocking: true },
+    Native { pc: 0x10F3C, name: "s_10f3c", f: s_10f3c, flags: 0, blocking: false },
+    Native { pc: 0x10F5C, name: "s_10f5c", f: s_10f5c, flags: 0, blocking: true },
+    Native { pc: 0x10F62, name: "s_10f62", f: s_10f62, flags: 0, blocking: true },
+    Native { pc: 0x10F84, name: "s_10f84", f: s_10f84, flags: Z, blocking: false },
+    Native { pc: 0x10F90, name: "s_10f90", f: s_10f90, flags: 0, blocking: true },
+    Native { pc: 0x11004, name: "s_11004", f: s_11004, flags: 0, blocking: true },
+    Native { pc: 0x11078, name: "s_11078", f: s_11078, flags: 0, blocking: true },
+    Native { pc: 0x110B0, name: "s_110b0", f: s_110b0, flags: 0, blocking: false },
+    Native { pc: 0x11150, name: "s_11150", f: s_11150, flags: 0, blocking: true },
+    Native { pc: 0x112B2, name: "s_112b2", f: s_112b2, flags: 0, blocking: true },
+    Native { pc: 0x1130A, name: "s_1130a", f: s_1130a, flags: 0, blocking: true },
+    Native { pc: 0x113A0, name: "s_113a0", f: s_113a0, flags: 0, blocking: true },
+    Native { pc: 0x1144A, name: "s_1144a", f: s_1144a, flags: 0, blocking: true },
+    Native { pc: 0x11496, name: "s_11496", f: s_11496, flags: 0, blocking: true },
+    Native { pc: 0x11684, name: "s_11684", f: s_11684, flags: 0, blocking: true },
+    Native { pc: 0x11808, name: "s_11808", f: s_11808, flags: C, blocking: true },
+    Native { pc: 0x118D4, name: "s_118d4", f: s_118d4, flags: 0, blocking: true },
+    Native { pc: 0x1194A, name: "s_1194a", f: s_1194a, flags: 0, blocking: true },
+    Native { pc: 0x11966, name: "s_11966", f: s_11966, flags: 0, blocking: true },
+    Native { pc: 0x119C8, name: "s_119c8", f: s_119c8, flags: 0, blocking: false },
+    Native { pc: 0x119E0, name: "s_119e0", f: s_119e0, flags: C, blocking: false },
+    Native { pc: 0x11A64, name: "s_11a64", f: s_11a64, flags: C, blocking: true },
+    Native { pc: 0x11A94, name: "s_11a94", f: s_11a94, flags: 0, blocking: true },
+    Native { pc: 0x11AA8, name: "s_11aa8", f: s_11aa8, flags: C, blocking: false },
+    Native { pc: 0x11B26, name: "s_11b26", f: s_11b26, flags: C, blocking: false },
+    Native { pc: 0x11B50, name: "s_11b50", f: s_11b50, flags: C, blocking: false },
+    Native { pc: 0x11B7A, name: "s_11b7a", f: s_11b7a, flags: 0, blocking: true },
+    Native { pc: 0x11B86, name: "s_11b86", f: s_11b86, flags: 0, blocking: true },
+    Native { pc: 0x11BDE, name: "s_11bde", f: s_11bde, flags: 0, blocking: true },
+    Native { pc: 0x11BEE, name: "s_11bee", f: s_11bee, flags: 0, blocking: true },
+    Native { pc: 0x11C10, name: "s_11c10", f: s_11c10, flags: 0, blocking: true },
+    Native { pc: 0x11C30, name: "s_11c30", f: s_11c30, flags: 0, blocking: true },
+    Native { pc: 0x11CB0, name: "s_11cb0", f: s_11cb0, flags: 0, blocking: false },
+    Native { pc: 0x11D62, name: "s_11d62", f: s_11d62, flags: 0, blocking: false },
+    Native { pc: 0x11DCE, name: "s_11dce", f: s_11dce, flags: 0, blocking: true },
+    Native { pc: 0x11E56, name: "s_11e56", f: s_11e56, flags: 0, blocking: true },
+];

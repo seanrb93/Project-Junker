@@ -1,0 +1,1431 @@
+//! Dev-only oracle: runs the ORIGINAL 68k binaries on the native hardware model, with translated
+//! routines swapped in as they become available. This interpreter never ships.
+//!
+//! usage: oracle <cue> <frames> [outdir] [snap_every]
+//! env: NATIVE=0 originals only, 1 translations replace originals, 2 also compare non-blocking ones
+//!      NATIVE_SUB=same choice for the sub CPU (default: as NATIVE)
+//!      AUTOSTART=first:period  HOT=frame  WATCH=mainaddr  SUBBRK=pc,pc
+//!      MONKEY=seed: random button presses
+//!      FUZZ=frame,frame  FUZZ_N=trials  FUZZ_ONLY=hexpc,hexpc: at those frames, compare every translation with its
+//!      original from random registers and slightly damaged RAM, so that paths the game hasn't reached get checked too
+//!
+//! Time: 68k instructions cost their cycle count; translated code costs 8 cycles per bus access. Interrupts
+//! reach translated code at bus accesses, through `Machine::time_hook`.
+
+use m68000::cpu_details::Mc68000;
+use m68000::exception::Vector;
+use m68000::{M68000, MemoryAccess};
+use snatcher::cpu::Regs;
+use snatcher::disc::Disc;
+use snatcher::game::{find_sub, main_irq::is_interrupt_entry, main_tables, sub_tables, Native};
+use snatcher::hw::cd::BiosRegs;
+use snatcher::hw::{LINE_MCLK, MASTER_CLOCK, SUB_CLOCK, fiber, Machine};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::num::Wrapping;
+use std::path::Path;
+
+const BIOS_RET_MAIN: u32 = 0x000500; // sub-CPU "BIOS main loop" return trap
+const SUB_INT2_STUB: u32 = 0x000300;
+const MAGIC_CALL: u32 = 0x000600; // main: return address of an original called from translated code
+const MAGIC_IRQ: u32 = 0x000604; // main: return address of an interrupt taken inside translated code
+const MAGIC_SUB_CALL: u32 = 0x000608; // sub: the same two
+const MAGIC_SUB_IRQ: u32 = 0x00060C;
+
+struct MainBus<'a> {
+    m: &'a mut Machine,
+}
+struct SubBus<'a> {
+    m: &'a mut Machine,
+}
+
+fn bios_main_rom(a: u32) -> u8 {
+    // main-side BIOS stub: vectors + V-INT trampoline  (move.l $fd08.w,-(sp); rts)
+    const STUB: [u8; 6] = [0x2F, 0x38, 0xFD, 0x08, 0x4E, 0x75];
+    match a {
+        0x000000..=0x000003 => [0xFF, 0xFF, 0xFD, 0x00][a as usize],
+        0x000004..=0x000007 => [0x00, 0x00, 0x04, 0x26][(a - 4) as usize],
+        0x000078..=0x00007B => [0x00, 0x00, 0x04, 0x00][(a - 0x78) as usize],
+        0x000400..=0x000405 => STUB[(a - 0x400) as usize],
+        _ => 0,
+    }
+}
+
+impl MemoryAccess for MainBus<'_> {
+    fn get_byte(&mut self, a: u32) -> Option<u8> {
+        Some(if (a & 0xFFFFFF) < 0x20000 { bios_main_rom(a & 0xFFFFFF) } else { self.m.main_read8(a) })
+    }
+    fn get_word(&mut self, a: u32) -> Option<u16> {
+        // the gate array overrides the level-4 vector: $00FF:<$A12006>
+        match a & 0xFFFFFF {
+            0x70 => return Some(0x00FF),
+            0x72 => return Some(self.m.ga.hint_vec),
+            _ => {}
+        }
+        if (a & 0xFFFFFF) < 0x20000 {
+            return Some(((bios_main_rom(a) as u16) << 8) | bios_main_rom(a + 1) as u16);
+        }
+        Some(self.m.main_read16(a))
+    }
+    fn set_byte(&mut self, a: u32, v: u8) -> Option<()> {
+        self.m.main_write8(a, v);
+        Some(())
+    }
+    fn set_word(&mut self, a: u32, v: u16) -> Option<()> {
+        self.m.main_write16(a, v);
+        Some(())
+    }
+    fn reset_instruction(&mut self) {}
+}
+
+impl MemoryAccess for SubBus<'_> {
+    fn get_byte(&mut self, a: u32) -> Option<u8> {
+        Some(self.m.sub_read8(a))
+    }
+    fn get_word(&mut self, a: u32) -> Option<u16> {
+        Some(self.m.sub_read16(a))
+    }
+    fn set_byte(&mut self, a: u32, v: u8) -> Option<()> {
+        self.m.sub_write8(a, v);
+        Some(())
+    }
+    fn set_word(&mut self, a: u32, v: u16) -> Option<()> {
+        self.m.sub_write16(a, v);
+        Some(())
+    }
+    fn reset_instruction(&mut self) {}
+}
+
+type Cpu = M68000<Mc68000>;
+
+fn push32<B: MemoryAccess>(cpu: &mut Cpu, bus: &mut B, v: u32) {
+    let sp = cpu.regs.ssp.0.wrapping_sub(4);
+    cpu.regs.ssp = Wrapping(sp);
+    let _ = bus.set_word(sp, (v >> 16) as u16);
+    let _ = bus.set_word(sp + 2, v as u16);
+}
+
+fn pop32<B: MemoryAccess>(cpu: &mut Cpu, bus: &mut B) -> u32 {
+    let sp = cpu.regs.ssp.0;
+    let v = ((bus.get_word(sp).unwrap() as u32) << 16) | bus.get_word(sp + 2).unwrap() as u32;
+    cpu.regs.ssp = Wrapping(sp.wrapping_add(4));
+    v
+}
+
+fn regs_from(c: &Cpu) -> Regs {
+    let mut r = Regs::default();
+    for i in 0..8 {
+        r.d[i] = c.regs.d[i].0;
+    }
+    for i in 0..7 {
+        r.a[i] = c.regs.a[i].0;
+    }
+    r.a[7] = c.regs.ssp.0;
+    r.x = c.regs.sr.x;
+    r.n = c.regs.sr.n;
+    r.z = c.regs.sr.z;
+    r.v = c.regs.sr.v;
+    r.c = c.regs.sr.c;
+    r
+}
+
+fn regs_to(c: &mut Cpu, r: &Regs) {
+    for i in 0..8 {
+        c.regs.d[i] = Wrapping(r.d[i]);
+    }
+    for i in 0..7 {
+        c.regs.a[i] = Wrapping(r.a[i]);
+    }
+    c.regs.ssp = Wrapping(r.a[7]);
+    c.regs.sr.x = r.x;
+    c.regs.sr.n = r.n;
+    c.regs.sr.z = r.z;
+    c.regs.sr.v = r.v;
+    c.regs.sr.c = r.c;
+}
+
+/// Everything that isn't the machine itself. A single instance lives for the whole run;
+/// `time_hook` reaches it through a raw pointer because the hook only receives the machine.
+struct Sim {
+    main: Cpu,
+    sub: Cpu,
+    frame: u32,
+    frames: u32,
+    line: u32,
+    line_cyc: u32,
+    done: bool,
+    native_mode: u32,
+    table: HashMap<u32, &'static Native>,
+    stats: BTreeMap<u32, (&'static str, u64, u64)>,
+    /// translated code is running on the main CPU (its mask lives in `m.main_int_mask`)
+    in_native: bool,
+    vint_due: bool,
+    vint_at: u32,
+    hint_pending: bool,
+    hint_count: u32,
+    pcm_acc: u64,
+    sub_acc: u64,
+    timer_acc: u32,
+    timer_due: bool,
+    sub_state: u8,
+    sub_wait_pc: u32,
+    /// the sub CPU runs on its own fiber until this many cycles are used up
+    sub_budget: i64,
+    main_fiber: fiber::Fiber,
+    sub_fiber: fiber::Fiber,
+    machine: *mut Machine,
+    sub_mode: u32,
+    
+    autostart: Option<(u32, u32)>,
+    snap: u32,
+    out: String,
+    fb: Vec<u32>,
+    line_buf: Vec<u32>,
+    fb_size: (usize, usize),
+    hot_frame: u32,
+    main_hist: BTreeMap<u32, u32>,
+    sub_hist: BTreeMap<u32, u32>,
+    main_cov: BTreeSet<u32>,
+    sub_cov: BTreeSet<u32>,
+    main_ring: VecDeque<u32>,
+    sub_ring: VecDeque<u32>,
+    bios_calls: BTreeMap<(u32, u16), u32>,
+    watch_main: Option<usize>,
+    watch_val: u16,
+    sub_brk: Vec<u32>,
+    fuzz_at: Vec<u32>,
+    fuzz_n: u32,
+    fuzz_only: Vec<u32>,
+    fuzz_seed: u64,
+    vs_hist: VecDeque<Vec<(u16, u16, u16, u16)>>,
+    bus_cost: u32,
+    flick: bool,
+    flicks: u32,
+    fb_prev: [Vec<u32>; 2],
+    monkey: Option<u64>,
+    monkey_pad: u16,
+    /// routines found to wait, though not marked `blocking`: they stop being compared
+    waits: BTreeSet<(bool, u32)>,
+    fuzz_fiber: fiber::Fiber,
+    fuzz_stats: BTreeMap<(bool, u32), FuzzStat>,
+}
+
+static mut SIM: *mut Sim = std::ptr::null_mut();
+
+fn sim() -> &'static mut Sim {
+    // single-threaded dev tool: every access goes through this one pointer
+    unsafe { &mut *SIM }
+}
+
+fn start_line(m: &mut Machine, s: &mut Sim) {
+    let line = s.line;
+    m.vdp.line_now = line as u16;
+    m.vdp.log_vsram = s.flick;
+    let (w, h) = m.vdp.screen_size();
+    if (line as usize) < h {
+        m.vdp.render_line(line as usize, &mut s.line_buf[..w]);
+        let o = line as usize * 320;
+        s.fb[o..o + w].copy_from_slice(&s.line_buf[..w]);
+        s.fb_size = (w, h);
+        // H-INT counter runs on active lines and reloads during vblank
+        if s.hint_count == 0 {
+            s.hint_count = m.vdp.reg[10] as u32;
+            s.hint_pending = true;
+        } else {
+            s.hint_count -= 1;
+        }
+    } else {
+        s.hint_count = m.vdp.reg[10] as u32;
+    }
+    if line == 224 {
+        m.vdp.in_vblank = true;
+        m.vdp.vint_pending = true;
+        s.vint_due = true;
+        s.vint_at = 112; // V-INT is asserted ~112 68k cycles after the vblank flag sets
+    }
+    if line == 0 {
+        m.vdp.in_vblank = false;
+    }
+    m.vdp.dma_busy_cycles = m.vdp.dma_busy_cycles.saturating_sub(100);
+    m.cd.tick();
+    // one sample per 384 sub clocks
+    s.pcm_acc += LINE_MCLK * SUB_CLOCK;
+    m.pcm.run((s.pcm_acc / (MASTER_CLOCK * 384)) as u32);
+    s.pcm_acc %= MASTER_CLOCK * 384;
+}
+
+fn end_frame(m: &mut Machine, s: &mut Sim) {
+    let frame = s.frame;
+    if s.flick {
+        let d1 = s.fb.iter().zip(&s.fb_prev[0]).filter(|(x, y)| x != y).count();
+        let d2 = s.fb.iter().zip(&s.fb_prev[1]).filter(|(x, y)| x != y).count();
+        if d1 > 300 && d2 < d1 / 4 {
+            s.flicks += 1;
+            if s.flicks <= 20 {
+                eprintln!("FLICKER f{} d1 {} d2 {}", frame + 1, d1, d2);
+                if s.flicks <= 2 {
+                    for (i, l) in s.vs_hist.iter().enumerate() {
+                        eprintln!("  vsram frame -{}: {:04x?}", s.vs_hist.len() - i, l);
+                    }
+                }
+            }
+        }
+        s.fb_prev.swap(0, 1);
+        s.fb_prev[0].copy_from_slice(&s.fb);
+    }
+    if s.flick {
+        let v = std::mem::take(&mut m.vdp.vsram_log);
+        if std::env::var("VSDIFF").is_ok() && s.vs_hist.back().is_some_and(|b| *b != v) && v.iter().any(|e| e.0 >= 0xE3 && e.0 < 0xF0) {
+            eprintln!("VS f{} prev {:04x?}
+          now {:04x?}", frame + 1, s.vs_hist.back().unwrap(), v);
+        }
+        s.vs_hist.push_back(v);
+        if s.vs_hist.len() > 4 {
+            s.vs_hist.pop_front();
+        }
+    }
+    if s.snap > 0 && frame % s.snap == s.snap - 1 {
+        let (w, h) = s.fb_size;
+        let mut ppm = format!("P6\n{} {}\n255\n", w, h).into_bytes();
+        for y in 0..h {
+            for px in &s.fb[y * 320..y * 320 + w] {
+                ppm.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, *px as u8]);
+            }
+        }
+        std::fs::write(format!("{}/f{:05}.ppm", s.out, frame + 1), ppm).unwrap();
+    }
+    if frame % 600 == 599 {
+        let w = |a: usize| u16::from_be_bytes([m.main_ram[a], m.main_ram[a + 1]]);
+        let p = |a: usize| u16::from_be_bytes([m.prg_ram[a], m.prg_ram[a + 1]]);
+        eprintln!(
+            "frame {} main pc {:06x} sub pc {:06x} | e022={:04x} e04a={:04x} | 7842={:04x} 7844={:04x} 9808={:04x} | flags m={:02x} s={:02x} owner={:?}",
+            frame + 1, s.main.regs.pc.0 & 0xFFFFFF, s.sub.regs.pc.0, w(0xe022), w(0xe04a), p(0x7842), p(0x7844), p(0x9808), m.ga.flag_main, m.ga.flag_sub, m.ga.owner
+        );
+    }
+    if s.fuzz_at.contains(&frame) {
+        fuzz_all(m);
+    }
+    s.frame += 1;
+    if s.frame >= s.frames {
+        s.done = true;
+    }
+    if let Some(seed) = s.monkey.as_mut() {
+        // random play: a button every so often, longer holds on directions
+        if s.frame % 12 == 0 {
+            let v = rng(seed);
+            let pick = match v % 16 {
+                0..=4 => 1 << 6, // A
+                5..=7 => 1 << 7, // START
+                8 => 1 << 4,     // B
+                9..=10 => 1 << 5, // C
+                11 => 1 << 0,
+                12..=13 => 1 << 1,
+                14 => 1 << 2,
+                _ => 1 << 3,
+            };
+            s.monkey_pad = pick;
+        } else if s.frame % 12 == 5 {
+            s.monkey_pad = 0;
+        }
+        m.pad[0] = s.monkey_pad;
+    }
+    if let Some((first, period)) = s.autostart {
+        let f = s.frame;
+        m.pad[0] = if f >= first && (f - first) % period < 6 { 1 << 7 } else { 0 };
+    }
+}
+
+/// Time passes on the main CPU: finishes lines (each runs the sub CPU) and delivers due interrupts.
+fn advance_main(m: &mut Machine, cycles: u32) {
+    let s = sim();
+    // kept in master clocks: a line is 488 4/7 main-CPU cycles
+    s.line_cyc += cycles * 7;
+    while s.line_cyc >= LINE_MCLK as u32 {
+        s.line_cyc -= LINE_MCLK as u32;
+        s.sub_acc += LINE_MCLK * SUB_CLOCK;
+        let slice = (s.sub_acc / MASTER_CLOCK) as u32;
+        s.sub_acc %= MASTER_CLOCK;
+        run_sub_slice(m, slice);
+        s.line += 1;
+        if s.line == 262 {
+            s.line = 0;
+            end_frame(m, s);
+        }
+        start_line(m, s);
+    }
+}
+
+/// The interrupt the main CPU should take now, if its mask allows.
+fn main_irq(m: &mut Machine, mask: u8) -> Option<Vector> {
+    let s = sim();
+    if s.hint_pending && m.vdp.hint_enabled() && mask < 4 {
+        s.hint_pending = false;
+        return Some(Vector::Level4Interrupt);
+    }
+    if s.vint_due && s.line_cyc >= s.vint_at * 7 {
+        if m.vdp.vint_enabled() && mask < 6 {
+            s.vint_due = false;
+            m.vdp.vint_pending = false;
+            return Some(Vector::Level6Interrupt);
+        }
+        if !m.vdp.vint_enabled() {
+            s.vint_due = false;
+        }
+    }
+    None
+}
+
+/// The 68000's interrupt sequence, done here so the handler's first instruction reaches the translation table.
+fn take_main_interrupt(m: &mut Machine, cpu: &mut Cpu, v: Vector) {
+    let (level, vector) = match v {
+        Vector::Level4Interrupt => (4, 0x70),
+        _ => (6, 0x78),
+    };
+    let sr: u16 = cpu.regs.sr.into();
+    let pc = cpu.regs.pc.0;
+    let mut b = MainBus { m };
+    push32(cpu, &mut b, pc);
+    let sp = cpu.regs.ssp.0.wrapping_sub(2);
+    cpu.regs.ssp = Wrapping(sp);
+    let _ = b.set_word(sp, sr);
+    cpu.regs.sr.interrupt_mask = level;
+    cpu.regs.sr.s = true;
+    cpu.regs.sr.t = false;
+    let hi = b.get_word(vector).unwrap() as u32;
+    let lo = b.get_word(vector + 2).unwrap() as u32;
+    cpu.regs.pc = Wrapping((hi << 16) | lo);
+}
+
+/// `Machine::time_hook`: translated main-CPU code just made bus accesses.
+fn native_time_hook(m: &mut Machine) {
+    let s = sim();
+    let done = m.main_ops - m.main_ops_seen;
+    m.main_ops_seen = m.main_ops;
+    m.main_ops_next = m.main_ops + 4;
+    advance_main(m, (done * sim().bus_cost as u64) as u32);
+    if let Some(v) = main_irq(m, m.main_int_mask) {
+        // take the interrupt on top of the translated routine
+        let saved_native = s.in_native;
+        let saved_regs = s.main.regs;
+        s.in_native = false;
+        s.main.regs.sr.interrupt_mask = m.main_int_mask;
+        s.main.regs.pc = Wrapping(MAGIC_IRQ);
+        let sp = s.main.regs.ssp.0;
+        take_main_interrupt(m, &mut s.main, v);
+        let next = m.main_ops_next;
+        m.main_ops_next = u64::MAX;
+        run_main_until(m, MAGIC_IRQ, sp);
+        let _ = next;
+        m.main_ops_next = m.main_ops;
+        m.main_ops_seen = m.main_ops;
+        m.main_int_mask = s.main.regs.sr.interrupt_mask;
+        let mask = m.main_int_mask;
+        s.main.regs = saved_regs;
+        s.main.regs.sr.interrupt_mask = mask;
+        s.in_native = saved_native;
+    }
+}
+
+/// `Machine::call_orig` during normal running: translated code calls a routine not translated yet.
+fn native_call_orig(m: &mut Machine, r: &mut Regs, pc: u32) {
+    let s = sim();
+    let saved_native = s.in_native;
+    let next = m.main_ops_next;
+    m.main_ops_next = u64::MAX;
+    regs_to(&mut s.main, r);
+    s.main.regs.sr.interrupt_mask = m.main_int_mask;
+    s.in_native = false;
+    {
+        let mut b = MainBus { m };
+        push32(&mut s.main, &mut b, MAGIC_CALL);
+    }
+    let sp = s.main.regs.ssp.0;
+    s.main.regs.pc = Wrapping(pc);
+    run_main_until(m, MAGIC_CALL, sp.wrapping_add(4));
+    *r = regs_from(&s.main);
+    m.main_int_mask = s.main.regs.sr.interrupt_mask;
+    s.in_native = saved_native;
+    m.main_ops_seen = m.main_ops;
+    m.main_ops_next = next;
+}
+
+/// Comparison runs freeze everything, so an original called from a cloned machine runs on its own CPU.
+fn frozen_call_orig(m: &mut Machine, r: &mut Regs, pc: u32) {
+    let mut cpu: Cpu = M68000::new_no_reset();
+    regs_to(&mut cpu, r);
+    cpu.regs.sr.s = true;
+    cpu.regs.sr.interrupt_mask = 7;
+    {
+        let mut b = MainBus { m };
+        push32(&mut cpu, &mut b, MAGIC_CALL);
+    }
+    cpu.regs.pc = Wrapping(pc);
+    let sp = cpu.regs.ssp.0.wrapping_add(4);
+    let mut n = 0u64;
+    while !(cpu.regs.pc.0 & 0xFFFFFF == MAGIC_CALL && cpu.regs.ssp.0 == sp) {
+        step_frozen(m, &mut cpu);
+        n += 1;
+        if n > 20_000_000 {
+            panic!("original ${:06x} never returned on a frozen machine", pc);
+        }
+    }
+    *r = regs_from(&cpu);
+}
+
+fn step_frozen(m: &mut Machine, cpu: &mut Cpu) -> u32 {
+    let pc = cpu.regs.pc.0 & 0xFFFFFF;
+    if bios_trap_main(m, cpu, pc) {
+        return 16;
+    }
+    let mut b = MainBus { m };
+    cpu.interpreter(&mut b).max(4) as u32
+}
+
+/// Main-side BIOS replacements. True when `pc` was one of them.
+fn bios_trap_main(m: &mut Machine, cpu: &mut Cpu, pc: u32) -> bool {
+    match pc {
+        0x000364 | 0x000368 => {
+            if pc == 0x368 {
+                let a1 = cpu.regs.a(1);
+                m.main_write32(0xFFFFFD08, a1);
+            }
+        }
+        0xFFFDAE => {
+            let mut r = BiosRegs { d0: cpu.regs.d[0].0, d1: cpu.regs.d[1].0, a0: cpu.regs.a(0), a1: cpu.regs.a(1), carry: false };
+            m.bios_brm_main_no_cart(&mut r);
+            cpu.regs.d[0] = Wrapping(r.d0);
+            cpu.regs.d[1] = Wrapping(r.d1);
+            cpu.regs.sr.c = r.carry;
+        }
+        _ => return false,
+    }
+    let mut b = MainBus { m };
+    let ret = pop32(cpu, &mut b);
+    cpu.regs.pc = Wrapping(ret);
+    true
+}
+
+/// Runs the main CPU until it reaches `stop` with SP == `stop_sp` (or for ever when `stop` is 0).
+fn run_main_until(m: &mut Machine, stop: u32, stop_sp: u32) {
+    let s = sim();
+    loop {
+        if s.done {
+            return;
+        }
+        let pc = s.main.regs.pc.0 & 0xFFFFFF;
+        if stop != 0 && pc == stop && s.main.regs.ssp.0 == stop_sp {
+            return;
+        }
+        if let Some(v) = main_irq(m, s.main.regs.sr.interrupt_mask) {
+            take_main_interrupt(m, &mut s.main, v);
+            advance_main(m, 44);
+            continue;
+        }
+        s.main_cov.insert(pc);
+        s.main_ring.push_back(pc);
+        if s.main_ring.len() > 2000 {
+            s.main_ring.pop_front();
+        }
+        if s.frame == s.hot_frame {
+            *s.main_hist.entry(pc).or_default() += 1;
+        }
+        let bad = (pc < 0x20000 && !matches!(pc, 0x364 | 0x368 | 0x400 | 0x402 | 0x404 | 0x28C | MAGIC_CALL | MAGIC_IRQ))
+            || (0x200000..0xFF0000).contains(&pc)
+            || pc & 1 != 0
+            || ((0xFFE500..0xFFFFFF).contains(&pc) && pc != 0xFFFDAE);
+        if bad {
+            eprintln!("MAIN RUNAWAY frame {} line {} pc {:06x}; last PCs:", s.frame, s.line, pc);
+            let v: Vec<String> = s.main_ring.iter().rev().take(60).rev().map(|p| format!("{:x}", p)).collect();
+            eprintln!("{}", v.join(" "));
+            eprintln!("regs {:08x?}", regs_from(&s.main));
+            std::process::exit(3);
+        }
+        if let Some(w) = s.watch_main {
+            let v = u16::from_be_bytes([m.main_ram[w], m.main_ram[w + 1]]);
+            if v != s.watch_val {
+                eprintln!("WATCH f{} l{} [{:04x}] {:04x}->{:04x} at pc {:06x}", s.frame, s.line, w, s.watch_val, v, pc);
+                s.watch_val = v;
+            }
+        }
+        {
+            if pc == 0x28C {
+                eprintln!("main jumped to BIOS reset at frame {} line {}", s.frame, s.line);
+                std::process::exit(2);
+            }
+            if bios_trap_main(m, &mut s.main, pc) {
+                advance_main(m, 16);
+                continue;
+            }
+            if s.native_mode != 0 {
+                if let Some(n) = s.table.get(&pc).copied() {
+                    // comparing: originals keep running blocking routines, so their callees get compared
+                    if !(s.native_mode == 2 && n.blocking) {
+                        run_native(m, n, pc);
+                        continue;
+                    }
+                }
+            }
+        }
+        let mut b = MainBus { m };
+        let c = s.main.interpreter(&mut b).max(4) as u32;
+        advance_main(m, c);
+    }
+}
+
+/// Calls a translated routine in place of the original at the current PC.
+fn run_native(m: &mut Machine, n: &'static Native, pc: u32) {
+    let s = sim();
+    if s.native_mode == 2 && !n.blocking {
+        let st = s.stats.entry(pc).or_insert((n.name, 0, 0));
+        st.1 += 1;
+        if st.1 <= 200 || st.1 % 256 == 0 {
+            compare_native(m, n, pc);
+            return;
+        }
+    }
+    let mut r = regs_from(&s.main);
+    let saved = s.in_native;
+    s.in_native = true;
+    m.main_int_mask = s.main.regs.sr.interrupt_mask;
+    m.main_ops_seen = m.main_ops;
+    m.main_ops_next = m.main_ops + 16;
+    (n.f)(m, &mut r);
+    let done = m.main_ops - m.main_ops_seen;
+    m.main_ops_next = u64::MAX;
+    s.in_native = saved;
+    let mask = m.main_int_mask;
+    regs_to(&mut s.main, &r);
+    s.main.regs.sr.interrupt_mask = mask;
+    let mut b = MainBus { m };
+    if is_interrupt_entry(pc) {
+        // rte
+        let sp = s.main.regs.ssp.0;
+        let sr = b.get_word(sp).unwrap();
+        s.main.regs.ssp = Wrapping(sp.wrapping_add(2));
+        s.main.regs.sr = sr.into();
+    }
+    let ret = pop32(&mut s.main, &mut b);
+    s.main.regs.pc = Wrapping(ret);
+    advance_main(m, (done * sim().bus_cost as u64) as u32 + 16);
+}
+
+/// Runs translation and original from the same state with everything else frozen, then compares.
+fn compare_native(m: &mut Machine, n: &'static Native, pc: u32) {
+    let s = sim();
+    let mut r = regs_from(&s.main);
+    let mut clone = m.clone();
+    clone.call_orig = Some(frozen_call_orig);
+    clone.time_hook = None;
+    clone.sub_time_hook = None;
+    clone.main_ops_next = u64::MAX;
+    clone.main_int_mask = s.main.regs.sr.interrupt_mask;
+    (n.f)(&mut clone, &mut r);
+    let entry_sp = s.main.regs.ssp.0;
+    let is_int = is_interrupt_entry(pc);
+    let ret = {
+        let mut b = MainBus { m };
+        let at = if is_int { entry_sp + 2 } else { entry_sp };
+        ((b.get_word(at).unwrap() as u32) << 16) | b.get_word(at + 2).unwrap() as u32
+    };
+    let exit_sp = entry_sp.wrapping_add(if is_int { 6 } else { 4 });
+    let mut steps = 0u64;
+    let mut cycles = 0u64;
+    while !(s.main.regs.pc.0 & 0xFFFFFF == ret & 0xFFFFFF && s.main.regs.ssp.0 == exit_sp) {
+        cycles += step_frozen(m, &mut s.main) as u64;
+        steps += 1;
+        if steps > 20_000_000 {
+            eprintln!("CHECK {} never returned on a frozen machine", n.name);
+            std::process::exit(4);
+        }
+    }
+    let orig = regs_from(&s.main);
+    let mut bad = m.diff(&clone, s.main.regs.ssp.0, true);
+    for i in 0..8 {
+        if orig.d[i] != r.d[i] {
+            bad.push(format!("d{}: orig {:08x} native {:08x}", i, orig.d[i], r.d[i]));
+        }
+        if i < 7 && (orig.a[i] ^ r.a[i]) & 0xFFFFFF != 0 {
+            bad.push(format!("a{}: orig {:08x} native {:08x}", i, orig.a[i], r.a[i]));
+        }
+    }
+    for (bit, a, b, nm) in [(1u8, orig.c, r.c, "C"), (2, orig.v, r.v, "V"), (4, orig.z, r.z, "Z"), (8, orig.n, r.n, "N")] {
+        if n.flags & bit != 0 && a != b {
+            bad.push(format!("{}: orig {} native {}", nm, a, b));
+        }
+    }
+    if !bad.is_empty() {
+        let st = s.stats.get_mut(&pc).unwrap();
+        st.2 += 1;
+        if st.2 <= 3 {
+            eprintln!("CHECK FAIL {} (${:06x}) f{} l{}:\n  {}", n.name, pc, s.frame, s.line, bad.join("\n  "));
+        }
+    }
+    advance_main(m, cycles.min(1 << 24) as u32);
+}
+
+/// The main CPU hands the sub CPU one line's worth of cycles.
+fn run_sub_slice(m: &mut Machine, budget: u32) {
+    let s = sim();
+    s.machine = m;
+    s.sub_budget += budget as i64;
+    if s.sub_budget > 0 {
+        fiber::switch(s.sub_fiber);
+    }
+}
+
+extern "system" fn sub_fiber_main(_: *mut std::ffi::c_void) {
+    let m = unsafe { &mut *sim().machine };
+    run_sub_until(m, 0, 0);
+    let s = sim();
+    loop {
+        fiber::switch(s.main_fiber);
+    }
+}
+
+/// Time passes on the sub CPU: runs its timer, and gives way to the main CPU when its slice is used up.
+fn sub_advance(m: &mut Machine, cycles: u32) {
+    let s = sim();
+    if m.ga.timer != 0 && m.ga.sub_int_mask & 0x08 != 0 {
+        // period = (reload + 1) * 30.72us, i.e. 384 sub clocks per count at 12.5 MHz
+        s.timer_acc += cycles;
+        let period = (m.ga.timer as u32 + 1) * 384;
+        if s.timer_acc >= period {
+            s.timer_acc %= period;
+            s.timer_due = true;
+        }
+    }
+    s.sub_budget -= cycles as i64;
+    if s.sub_budget <= 0 {
+        s.machine = m;
+        fiber::switch(s.main_fiber);
+    }
+}
+
+/// The interrupt the sub CPU should take now, if its mask allows.
+fn sub_irq(m: &mut Machine, mask: u8) -> Option<u8> {
+    let s = sim();
+    if s.timer_due && mask < 3 {
+        s.timer_due = false;
+        return Some(3);
+    }
+    if m.ga.ifl2 && m.ga.sub_int_mask & 0x04 != 0 && mask < 2 {
+        m.ga.ifl2 = false;
+        m.sub_waiting = false;
+        return Some(2);
+    }
+    None
+}
+
+fn take_sub_interrupt(m: &mut Machine, cpu: &mut Cpu, level: u8) {
+    let vector = 0x60 + level as u32 * 4;
+    let sr: u16 = cpu.regs.sr.into();
+    let pc = cpu.regs.pc.0;
+    let mut b = SubBus { m };
+    push32(cpu, &mut b, pc);
+    let sp = cpu.regs.ssp.0.wrapping_sub(2);
+    cpu.regs.ssp = Wrapping(sp);
+    let _ = b.set_word(sp, sr);
+    cpu.regs.sr.interrupt_mask = level;
+    cpu.regs.sr.s = true;
+    cpu.regs.sr.t = false;
+    cpu.stop = false;
+    let hi = b.get_word(vector).unwrap() as u32;
+    let lo = b.get_word(vector + 2).unwrap() as u32;
+    cpu.regs.pc = Wrapping((hi << 16) | lo);
+}
+
+/// `Machine::sub_time_hook`: translated sub-CPU code just made bus accesses.
+fn sub_native_hook(m: &mut Machine) {
+    let s = sim();
+    let done = m.sub_ops - m.sub_ops_seen;
+    m.sub_ops_seen = m.sub_ops;
+    m.sub_ops_next = m.sub_ops + 4;
+    sub_advance(m, (done * 8) as u32);
+    if let Some(level) = sub_irq(m, m.sub_int_mask) {
+        let saved_regs = s.sub.regs;
+        s.sub.regs.sr.interrupt_mask = m.sub_int_mask;
+        s.sub.regs.pc = Wrapping(MAGIC_SUB_IRQ);
+        let sp = s.sub.regs.ssp.0;
+        take_sub_interrupt(m, &mut s.sub, level);
+        let next = m.sub_ops_next;
+        m.sub_ops_next = u64::MAX;
+        run_sub_until(m, MAGIC_SUB_IRQ, sp);
+        let _ = next;
+        m.sub_ops_next = m.sub_ops;
+        m.sub_ops_seen = m.sub_ops;
+        m.sub_int_mask = s.sub.regs.sr.interrupt_mask;
+        let mask = m.sub_int_mask;
+        s.sub.regs = saved_regs;
+        s.sub.regs.sr.interrupt_mask = mask;
+    }
+}
+
+/// `Machine::sub_call_orig` during normal running.
+fn sub_native_call_orig(m: &mut Machine, r: &mut Regs, pc: u32) {
+    let s = sim();
+    let next = m.sub_ops_next;
+    m.sub_ops_next = u64::MAX;
+    regs_to(&mut s.sub, r);
+    s.sub.regs.sr.interrupt_mask = m.sub_int_mask;
+    {
+        let mut b = SubBus { m };
+        push32(&mut s.sub, &mut b, MAGIC_SUB_CALL);
+    }
+    let sp = s.sub.regs.ssp.0;
+    s.sub.regs.pc = Wrapping(pc);
+    run_sub_until(m, MAGIC_SUB_CALL, sp.wrapping_add(4));
+    *r = regs_from(&s.sub);
+    m.sub_int_mask = s.sub.regs.sr.interrupt_mask;
+    m.sub_ops_seen = m.sub_ops;
+    m.sub_ops_next = next;
+}
+
+/// Comparison runs freeze everything, so an original called from a cloned machine runs on its own CPU.
+fn sub_frozen_call_orig(m: &mut Machine, r: &mut Regs, pc: u32) {
+    let mut cpu: Cpu = M68000::new_no_reset();
+    regs_to(&mut cpu, r);
+    cpu.regs.sr.s = true;
+    cpu.regs.sr.interrupt_mask = 7;
+    {
+        let mut b = SubBus { m };
+        push32(&mut cpu, &mut b, MAGIC_SUB_CALL);
+    }
+    cpu.regs.pc = Wrapping(pc);
+    let sp = cpu.regs.ssp.0.wrapping_add(4);
+    let mut n = 0u64;
+    while !(cpu.regs.pc.0 & 0xFFFFFF == MAGIC_SUB_CALL && cpu.regs.ssp.0 == sp) {
+        step_frozen_sub(m, &mut cpu);
+        n += 1;
+        if n > 20_000_000 {
+            panic!("sub original ${:06x} never returned on a frozen machine", pc);
+        }
+    }
+    *r = regs_from(&cpu);
+}
+
+fn step_frozen_sub(m: &mut Machine, cpu: &mut Cpu) -> u32 {
+    let pc = cpu.regs.pc.0 & 0xFFFFFF;
+    if bios_trap_sub(m, cpu, pc).is_some() {
+        return 40;
+    }
+    let mut b = SubBus { m };
+    cpu.interpreter(&mut b).max(4) as u32
+}
+
+/// Sub-side BIOS replacements. Returns the address they went back to when `pc` was one of them.
+fn bios_trap_sub(m: &mut Machine, cpu: &mut Cpu, pc: u32) -> Option<u32> {
+    if !matches!(pc, 0x5F10 | 0x5F16 | 0x5F1C | 0x5F22) {
+        return None;
+    }
+    let d0 = cpu.regs.d[0].0 as u16;
+    let mut r = BiosRegs { d0: cpu.regs.d[0].0, d1: cpu.regs.d[1].0, a0: cpu.regs.a(0), a1: cpu.regs.a(1), carry: false };
+    match pc {
+        0x5F22 => m.bios_cdbios(&mut r),
+        0x5F10 => m.sub_waiting = true, // $5E2: flag cleared by the BIOS INT2 handler
+        0x5F16 => m.bios_brm_sub(&mut r),
+        _ => {
+            r.carry = true;
+            m.cd.log.push(format!("BIOS {:x} d0={:x}", pc, d0));
+        }
+    }
+    cpu.regs.d[0] = Wrapping(r.d0);
+    cpu.regs.d[1] = Wrapping(r.d1);
+    cpu.regs.a[0] = Wrapping(r.a0);
+    cpu.regs.sr.c = r.carry;
+    let mut b = SubBus { m };
+    let ret = pop32(cpu, &mut b);
+    cpu.regs.pc = Wrapping(ret);
+    Some(ret)
+}
+
+/// Runs the sub CPU until it reaches `stop` with SP == `stop_sp` (or for ever when `stop` is 0).
+fn run_sub_until(m: &mut Machine, stop: u32, stop_sp: u32) {
+    let s = sim();
+    loop {
+        let pc = s.sub.regs.pc.0 & 0xFFFFFF;
+        if stop != 0 && pc == stop && s.sub.regs.ssp.0 == stop_sp {
+            return;
+        }
+        if let Some(level) = sub_irq(m, s.sub.regs.sr.interrupt_mask) {
+            take_sub_interrupt(m, &mut s.sub, level);
+            sub_advance(m, 44);
+            continue;
+        }
+        s.sub_cov.insert(pc);
+        if s.frame == s.hot_frame {
+            *s.sub_hist.entry(pc).or_default() += 1;
+        }
+        if s.sub_brk.contains(&pc) {
+            let sp = s.sub.regs.ssp.0 as usize;
+            let st: Vec<String> = (0..4)
+                .map(|i| format!("{:06x}", u32::from_be_bytes([m.prg_ram[sp + 4 * i], m.prg_ram[sp + 4 * i + 1], m.prg_ram[sp + 4 * i + 2], m.prg_ram[sp + 4 * i + 3]])))
+                .collect();
+            eprintln!("SUBBRK f{} l{} pc {:06x} d0={:08x} d1={:08x} a0={:08x} stack {}", s.frame, s.line, pc, s.sub.regs.d[0].0, s.sub.regs.d[1].0, s.sub.regs.a(0), st.join(" "));
+        }
+        if pc >= 0x400 {
+            s.sub_ring.push_back(pc);
+            if s.sub_ring.len() > 64 {
+                s.sub_ring.pop_front();
+            }
+        }
+        if (0x80000..0xFF0000).contains(&pc) || pc & 1 != 0 || (0x200..0x300).contains(&pc) {
+            eprintln!("SUB RUNAWAY frame {} line {} pc {:06x}", s.frame, s.line, pc);
+            let v: Vec<String> = s.sub_ring.iter().map(|p| format!("{:x}", p)).collect();
+            eprintln!("{}", v.join(" "));
+            std::process::exit(1);
+        }
+        if m.sub_waiting && pc == s.sub_wait_pc {
+            sub_advance(m, 40);
+            continue;
+        }
+        if pc == BIOS_RET_MAIN {
+            // BIOS main loop: call SP_main again
+            s.sub.regs.pc = Wrapping(0x60A8);
+            let mut b = SubBus { m };
+            push32(&mut s.sub, &mut b, BIOS_RET_MAIN);
+            if s.sub_state == 1 {
+                m.ga.sub_int_mask |= 0x04;
+            }
+            s.sub_state = 2;
+            sub_advance(m, 40);
+            continue;
+        }
+        if matches!(pc, 0x5F10 | 0x5F16 | 0x5F1C | 0x5F22) {
+            let d0 = s.sub.regs.d[0].0 as u16;
+            *s.bios_calls.entry((pc, d0)).or_default() += 1;
+            let ret = bios_trap_sub(m, &mut s.sub, pc).unwrap();
+            s.sub_wait_pc = ret;
+            continue;
+        }
+        if s.sub_mode != 0 {
+            if let Some(n) = find_sub(m, pc) {
+                if s.sub_mode == 2 {
+                    // comparing: the original then carries on for real, so its callees get compared too
+                    if !n.blocking && !s.waits.contains(&(false, pc)) {
+                        let st = s.stats.entry(pc).or_insert((n.name, 0, 0));
+                        st.1 += 1;
+                        if st.1 <= 200 || st.1 % 256 == 0 {
+                            let mut c = m.clone();
+                            c.sub_int_mask = s.sub.regs.sr.interrupt_mask;
+                            fuzz_compare(c, n, false, regs_from(&s.sub), 0);
+                        }
+                    }
+                } else {
+                    run_native_sub(m, n, pc);
+                    continue;
+                }
+            }
+        }
+        let mut b = SubBus { m };
+        let c = s.sub.interpreter(&mut b).max(4) as u32;
+        sub_advance(m, c);
+    }
+}
+
+/// Calls a translated sub-CPU routine in place of the original at the current PC.
+fn run_native_sub(m: &mut Machine, n: &'static Native, pc: u32) {
+    let s = sim();
+    let mut r = regs_from(&s.sub);
+    m.sub_int_mask = s.sub.regs.sr.interrupt_mask;
+    m.sub_ops_seen = m.sub_ops;
+    m.sub_ops_next = m.sub_ops + 8;
+    (n.f)(m, &mut r);
+    let done = m.sub_ops - m.sub_ops_seen;
+    m.sub_ops_next = u64::MAX;
+    let mask = m.sub_int_mask;
+    regs_to(&mut s.sub, &r);
+    s.sub.regs.sr.interrupt_mask = mask;
+    let mut b = SubBus { m };
+    if is_sub_interrupt_entry(pc) {
+        let sp = s.sub.regs.ssp.0;
+        let sr = b.get_word(sp).unwrap();
+        s.sub.regs.ssp = Wrapping(sp.wrapping_add(2));
+        s.sub.regs.sr = sr.into();
+    }
+    let ret = pop32(&mut s.sub, &mut b);
+    s.sub.regs.pc = Wrapping(ret);
+    sub_advance(m, (done * 8) as u32 + 16);
+}
+
+fn is_sub_interrupt_entry(pc: u32) -> bool {
+    pc == 0xD48E
+}
+
+// ------------------------------------------------------------------------------------------- fuzz
+
+#[derive(Default)]
+struct FuzzStat {
+    name: &'static str,
+    ok: u32,
+    fail: u32,
+    panic: u32,
+    crash: u32,
+    both_loop: u32,
+    one_loop: u32,
+    reported: u32,
+}
+
+struct FuzzJob {
+    f: fn(&mut Machine, &mut Regs),
+    m: *mut Machine,
+    r: *mut Regs,
+    /// 0 returned, 1 ran out of its budget, 2 panicked
+    outcome: u8,
+    back: fiber::Fiber,
+    panic_text: String,
+}
+
+static mut FUZZ_JOB: *mut FuzzJob = std::ptr::null_mut();
+const FUZZ_OPS: u64 = 6_000_000;
+const FUZZ_STEPS: u64 = 1_500_000;
+
+fn fuzz_hook(m: &mut Machine) {
+    // time stands still here, so a wait for an interrupt ends at once, as in the frozen original
+    m.sub_waiting = false;
+    // a lowered interrupt mask also lands here: only the budget ends a run
+    if m.main_ops < FUZZ_OPS && m.sub_ops < FUZZ_OPS {
+        if m.time_hook.is_some() {
+            m.main_ops_next = FUZZ_OPS;
+        }
+        if m.sub_time_hook.is_some() {
+            m.sub_ops_next = FUZZ_OPS;
+        }
+        return;
+    }
+    let job = unsafe { &mut *FUZZ_JOB };
+    job.outcome = 1;
+    fiber::switch(job.back);
+}
+
+fn fuzz_sub_hook(m: &mut Machine) {
+    if m.sub_waiting {
+        m.sub_waiting = false;
+        return;
+    }
+    fuzz_hook(m);
+}
+
+extern "system" fn fuzz_fiber(_: *mut std::ffi::c_void) {
+    loop {
+        let job = unsafe { &mut *FUZZ_JOB };
+        let (m, r) = unsafe { (&mut *job.m, &mut *job.r) };
+        let f = job.f;
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(m, r)));
+        let job = unsafe { &mut *FUZZ_JOB };
+        job.outcome = 0;
+        if let Err(e) = res {
+            job.outcome = 2;
+            job.panic_text = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+        }
+        fiber::switch(job.back);
+    }
+}
+
+fn rng(s: &mut u64) -> u32 {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    (*s >> 16) as u32
+}
+
+/// 0 returned, 1 still running after the budget, 3 went somewhere no code is
+fn fuzz_orig(m: &mut Machine, r: &mut Regs, pc: u32, is_main: bool, is_int: bool) -> u8 {
+    let mut cpu: Cpu = M68000::new_no_reset();
+    regs_to(&mut cpu, r);
+    cpu.regs.sr.s = true;
+    cpu.regs.sr.interrupt_mask = 7;
+    let magic = if is_main { MAGIC_CALL } else { MAGIC_SUB_CALL };
+    if is_int {
+        // the frame an interrupt leaves: SR, then PC
+        if is_main {
+            let mut b = MainBus { m };
+            push32(&mut cpu, &mut b, magic);
+            let sp = cpu.regs.ssp.0.wrapping_sub(2);
+            cpu.regs.ssp = Wrapping(sp);
+            let _ = b.set_word(sp, 0x2700);
+        } else {
+            let mut b = SubBus { m };
+            push32(&mut cpu, &mut b, magic);
+            let sp = cpu.regs.ssp.0.wrapping_sub(2);
+            cpu.regs.ssp = Wrapping(sp);
+            let _ = b.set_word(sp, 0x2700);
+        }
+    } else if is_main {
+        let mut b = MainBus { m };
+        push32(&mut cpu, &mut b, magic);
+    } else {
+        let mut b = SubBus { m };
+        push32(&mut cpu, &mut b, magic);
+    }
+    let sp = cpu.regs.ssp.0.wrapping_add(if is_int { 6 } else { 4 });
+    cpu.regs.pc = Wrapping(pc);
+    for _ in 0..FUZZ_STEPS {
+        let p = cpu.regs.pc.0 & 0xFFFFFF;
+        if p == magic && cpu.regs.ssp.0 == sp {
+            *r = regs_from(&cpu);
+            return 0;
+        }
+        if is_main {
+            let ok = p >= 0xFF0000 || matches!(p, 0x364 | 0x368 | MAGIC_CALL | MAGIC_IRQ) || p == 0xFFFDAE;
+            if !ok || p & 1 != 0 {
+                return 3;
+            }
+            step_frozen(m, &mut cpu);
+        } else {
+            let ok = (0x5F00..0x80000).contains(&p) || p == MAGIC_SUB_CALL;
+            if !ok || p & 1 != 0 {
+                return 3;
+            }
+            step_frozen_sub(m, &mut cpu);
+        }
+    }
+    1
+}
+
+fn fuzz_one(base: &Machine, n: &'static Native, is_main: bool, real: &Regs, seed: &mut u64) {
+    let mut a = base.clone();
+    // regions full of variables get a few random bytes
+    let damage = [0u32, 1, 4, 16][(rng(seed) & 3) as usize];
+    for _ in 0..damage {
+        let v = rng(seed) as u8;
+        let v = if rng(seed) & 1 == 0 { v & 7 } else { v };
+        if is_main {
+            // not the overlay's code at $FFE100, nor anything the original's stack use could reach
+            let o = 0xE500 + (rng(seed) as usize % 0x1B00);
+            a.main_ram[o] = v;
+        } else {
+            let o = 0x7800 + (rng(seed) as usize % 0x2800);
+            a.prg_ram[o] = v;
+        }
+    }
+    let mut r = *real;
+    for i in 0..8 {
+        r.d[i] = match rng(seed) & 3 {
+            0 => real.d[i],
+            1 => rng(seed) & 0xFF,
+            2 => rng(seed) & 0xFFFF,
+            _ => rng(seed) & 0x3F,
+        };
+    }
+    for i in 0..7 {
+        r.a[i] = match rng(seed) & 3 {
+            0 => real.a[i],
+            1 => {
+                if is_main {
+                    0xFF_E000 + (rng(seed) & 0x1FFE)
+                } else {
+                    0x7800 + (rng(seed) & 0x1FFE)
+                }
+            }
+            2 => {
+                if is_main {
+                    0xFF_0000 + (rng(seed) & 0xEFFE)
+                } else {
+                    0x8000 + (rng(seed) & 0x3FFE)
+                }
+            }
+            _ => real.a[i] & !1,
+        };
+    }
+    // the stack: the original pushes, the translation doesn't, so keep it where no stray pointer finds it
+    r.a[7] = if is_main { real.a[7] } else { 0x7E000 };
+    r.c = rng(seed) & 1 != 0;
+    r.z = rng(seed) & 1 != 0;
+    r.n = rng(seed) & 1 != 0;
+    r.v = false;
+    r.x = rng(seed) & 1 != 0;
+    fuzz_compare(a, n, is_main, r, damage);
+}
+
+/// Runs original and translation from this state, each on its own copy of the machine, and compares the results.
+fn fuzz_compare(mut a: Machine, n: &'static Native, is_main: bool, start: Regs, damage: u32) {
+    let s = sim();
+    if s.fuzz_fiber.is_null() {
+        s.fuzz_fiber = fiber::create(8 << 20, fuzz_fiber);
+        std::panic::set_hook(Box::new(|_| {}));
+    }
+    let mut orig_m = a.clone();
+    orig_m.time_hook = None;
+    orig_m.sub_time_hook = None;
+    orig_m.call_orig = Some(frozen_call_orig);
+    orig_m.sub_call_orig = Some(sub_frozen_call_orig);
+    orig_m.main_ops_next = u64::MAX;
+    orig_m.sub_ops_next = u64::MAX;
+    let mut orig_r = start;
+    let is_int = if is_main { is_interrupt_entry(n.pc) } else { is_sub_interrupt_entry(n.pc) };
+    let oo = fuzz_orig(&mut orig_m, &mut orig_r, n.pc, is_main, is_int);
+    // the translation runs on a fiber it can be abandoned on
+    a.time_hook = None;
+    a.sub_time_hook = None;
+    a.call_orig = Some(frozen_call_orig);
+    a.sub_call_orig = Some(sub_frozen_call_orig);
+    a.main_ops_next = u64::MAX;
+    a.sub_ops_next = u64::MAX;
+    a.main_ops = 0;
+    a.sub_ops = 0;
+    if is_main {
+        a.main_int_mask = 7;
+        a.main_ops_next = FUZZ_OPS;
+        a.time_hook = Some(fuzz_hook);
+    } else {
+        a.sub_int_mask = 7;
+        a.sub_ops = 0;
+        a.sub_ops_next = FUZZ_OPS;
+        a.sub_time_hook = Some(fuzz_sub_hook);
+    }
+    let mut nr = start;
+    let mut job = FuzzJob { f: n.f, m: &mut a, r: &mut nr, outcome: 1, back: fiber::current(), panic_text: String::new() };
+    unsafe { FUZZ_JOB = &mut job };
+    fiber::switch(s.fuzz_fiber);
+    let no = job.outcome;
+    if no == 1 {
+        // abandoned in the middle of its call chain
+        s.fuzz_fiber = fiber::create(8 << 20, fuzz_fiber);
+    }
+    let st = s.fuzz_stats.entry((is_main, n.pc)).or_default();
+    st.name = n.name;
+    if oo == 3 {
+        st.crash += 1;
+        return;
+    }
+    if no == 2 {
+        st.panic += 1;
+        if st.reported < 3 {
+            st.reported += 1;
+            eprintln!("FUZZ PANIC {} ${:06x}: {}\n  regs {:08x?} damage {}", n.name, n.pc, job.panic_text, start, damage);
+        }
+        return;
+    }
+    if oo == 1 && no == 1 {
+        st.both_loop += 1;
+        if !n.blocking {
+            s.waits.insert((is_main, n.pc));
+        }
+        return;
+    }
+    if oo == 1 || no == 1 {
+        st.one_loop += 1;
+        if !n.blocking {
+            s.waits.insert((is_main, n.pc));
+        }
+        if st.reported < 3 {
+            st.reported += 1;
+            eprintln!("FUZZ LOOP {} ${:06x}: original {} translation {}\n  regs {:08x?} damage {}", n.name, n.pc, if oo == 1 { "loops" } else { "returns" }, if no == 1 { "loops" } else { "returns" }, start, damage);
+        }
+        return;
+    }
+    let mut bad = orig_m.diff(&a, start.a[7], is_main);
+    for i in 0..8 {
+        if orig_r.d[i] != nr.d[i] {
+            bad.push(format!("d{}: orig {:08x} native {:08x}", i, orig_r.d[i], nr.d[i]));
+        }
+        if i < 7 && (orig_r.a[i] ^ nr.a[i]) & 0xFFFFFF != 0 {
+            bad.push(format!("a{}: orig {:08x} native {:08x}", i, orig_r.a[i], nr.a[i]));
+        }
+    }
+    for (bit, x, y, nm) in [(1u8, orig_r.c, nr.c, "C"), (2, orig_r.v, nr.v, "V"), (4, orig_r.z, nr.z, "Z"), (8, orig_r.n, nr.n, "N")] {
+        if n.flags & bit != 0 && x != y && !(n.pc == 0x6910 || n.pc == 0x602A) {
+            bad.push(format!("{}: orig {} native {}", nm, x, y));
+        }
+    }
+    if bad.is_empty() {
+        st.ok += 1;
+    } else {
+        st.fail += 1;
+        if st.reported < 3 {
+            st.reported += 1;
+            eprintln!("FUZZ FAIL {} ${:06x}:\n  {}\n  regs {:08x?} damage {}", n.name, n.pc, bad.join("\n  "), start, damage);
+        }
+    }
+}
+
+/// Compares every translation with its original, from the current machine state with random changes.
+fn fuzz_all(m: &mut Machine) {
+    let s = sim();
+    let mut seed = s.fuzz_seed;
+    let base = m.clone();
+    let main_real = regs_from(&s.main);
+    let sub_real = regs_from(&s.sub);
+    let n = s.fuzz_n;
+    let only = s.fuzz_only.clone();
+    let wanted = |pc: u32| only.is_empty() || only.contains(&pc);
+    for t in main_tables() {
+        for nv in t {
+            if wanted(nv.pc) {
+                for _ in 0..n {
+                    fuzz_one(&base, nv, true, &main_real, &mut seed);
+                }
+            }
+        }
+    }
+    for t in sub_tables() {
+        for nv in t {
+            if wanted(nv.pc) {
+                for _ in 0..n {
+                    fuzz_one(&base, nv, false, &sub_real, &mut seed);
+                }
+            }
+        }
+    }
+    sim().fuzz_seed = seed;
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let cue = Path::new(&args[1]);
+    let frames: u32 = args[2].parse().unwrap();
+    let out = args.get(3).cloned().unwrap_or_else(|| "work/oracle".to_string());
+    let snap: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
+    std::fs::create_dir_all(&out).unwrap();
+
+    let disc = Disc::open(cue).expect("disc");
+    let sys = disc.system_area();
+    let subcode = disc.read_file("SUBCODE.BIN").unwrap();
+    let mut m = Machine::new(Some(disc));
+
+    // main: IP at $FF0000 (disc offset 0x200..0x6800)
+    m.main_ram[..0x6600].copy_from_slice(&sys[0x200..0x6800]);
+    // sub: SP at $6000, SUBCODE at $D400
+    m.prg_ram[0x6000..0x7800].copy_from_slice(&sys[0x6800..0x8000]);
+    m.prg_ram[0xD400..0xD400 + subcode.len()].copy_from_slice(&subcode);
+    // sub-side BIOS stubs: level-2 vector -> trampoline calling SP_int2 ($60BE)
+    let int2: [u8; 18] = [0x48, 0xE7, 0xFF, 0xFE, 0x4E, 0xB9, 0x00, 0x00, 0x60, 0xBE, 0x4C, 0xDF, 0x7F, 0xFF, 0x4E, 0x73, 0x4E, 0x71];
+    m.prg_ram[SUB_INT2_STUB as usize..SUB_INT2_STUB as usize + 18].copy_from_slice(&int2);
+    m.prg_ram[0..4].copy_from_slice(&0x5E80u32.to_be_bytes());
+    m.prg_ram[0x4..0x8].copy_from_slice(&0x206u32.to_be_bytes());
+    m.prg_ram[0x68..0x6C].copy_from_slice(&SUB_INT2_STUB.to_be_bytes());
+    // level 3 (timer) goes through the BIOS jump slot at $5F82, whose target the game patches at $5F84
+    m.prg_ram[0x6C..0x70].copy_from_slice(&0x5F82u32.to_be_bytes());
+    m.prg_ram[0x5F82..0x5F84].copy_from_slice(&[0x4E, 0xF9]);
+
+    let mut main: Cpu = M68000::new_no_reset();
+    main.regs.ssp = Wrapping(0xFFFFFD00);
+    main.regs.pc = Wrapping(0xFF0000);
+    main.regs.sr.s = true;
+    main.regs.sr.interrupt_mask = 7;
+    let mut sub: Cpu = M68000::new_no_reset();
+    sub.regs.ssp = Wrapping(0x5E80);
+    sub.regs.sr.s = true;
+    sub.regs.sr.interrupt_mask = 0;
+    sub.regs.pc = Wrapping(0x602E);
+    {
+        let mut b = SubBus { m: &mut m };
+        push32(&mut sub, &mut b, BIOS_RET_MAIN);
+    }
+
+    let env_u32 = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u32>().ok());
+    let mut sim_box = Box::new(Sim {
+        main,
+        sub,
+        frame: 0,
+        frames,
+        line: 0,
+        line_cyc: 0,
+        done: false,
+        native_mode: env_u32("NATIVE").unwrap_or(0),
+        table: main_tables().flat_map(|t| t.iter()).map(|n| (n.pc, n)).collect(),
+        stats: Default::default(),
+        in_native: false,
+        vint_due: false,
+        vint_at: 0,
+        hint_pending: false,
+        hint_count: 0,
+        pcm_acc: 0,
+        sub_acc: 0,
+        timer_acc: 0,
+        timer_due: false,
+        sub_state: 1,
+        sub_wait_pc: 0,
+        sub_budget: 0,
+        main_fiber: fiber::adopt_thread(),
+        sub_fiber: fiber::create(16 << 20, sub_fiber_main),
+        machine: std::ptr::null_mut(),
+        sub_mode: env_u32("NATIVE_SUB").or(env_u32("NATIVE")).unwrap_or(0),
+        
+        autostart: std::env::var("AUTOSTART").ok().and_then(|v| {
+            let (a, b) = v.split_once(':')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        }),
+        snap,
+        out: out.clone(),
+        fb: vec![0; 320 * 240],
+        line_buf: vec![0; 320],
+        fb_size: (320, 224),
+        hot_frame: env_u32("HOT").unwrap_or(u32::MAX),
+        main_hist: Default::default(),
+        sub_hist: Default::default(),
+        main_cov: Default::default(),
+        sub_cov: Default::default(),
+        main_ring: Default::default(),
+        sub_ring: Default::default(),
+        bios_calls: Default::default(),
+        watch_main: std::env::var("WATCH").ok().and_then(|v| usize::from_str_radix(&v, 16).ok()),
+        watch_val: 0,
+        sub_brk: std::env::var("SUBBRK").unwrap_or_default().split(',').filter_map(|v| u32::from_str_radix(v, 16).ok()).collect(),
+        fuzz_at: std::env::var("FUZZ").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect(),
+        fuzz_n: env_u32("FUZZ_N").unwrap_or(40),
+        fuzz_only: std::env::var("FUZZ_ONLY").unwrap_or_default().split(',').filter_map(|v| u32::from_str_radix(v, 16).ok()).collect(),
+        fuzz_seed: 0x9E37_79B9_7F4A_7C15,
+        vs_hist: Default::default(),
+        bus_cost: env_u32("BUS_COST").unwrap_or(8),
+        flick: std::env::var("FLICK").is_ok(),
+        flicks: 0,
+        fb_prev: [vec![0; 320 * 240], vec![0; 320 * 240]],
+        monkey: env_u32("MONKEY").map(|v| v as u64 * 2 + 0x1234_5679_0001),
+        monkey_pad: 0,
+        waits: Default::default(),
+        fuzz_fiber: std::ptr::null_mut(),
+        fuzz_stats: Default::default(),
+    });
+    unsafe { SIM = &mut *sim_box };
+    m.time_hook = Some(native_time_hook);
+    m.call_orig = Some(native_call_orig);
+    m.sub_time_hook = Some(sub_native_hook);
+    m.sub_call_orig = Some(sub_native_call_orig);
+    m.main_ops_next = u64::MAX;
+    start_line(&mut m, sim());
+
+    run_main_until(&mut m, 0, 0);
+
+    let s = sim();
+    for l in m.cd.log.iter().take(10) {
+        println!("cd log: {}", l);
+    }
+    let top = |h: &BTreeMap<u32, u32>, n: usize, tag: &str| {
+        let mut v: Vec<_> = h.iter().collect();
+        v.sort_by_key(|x| std::cmp::Reverse(*x.1));
+        for (pc, c) in v.iter().take(n) {
+            println!("{} hot {:06x} {}", tag, pc, c);
+        }
+    };
+    top(&s.main_hist, 12, "main");
+    top(&s.sub_hist, 25, "sub");
+    for (pc, (nm, runs, fails)) in &s.stats {
+        println!("check {:06x} {:32} runs {:8} fails {}", pc, nm, runs, fails);
+    }
+    if !s.waits.is_empty() {
+        let v: Vec<String> = s.waits.iter().map(|(_, pc)| format!("{:x}", pc)).collect();
+        println!("found waiting, not marked blocking: {}", v.join(" "));
+    }
+    if !s.fuzz_stats.is_empty() {
+        let mut total = (0u64, 0u64);
+        for ((is_main, pc), st) in &s.fuzz_stats {
+            total.0 += st.ok as u64;
+            total.1 += st.fail as u64;
+            println!("fuzz {} {:06x} {:28} ok {:5} fail {:5} panic {:4} crash {:4} both-loop {:4} one-loop {:4}", if *is_main { "main" } else { "sub " }, pc, st.name, st.ok, st.fail, st.panic, st.crash, st.both_loop, st.one_loop);
+        }
+        println!("fuzz total: ok {} fail {}", total.0, total.1);
+    }
+    if s.flick {
+        println!("flicker events: {}", s.flicks);
+    }
+    println!("sub BIOS calls (addr, d0): {:x?}", s.bios_calls);
+    println!("coverage: main {} pcs, sub {} pcs", s.main_cov.len(), s.sub_cov.len());
+    std::fs::write(format!("{}/main_ram.bin", out), &m.main_ram).unwrap();
+    std::fs::write(format!("{}/vram.bin", out), &m.vdp.vram).unwrap();
+    std::fs::write(format!("{}/prg_ram.bin", out), &m.prg_ram).unwrap();
+    std::fs::write(format!("{}/word_ram.bin", out), &m.word_ram).unwrap();
+    std::fs::write(format!("{}/cram.bin", out), m.vdp.cram.iter().flat_map(|c| c.to_be_bytes()).collect::<Vec<u8>>()).unwrap();
+    let cov = |s: &BTreeSet<u32>| s.iter().map(|v| format!("{:06x}\n", v)).collect::<String>();
+    std::fs::write(format!("{}/main_cov.txt", out), cov(&s.main_cov)).unwrap();
+    std::fs::write(format!("{}/sub_cov.txt", out), cov(&s.sub_cov)).unwrap();
+}

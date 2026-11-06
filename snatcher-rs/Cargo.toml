@@ -1,0 +1,12 @@
+[package]
+name = "snatcher"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cpal = "0.18.2"
+softbuffer = "0.4.8"
+winit = "0.30.13"
+
+[dev-dependencies]
+m68000 = "0.2.3"

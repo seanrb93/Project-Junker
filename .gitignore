@@ -1,0 +1,19 @@
+# The game: users supply their own disc image, and it must never be committed
+*.bin
+*.BIN
+*.cue
+*.iso
+*.chd
+*.img
+*.sav
+*.brm
+
+# Working data: extracted disc files, listings of the game's code, RAM dumps, captures
+/work/
+/tools/ref_saves/
+
+# Build output
+target/
+__pycache__/
+*.pyc
+*.pdb
