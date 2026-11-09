@@ -344,9 +344,9 @@ pub const HINT_GILLIAN: u8 = 2;
 const HINT_WORDS: u32 = 0x1A400;
 
 /// The port's hint item, added to the end of the menu about to be drawn ($9853 items, their text at $1E000 + the
-/// words at $9854): HINT in Metal Gear's own menu (one with VIDEOPHONE, SAVE or TURN ON LIGHT), THINK in a place's
-/// top-level menu ($9893 = 0, with LOOK, INVESTIGATE, MOVE, ASK or TALK) without USE METAL GEAR; never in the
-/// save-or-not and continue-or-finish questions. Only to menus of fewer than seven, so the game's paging never comes into
+/// words at $9854): HINT in Metal Gear's own menu (one with VIDEOPHONE, SAVE or TURN ON LIGHT); THINK where USE METAL
+/// GEAR would be, at the end of a place's commands ($9893 = 0, with MOVE, LOOK, ASK and the like) when he isn't there;
+/// never in the save-or-not and continue-or-finish questions. Only to menus of fewer than seven, so the game's paging never comes into
 /// it; once. Choosing it is caught in the menu's loop ($11004) and never reaches the script.
 fn hint_item(m: &mut Machine) {
     m.hint_item = None;
@@ -363,8 +363,8 @@ fn hint_item(m: &mut Machine) {
     let has = |w: &[u8]| items.iter().any(|t| t == w);
     // not the save-or-not question, nor the continue-or-finish one after it
     let question = has(b"DON'T SAVE") || has(b"CONTINUE GAME") || has(b"FINISH");
-    // a place's own commands
-    let place = [&b"LOOK"[..], b"INVESTIGATE", b"MOVE", b"ASK", b"TALK"].iter().any(|w| has(w));
+    // a place's own commands, the menu USE METAL GEAR is at the end of when he's there
+    let place = [&b"MOVE"[..], b"LOOK", b"INVESTIGATE", b"ASK", b"TALK", b"SHOW", b"POSSESSIONS", b"KNOCK", b"LISTEN", b"SMELL", b"CALL"].iter().any(|w| has(w));
     let (word, who): (&[u8], u8) = if !question && (has(b"VIDEOPHONE") || has(b"SAVE") || has(b"TURN ON LIGHT")) {
         (b"HINT", HINT_METAL_GEAR)
     } else if !question && place && m.srb(0x9893) == 0 && !has(b"USE METAL GEAR") {
@@ -1436,5 +1436,55 @@ mod auto_save_tests {
         assert!(!auto_save_due(&mut last, 1000));
         assert!(!auto_save_due(&mut last, 1599));
         assert!(auto_save_due(&mut last, 1600));
+    }
+}
+
+#[cfg(test)]
+mod hint_item_tests {
+    use super::*;
+
+    /// A menu of `items`, top-level or not, and what `hint_item` makes of it: the items after, and who the added one's for.
+    fn menu(items: &[&str], top: bool) -> (Vec<String>, Option<u8>) {
+        let mut m = Machine::new(None);
+        for (i, t) in items.iter().enumerate() {
+            let off = 0x100 * i as u32;
+            for (k, b) in t.bytes().chain([0xFF]).enumerate() {
+                m.swb(0x1E000 + off + k as u32, b);
+            }
+            m.sww(0x9854 + 2 * i as u32, off as u16);
+        }
+        m.swb(0x9853, items.len() as u8);
+        m.swb(0x9893, if top { 0 } else { 1 });
+        hint_item(&mut m);
+        let n = m.srb(0x9853) as usize;
+        let words = (0..n)
+            .map(|i| {
+                let at = ix(0x1E000, m.srw(0x9854 + 2 * i as u32) as u32);
+                (0..24).map(|k| m.srb(at + k)).take_while(|&b| b != 0xFF).map(|b| b as char).collect()
+            })
+            .collect();
+        (words, m.hint_item.map(|h| h.1))
+    }
+
+    #[test]
+    fn think_takes_the_place_of_use_metal_gear() {
+        let (with, who) = menu(&["MOVE", "LOOK", "INVESTIGATE", "ASK", "POSSESSIONS", "USE METAL GEAR"], true);
+        assert_eq!(with.len(), 6);
+        assert_eq!(who, None);
+        let (without, who) = menu(&["MOVE", "LOOK", "INVESTIGATE", "ASK", "POSSESSIONS"], true);
+        assert_eq!(without.last().map(String::as_str), Some("THINK"));
+        assert_eq!(who, Some(HINT_GILLIAN));
+        // a command's own choices aren't a place's commands
+        assert_eq!(menu(&["CHIEF", "MONITOR", "WINDOW"], true).1, None);
+        assert_eq!(menu(&["MOVE", "LOOK"], false).1, None);
+    }
+
+    #[test]
+    fn hint_is_in_metal_gears_menu_and_neither_in_the_questions() {
+        let (items, who) = menu(&["VIDEOPHONE", "SAVE"], false);
+        assert_eq!(items.last().map(String::as_str), Some("HINT"));
+        assert_eq!(who, Some(HINT_METAL_GEAR));
+        assert_eq!(menu(&["SAVE", "DON'T SAVE"], true).1, None);
+        assert_eq!(menu(&["CONTINUE GAME", "FINISH"], true).1, None);
     }
 }
