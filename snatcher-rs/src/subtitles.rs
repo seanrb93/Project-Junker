@@ -1,0 +1,632 @@
+//! Subtitles for the voice clips, from a transcript the player keeps next to the game as `subtitles.tsv`. The disc has
+//! no text for most of its speech, so the transcript isn't the game's and doesn't ship with the port.
+//!
+//! The transcript is tab-separated with a header row: the clip number first, its length in seconds second, and the
+//! line itself in the last column. Clip numbers are the entries of the voice table PCMLT_01.BIN.
+//!
+//! A spoken clip is started by $154F8, which writes its number to $7F84C and sets bit 0 of $1511E; once the stream is
+//! running ($15674) bit 0 is cleared and bit 1 set. Bit 1 stays set after the clip ends, so the subtitle is shown for
+//! the clip's length from the transcript, and goes when another clip is started or the stream is stopped.
+//!
+//! Speech in the CD audio tracks (the intro and other scenes) is timed by the drive model's play position: each line has
+//! its track number, and its start and end in seconds from the start of the track.
+//!
+//! Both kinds can be in the one file, with columns headed `source` (voice or cd), `number` (clip or track), `from`, `to`
+//! (seconds: 0 and the clip's length for a voice clip) and `text`. The older separate files still work: `subtitles.tsv`
+//! with clip and seconds first, and `subtitles_cd.tsv` with track, start and end first.
+//!
+//! The line goes in the lower part of the screen where the game prints its own text. It's only drawn where that part is
+//! empty, or empty apart from a portrait on one side: when the game has text or a menu there, the subtitle stays away.
+
+use crate::textlog::Font;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// The files' names, in the folder of the disc image.
+pub const FILE_NAME: &str = "subtitles.tsv";
+pub const CD_FILE_NAME: &str = "subtitles_cd.tsv";
+
+/// One clip's line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub seconds: f32,
+    pub text: String,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Transcript {
+    lines: HashMap<u16, Line>,
+}
+
+/// Which column holds the line: the one headed `text`, else the last. Spreadsheets can add empty columns after it.
+fn text_column(header: Option<&str>) -> Option<usize> {
+    header?.split('\t').position(|c| c.trim().eq_ignore_ascii_case("text"))
+}
+
+/// The one file for both kinds of line: columns headed `source` (voice or cd), `number` (the clip, or the CD track),
+/// `from` and `to` (seconds: 0 and the clip's length for a voice clip, or the time into the CD track) and `text`. Gives the
+/// rows of the given source as (number, from, to, text).
+fn combined<'a>(s: &'a str, source: &str) -> Option<Vec<(u32, f32, f32, &'a str)>> {
+    let head: Vec<String> = s.lines().next()?.split('\t').map(|c| c.trim().to_ascii_lowercase()).collect();
+    let col = |name: &str| head.iter().position(|c| c == name);
+    let (src, num, from, to, text) = (col("source")?, col("number")?, col("from")?, col("to")?, col("text")?);
+    let mut rows = Vec::new();
+    for row in s.lines().skip(1) {
+        let c: Vec<&str> = row.split('\t').collect();
+        let get = |i: usize| c.get(i).map_or("", |v| v.trim());
+        if !get(src).eq_ignore_ascii_case(source) {
+            continue;
+        }
+        let (Ok(n), Ok(t)) = (get(num).parse::<u32>(), get(to).parse::<f32>()) else { continue };
+        let f = get(from).parse::<f32>().unwrap_or(0.0);
+        rows.push((n, f, t, c.get(text).copied().unwrap_or("")));
+    }
+    Some(rows)
+}
+
+impl Transcript {
+    pub fn parse(s: &str) -> Transcript {
+        let mut lines = HashMap::new();
+        if let Some(rows) = combined(s, "voice") {
+            for (n, from, to, text) in rows {
+                let text = clean(text);
+                if let (Ok(clip), false, true) = (u16::try_from(n), text.is_empty(), to > from) {
+                    lines.insert(clip, Line { seconds: to - from, text });
+                }
+            }
+            return Transcript { lines };
+        }
+        let at = text_column(s.lines().next());
+        for row in s.lines().skip(1) {
+            let cols: Vec<&str> = row.split('\t').collect();
+            if cols.len() < 3 {
+                continue;
+            }
+            let (Ok(clip), Ok(seconds)) = (cols[0].trim().parse::<u16>(), cols[1].trim().parse::<f32>()) else {
+                continue;
+            };
+            let text = clean(cols.get(at.unwrap_or(cols.len() - 1)).copied().unwrap_or(""));
+            if !text.is_empty() && seconds > 0.0 {
+                lines.insert(clip, Line { seconds, text });
+            }
+        }
+        Transcript { lines }
+    }
+
+    pub fn get(&self, clip: u16) -> Option<&Line> {
+        self.lines.get(&clip)
+    }
+
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
+/// Lines for the CD audio tracks, by track, each with its start and end in seconds.
+#[derive(Default, Clone, Debug)]
+pub struct CdTranscript {
+    tracks: HashMap<u8, Vec<(f32, f32, String)>>,
+}
+
+impl CdTranscript {
+    pub fn parse(s: &str) -> CdTranscript {
+        let mut tracks: HashMap<u8, Vec<(f32, f32, String)>> = HashMap::new();
+        let at = text_column(s.lines().next());
+        let rows: Vec<(u32, f32, f32, &str)> = match combined(s, "cd") {
+            Some(r) => r,
+            None => s
+                .lines()
+                .skip(1)
+                .filter_map(|row| {
+                    let cols: Vec<&str> = row.split('\t').collect();
+                    if cols.len() < 4 {
+                        return None;
+                    }
+                    let (Ok(track), Ok(start), Ok(end)) = (cols[0].trim().parse::<u32>(), cols[1].trim().parse::<f32>(), cols[2].trim().parse::<f32>()) else {
+                        return None;
+                    };
+                    Some((track, start, end, cols.get(at.unwrap_or(cols.len() - 1)).copied().unwrap_or("")))
+                })
+                .collect(),
+        };
+        for (track, start, end, text) in rows {
+            let text = clean(text);
+            if let (Ok(track), false, true) = (u8::try_from(track), text.is_empty(), end > start) {
+                tracks.entry(track).or_default().push((start, end, text));
+            }
+        }
+        for v in tracks.values_mut() {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        CdTranscript { tracks }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
+    }
+
+    /// The line at `pos` seconds into `track`, and how far through it is.
+    pub fn at(&self, track: u8, pos: f32) -> Option<(&str, f32)> {
+        let lines = self.tracks.get(&track)?;
+        let linger = LINGER_FRAMES as f32 / 60.0;
+        let (start, end, text) = lines.iter().rev().find(|l| l.0 <= pos && pos < l.1 + linger)?;
+        Some((text, ((pos - start) / (end - start)).clamp(0.0, 1.0)))
+    }
+}
+
+/// The CD audio track playing and how far into it, in seconds; nothing while the drive isn't playing.
+pub fn cd_position(cd: &crate::hw::cd::Cd) -> Option<(u8, f32)> {
+    (cd.mode == crate::hw::cd::DriveMode::Playing).then(|| (cd.track_no, cd.play_lba.saturating_sub(cd.track_start) as f32 / 75.0))
+}
+
+/// A transcript as read from its file.
+pub trait Load: Sized {
+    fn load(s: &str) -> Option<Self>;
+}
+impl Load for Transcript {
+    fn load(s: &str) -> Option<Self> {
+        Some(Transcript::parse(s)).filter(|t| !t.is_empty())
+    }
+}
+impl Load for CdTranscript {
+    fn load(s: &str) -> Option<Self> {
+        Some(CdTranscript::parse(s)).filter(|t| !t.is_empty())
+    }
+}
+
+/// The game's font has the printable ASCII characters only.
+fn clean(s: &str) -> String {
+    let s = s.trim().replace('\u{2026}', "...").replace(['\u{2018}', '\u{2019}'], "'").replace(['\u{201C}', '\u{201D}'], "\"");
+    let s: String = s.chars().map(|c| if (' '..='~').contains(&c) { c } else { ' ' }).collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The transcript file, read again whenever it changes, so edits show without restarting.
+pub struct TranscriptFile<T = Transcript> {
+    path: PathBuf,
+    stamp: Option<SystemTime>,
+    pub transcript: Option<T>,
+}
+
+impl<T: Load> TranscriptFile<T> {
+    pub fn new(path: &Path) -> TranscriptFile<T> {
+        let mut f = TranscriptFile { path: path.to_path_buf(), stamp: None, transcript: None };
+        f.refresh();
+        f
+    }
+
+    pub fn refresh(&mut self) {
+        let stamp = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        if stamp == self.stamp && (stamp.is_some() || self.transcript.is_none()) {
+            return;
+        }
+        self.stamp = stamp;
+        self.transcript = std::fs::read_to_string(&self.path).ok().and_then(|s| T::load(&s));
+    }
+}
+
+/// Follows the sound driver: which clip is playing and for how many frames.
+#[derive(Default, Clone, Debug)]
+pub struct Tracker {
+    queued: bool,
+    now: Option<(u16, u32)>,
+}
+
+/// Shown this much longer than the clip, to finish reading.
+const LINGER_FRAMES: u32 = 20;
+
+impl Tracker {
+    /// Once a frame, with the sub CPU's memory.
+    pub fn observe(&mut self, prg: &[u8]) {
+        let driver = prg[0x1511E];
+        if let Some((_, f)) = &mut self.now {
+            *f += 1;
+        }
+        if driver & 1 != 0 {
+            // a clip is being started: whatever was playing has been cut off
+            self.queued = true;
+            self.now = None;
+        } else if driver & 2 != 0 {
+            if self.queued {
+                self.queued = false;
+                self.now = Some((u16::from_be_bytes([prg[0x7F84C], prg[0x7F84D]]), 0));
+            }
+        } else {
+            self.queued = false;
+            self.now = None;
+        }
+    }
+
+    /// The line to show and how far through the clip it is, from 0 to 1.
+    pub fn current<'a>(&self, t: &'a Transcript) -> Option<(&'a str, f32)> {
+        let (clip, f) = self.now?;
+        let line = t.get(clip)?;
+        let frames = (line.seconds * 60.0).max(1.0);
+        if f as f32 >= frames + LINGER_FRAMES as f32 {
+            return None;
+        }
+        Some((&line.text, (f as f32 / frames).min(1.0)))
+    }
+}
+
+const BAND_TOP: usize = 140;
+/// The text area ends here.
+const BAND_BOTTOM: usize = 213;
+const FIRST_Y: usize = 150;
+const ROW_H: usize = 10;
+const MAX_ROWS: usize = 4;
+/// How far portraits are lifted into the black gap under the main picture, to leave two rows beneath them.
+const LIFT: usize = 12;
+
+/// Where the line goes: from `left` to `right`, `rows` rows from `top`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Area {
+    left: usize,
+    right: usize,
+    top: usize,
+    rows: usize,
+}
+const MIN_WIDTH: usize = 96;
+const WHITE: u32 = 0x00FF_FFFF;
+
+/// A column this full of picture belongs to a portrait; text never fills one like that.
+const PORTRAIT_FILL: usize = 40;
+/// Columns this close to a portrait's are its edge, however little they hold.
+const PORTRAIT_EDGE: usize = 3;
+
+fn lit(p: u32) -> bool {
+    p & 0x00FF_FFFF != 0
+}
+
+/// Lit pixels per column of the text area.
+fn fills(pixels: &[u32], w: usize, h: usize, stride: usize) -> Vec<usize> {
+    let mut fill = vec![0usize; w];
+    for y in BAND_TOP..BAND_BOTTOM.min(h) {
+        for (x, p) in pixels[y * stride..y * stride + w].iter().enumerate() {
+            if lit(*p) {
+                fill[x] += 1;
+            }
+        }
+    }
+    fill
+}
+
+/// The portraits in the text area, as runs of columns, their faint edges included.
+fn portraits(fill: &[usize]) -> Vec<(usize, usize)> {
+    let w = fill.len();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for x in 0..w {
+        let near = (x.saturating_sub(PORTRAIT_EDGE)..(x + PORTRAIT_EDGE + 1).min(w)).any(|i| fill[i] >= PORTRAIT_FILL);
+        if near && fill[x] != 0 {
+            match runs.last_mut() {
+                Some(r) if r.1 + 1 == x => r.1 = x,
+                _ => runs.push((x, x)),
+            }
+        }
+    }
+    runs
+}
+
+/// How far the main picture is raised into the black border above it, to keep a gap over the lifted portraits.
+const RAISE: usize = 4;
+
+/// Moves the main picture (everything above the text area) up into the black border at the top, on the picture being
+/// shown. Only when that border and the gap under the picture are both black, so nothing is cut off or torn.
+pub fn raise_picture(frame: &mut [u32], w: usize, h: usize) {
+    let end = BAND_TOP.min(h);
+    let black = |rows: std::ops::Range<usize>| rows.into_iter().all(|y| frame[y * w..(y + 1) * w].iter().all(|&p| !lit(p)));
+    if end < RAISE + 4 || !black(0..RAISE) || !black(end - RAISE..end) {
+        return;
+    }
+    frame.copy_within(RAISE * w..end * w, 0);
+    frame[(end - RAISE) * w..end * w].fill(0);
+}
+
+/// Moves each portrait up into the black rows above it, on the picture being shown (packed, `w` x `h`). Only where those
+/// rows are black, so the game's own picture is never covered. The game's memory isn't touched.
+pub fn lift_portraits(frame: &mut [u32], w: usize, h: usize) {
+    let fill = fills(frame, w, h, w);
+    for (a, b) in portraits(&fill) {
+        let rows: Vec<usize> = (BAND_TOP..h).filter(|&y| frame[y * w + a..=y * w + b].iter().any(|&p| lit(p))).collect();
+        let (Some(&top), Some(&bottom)) = (rows.first(), rows.last()) else { continue };
+        if top < BAND_TOP + 2 {
+            continue;
+        }
+        // the rows it moves into, and the one above them, must be empty
+        let clear = (top - LIFT - 1..top).all(|y| frame[y * w + a..=y * w + b].iter().all(|&p| !lit(p)));
+        if !clear {
+            continue;
+        }
+        for y in top..=bottom {
+            frame.copy_within(y * w + a..=y * w + b, (y - LIFT) * w + a);
+        }
+        for y in (bottom + 1 - LIFT).max(top)..=bottom {
+            frame[y * w + a..=y * w + b].fill(0);
+        }
+    }
+}
+
+/// The widest free stretch of the text area, left to right, or nothing when the game is using it. Portraits (solid
+/// blocks of picture) are stepped round; anything else there, such as the game's text or a menu, keeps the subtitle out.
+fn free_area(pixels: &[u32], w: usize, h: usize, stride: usize) -> Option<Area> {
+    let fill = fills(pixels, w, h, stride);
+    let mut covered = vec![false; w];
+    for (a, b) in portraits(&fill) {
+        covered[a..=b].fill(true);
+    }
+    if (0..w).any(|x| fill[x] != 0 && !covered[x]) {
+        return None;
+    }
+    // the widest run of empty columns, kept away from the screen's edges and the portraits
+    let (mut best, mut start) = ((0, 0), None);
+    for x in 0..=w {
+        let empty = x < w && fill[x] == 0;
+        match (empty, start) {
+            (true, None) => start = Some(x),
+            (false, Some(s)) => {
+                if x - s > best.1 - best.0 {
+                    best = (s, x);
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    let left = if best.0 == 0 { 16 } else { best.0 + 8 };
+    let right = if best.1 == w { w.saturating_sub(16) } else { best.1.saturating_sub(8) };
+    if right > left + MIN_WIDTH {
+        return Some(Area { left, right, top: FIRST_Y, rows: MAX_ROWS });
+    }
+    // too narrow between portraits: full-width rows under them, as many as the empty space below takes
+    let lowest = (BAND_TOP..h).rev().find(|&y| pixels[y * stride..y * stride + w].iter().any(|&p| lit(p)))?;
+    // two pixels clear of what's above; the last row needs only the 8 of a glyph, not the full 10
+    let top = lowest + 3;
+    let rows = (h.saturating_sub(top) + ROW_H - 8) / ROW_H;
+    (rows > 0).then_some(Area { left: 16, right: w.saturating_sub(16), top, rows: rows.min(MAX_ROWS) })
+}
+
+/// The text broken into rows no wider than `width`.
+fn wrap(font: &Font, text: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for word in text.split(' ') {
+        let try_row = if row.is_empty() { word.to_string() } else { format!("{} {}", row, word) };
+        if font.width(&try_row) <= width || row.is_empty() {
+            row = try_row;
+        } else {
+            rows.push(std::mem::take(&mut row));
+            row = word.to_string();
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+/// The page of rows for this point in the clip, each page given time by its share of the letters.
+fn page(rows: &[String], per_page: usize, progress: f32) -> &[String] {
+    let pages: Vec<&[String]> = rows.chunks(per_page.max(1)).collect();
+    let total: usize = rows.iter().map(|r| r.len() + 1).sum();
+    let mut used = 0;
+    for p in &pages {
+        used += p.iter().map(|r| r.len() + 1).sum::<usize>();
+        if progress * (total as f32) < used as f32 {
+            return p;
+        }
+    }
+    pages.last().copied().unwrap_or(&[])
+}
+
+/// Draws the line on the picture being shown (packed, `w` x `h`) where it's free. Call `lift_portraits` first.
+pub fn draw(frame: &mut [u32], w: usize, h: usize, font: &Font, text: &str, progress: f32) -> bool {
+    let Some(a) = free_area(frame, w, h, w) else {
+        return false;
+    };
+    let rows = wrap(font, text, a.right - a.left);
+    for (i, row) in page(&rows, a.rows, progress).iter().enumerate() {
+        font.text_on(frame, w, h, a.left, a.top + i * ROW_H, row, WHITE);
+    }
+    true
+}
+
+/// For the CD tracks' speech, where the game puts up no text of its own: the free part of the text area if there is
+/// one, else the rows below the picture, else one row on a black strip along the bottom.
+pub fn draw_anywhere(frame: &mut [u32], w: usize, h: usize, font: &Font, text: &str, progress: f32) -> bool {
+    if draw(frame, w, h, font, text, progress) {
+        return true;
+    }
+    let lowest = (0..h).rev().find(|&y| frame[y * w..(y + 1) * w].iter().any(|&p| lit(p))).unwrap_or(0);
+    let top = lowest + 3;
+    let rows = (h.saturating_sub(top) + ROW_H - 8) / ROW_H;
+    let a = if rows > 0 && top < h {
+        Area { left: 16, right: w.saturating_sub(16), top, rows: rows.min(MAX_ROWS) }
+    } else {
+        let top = h.saturating_sub(ROW_H);
+        frame[top.saturating_sub(1) * w..].fill(0);
+        Area { left: 16, right: w.saturating_sub(16), top, rows: 1 }
+    };
+    let rows = wrap(font, text, a.right - a.left);
+    for (i, row) in page(&rows, a.rows, progress).iter().enumerate() {
+        font.text_on(frame, w, h, a.left, a.top + i * ROW_H, row, WHITE);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prg() -> Vec<u8> {
+        vec![0; 0x80000]
+    }
+
+    #[test]
+    fn transcript_reads_clip_seconds_and_last_column() {
+        let t = Transcript::parse("clip\tseconds\tx\ttext\r\n608\t4.2\t-0.1\tLine one \u{2026}\r\nbad\t1\t\tno\r\n609\t1.4\t\t\r\n");
+        assert_eq!(t.len(), 1);
+        assert_eq!(t.get(608), Some(&Line { seconds: 4.2, text: "Line one ...".into() }));
+        assert_eq!(t.get(609), None);
+    }
+
+    #[test]
+    fn cd_lines_by_track_and_time() {
+        let t = CdTranscript::parse("track\tstart\tend\tx\ttext\n4\t10\t12\t-0.1\tLine two, here.\n4\t2\t4\t\tFirst\n3\t0\t1\t\tOther\n");
+        assert_eq!(t.at(4, 1.0), None);
+        assert_eq!(t.at(4, 3.0), Some(("First", 0.5)));
+        assert_eq!(t.at(4, 11.0), Some(("Line two, here.", 0.5)));
+        assert_eq!(t.at(4, 12.2).map(|l| l.0), Some("Line two, here."));
+        assert_eq!(t.at(4, 13.0), None);
+        assert_eq!(t.at(5, 3.0), None);
+    }
+
+    #[test]
+    fn text_column_found_by_name_with_extra_columns_after() {
+        let t = CdTranscript::parse("track\tstart\tend\tx\ttext\t  \r\n4\t1\t3\t-0.1\tLine three!\t\r\n");
+        assert_eq!(t.at(4, 2.0), Some(("Line three!", 0.5)));
+        let v = Transcript::parse("clip\tseconds\tx\ttext\textra\r\n608\t2\t-0.1\tHello\t\r\n");
+        assert_eq!(v.get(608).map(|l| l.text.as_str()), Some("Hello"));
+        // no header naming it: the last column, as before
+        let v = Transcript::parse("a\tb\tc\r\n608\t2\tHello\r\n");
+        assert_eq!(v.get(608).map(|l| l.text.as_str()), Some("Hello"));
+    }
+
+    #[test]
+    fn one_file_holds_both_kinds() {
+        let s = "source\tnumber\tfrom\tto\twhere\ttext\t\r\ncd\t3\t34.3\t42.6\tintro\tLine four.\t\r\nvoice\t77\t0\t3.5\tSP06:0x033b\tLine five.\t\r\nvoice\t78\t\t3.3\t\tLine six.\r\ncd\t3\t43\t53\t\t\r\n";
+        let v = Transcript::parse(s);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v.get(77), Some(&Line { seconds: 3.5, text: "Line five.".into() }));
+        assert_eq!(v.get(78).map(|l| l.seconds), Some(3.3));
+        let c = CdTranscript::parse(s);
+        assert_eq!(c.at(3, 40.0).map(|l| l.0), Some("Line four."));
+        assert_eq!(c.at(3, 45.0), None);
+        assert_eq!(c.at(77, 1.0), None);
+    }
+
+    #[test]
+    fn tracker_follows_the_driver() {
+        let t = Transcript::parse("clip\tseconds\ttext\n608\t1\tHello\n609\t1\tAgain\n");
+        let mut tr = Tracker::default();
+        let mut m = prg();
+        m[0x7F84C..0x7F84E].copy_from_slice(&608u16.to_be_bytes());
+        m[0x1511E] = 1;
+        tr.observe(&m);
+        assert_eq!(tr.current(&t), None);
+        m[0x1511E] = 2;
+        tr.observe(&m);
+        assert_eq!(tr.current(&t), Some(("Hello", 0.0)));
+        for _ in 0..30 {
+            tr.observe(&m);
+        }
+        assert_eq!(tr.current(&t), Some(("Hello", 0.5)));
+        // the driver keeps bit 1 after the end: the line goes by its length
+        for _ in 0..60 {
+            tr.observe(&m);
+        }
+        assert_eq!(tr.current(&t), None);
+        // the same clip again
+        m[0x1511E] = 1;
+        tr.observe(&m);
+        m[0x1511E] = 2;
+        tr.observe(&m);
+        assert_eq!(tr.current(&t).map(|c| c.0), Some("Hello"));
+        // cut off by the next one
+        m[0x7F84C..0x7F84E].copy_from_slice(&609u16.to_be_bytes());
+        m[0x1511E] = 1;
+        tr.observe(&m);
+        assert_eq!(tr.current(&t), None);
+        m[0x1511E] = 2;
+        tr.observe(&m);
+        assert_eq!(tr.current(&t).map(|c| c.0), Some("Again"));
+        // stopped
+        m[0x1511E] = 0;
+        tr.observe(&m);
+        assert_eq!(tr.current(&t), None);
+    }
+
+    #[test]
+    fn pages_go_by_share_of_letters() {
+        let rows: Vec<String> = (0..6).map(|i| format!("row {}", i)).collect();
+        assert_eq!(page(&rows, 4, 0.0)[0], "row 0");
+        assert_eq!(page(&rows, 4, 0.5)[0], "row 0");
+        assert_eq!(page(&rows, 4, 0.7)[0], "row 4");
+        assert_eq!(page(&rows, 4, 1.0)[0], "row 4");
+        assert_eq!(page(&rows, 1, 0.4), ["row 2"]);
+    }
+
+    #[test]
+    fn free_area_avoids_the_games_text() {
+        let (w, h) = (256, 224);
+        let mut px = vec![0u32; w * h];
+        assert_eq!(free_area(&px, w, h, w), Some(Area { left: 16, right: 240, top: FIRST_Y, rows: MAX_ROWS }));
+        // a portrait on the right
+        for y in 149..213 {
+            px[y * w + 168..y * w + 232].fill(0xFF);
+        }
+        assert_eq!(free_area(&px, w, h, w), Some(Area { left: 16, right: 160, top: FIRST_Y, rows: MAX_ROWS }));
+        // and one on the left, not lifted: too narrow between them, one row underneath
+        for y in 149..213 {
+            px[y * w + 24..y * w + 88].fill(0xFF);
+        }
+        assert_eq!(free_area(&px, w, h, w), Some(Area { left: 16, right: 240, top: 215, rows: 1 }));
+        // text: a few pixels in a column, not a solid block
+        let mut px = vec![0u32; w * h];
+        for x in [20, 24, 30] {
+            px[160 * w + x] = 0xFFFFFF;
+        }
+        assert_eq!(free_area(&px, w, h, w), None);
+    }
+
+    #[test]
+    fn picture_rises_only_into_black() {
+        let (w, h) = (256, 224);
+        let mut px = vec![0u32; w * h];
+        for y in 8..136 {
+            px[y * w + 30..y * w + 226].fill(0x10);
+        }
+        raise_picture(&mut px, w, h);
+        assert!(px[4 * w + 30] == 0x10 && px[131 * w + 30] == 0x10 && px[132 * w + 30] == 0 && px[3 * w + 30] == 0);
+        // a picture reaching the top stays
+        let mut px = vec![0u32; w * h];
+        for y in 0..136 {
+            px[y * w + 30] = 0x10;
+        }
+        let before = px.clone();
+        raise_picture(&mut px, w, h);
+        assert!(px == before);
+    }
+
+    #[test]
+    fn portraits_lift_into_the_black_and_leave_two_rows() {
+        let (w, h) = (256, 224);
+        let mut px = vec![0u32; w * h];
+        // the main picture down to row 135, two portraits at 149..212
+        for y in 8..136 {
+            px[y * w + 30..y * w + 226].fill(0x10);
+        }
+        for y in 149..213 {
+            px[y * w + 24..y * w + 88].fill(0xFF);
+            px[y * w + 168..y * w + 232].fill(0xFF);
+        }
+        lift_portraits(&mut px, w, h);
+        assert!(px[137 * w + 30] == 0xFF && px[200 * w + 200] == 0xFF);
+        assert!(px[201 * w + 30] == 0 && px[212 * w + 200] == 0);
+        // the picture above is as it was
+        assert!(px[135 * w + 30] == 0x10 && px[136 * w + 30] == 0);
+        assert_eq!(free_area(&px, w, h, w), Some(Area { left: 16, right: 240, top: 203, rows: 2 }));
+        // with no black above, nothing moves
+        let mut px2 = vec![0u32; w * h];
+        for y in 130..213 {
+            px2[y * w + 24..y * w + 88].fill(0xFF);
+        }
+        let before = px2.clone();
+        lift_portraits(&mut px2, w, h);
+        assert!(px2 == before);
+    }
+}

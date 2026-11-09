@@ -16,6 +16,7 @@ use snatcher::sched::{self, Host};
 use snatcher::settings::{ACTIONS, Action, Settings, TextSpeed};
 use snatcher::settings_screen::{PadStyle, Press, SettingsScreen};
 use snatcher::gl_present::GlPresenter;
+use snatcher::subtitles::{self, CdTranscript, Tracker, TranscriptFile};
 use snatcher::textlog::{self, TextLog};
 use snatcher::title_menu::TitleMenu;
 use std::collections::VecDeque;
@@ -409,6 +410,15 @@ struct EmuHost {
     auto_mark_seen: Option<Option<u64>>,
     /// the Saved notice is up until then
     saved_until: Option<Instant>,
+    /// the player's transcript for the voices, and which clip is playing
+    subs: TranscriptFile,
+    subs_cd: TranscriptFile<CdTranscript>,
+    /// the CD audio track playing, and how far into it
+    cd_pos: Option<(u8, f32)>,
+    sub_tracker: Tracker,
+    sub_check: u32,
+    /// the blaster is drawn: the picture mustn't move, or aiming with the mouse would be off
+    blaster_out: bool,
     fast_forward_speed: u32,
 }
 
@@ -458,6 +468,7 @@ impl EmuHost {
         screen.pad_style = self.pads.as_ref().map_or(PadStyle::Generic, Pads::style);
         screen.auto_save_no_slot = self.auto_save_no_slot;
         screen.auto_save_overwrites = self.auto_save_overwrites;
+        screen.subtitles_missing = self.subs.transcript.is_none() && self.subs_cd.transcript.is_none();
         let nav = self.shared.nav_keys.load(Ordering::Relaxed) | pad_nav(st);
         let mut changed = false;
         let mut closed = false;
@@ -516,25 +527,16 @@ impl EmuHost {
             self.shared.overlay_open.store(false, Ordering::Relaxed);
             self.hold_pad = true;
             self.next_frame = Instant::now();
-            self.show(pixels, w, h, stride);
+            self.show_game(pixels, w, h, stride);
             return;
         }
+        // the picture behind is laid out as in play: the title menu's extra line, and the picture raised for subtitles
+        let frame = self.picture(pixels, w, h, stride, false);
         if let Some(font) = &self.log.font {
-            if self.title.active {
-                // the title menu's extra line is part of the picture behind
-                let mut frame = std::mem::take(&mut self.title_frame);
-                frame.clear();
-                for y in 0..h {
-                    frame.extend_from_slice(&pixels[y * stride..y * stride + w]);
-                }
-                self.title.draw(&mut frame, w, h);
-                screen.draw(&mut canvas, &frame, w, h, w, &self.settings, font);
-                self.title_frame = frame;
-            } else {
-                screen.draw(&mut canvas, pixels, w, h, stride, &self.settings, font);
-            }
+            screen.draw(&mut canvas, &frame, w, h, w, &self.settings, font);
             self.show(&canvas, textlog::VIEW_W, textlog::VIEW_H, textlog::VIEW_W);
         }
+        self.title_frame = frame;
         self.screen = Some(screen);
     }
 
@@ -592,6 +594,7 @@ impl EmuHost {
         // wait for what opened it to be let go, so it can close it again
         let mut armed = false;
         let mut last_drawn = usize::MAX;
+        let picture = self.picture(pixels, w, h, stride, false);
         loop {
             let (actions, _) = self.poll_input();
             let pad = actions & 0xFF;
@@ -617,7 +620,7 @@ impl EmuHost {
                 scroll = (scroll + textlog::VIEW_ROWS).min(bottom);
             }
             if scroll != last_drawn {
-                self.log.draw(&mut canvas, pixels, w, h, stride, scroll);
+                self.log.draw(&mut canvas, &picture, w, h, w, scroll);
                 self.show(&canvas, textlog::VIEW_W, textlog::VIEW_H, textlog::VIEW_W);
                 last_drawn = scroll;
             }
@@ -626,7 +629,7 @@ impl EmuHost {
             std::thread::sleep(Duration::from_millis(16));
         }
         self.shared.log_open.store(false, Ordering::Relaxed);
-        self.show(pixels, w, h, stride);
+        self.show_game(pixels, w, h, stride);
         self.hold_pad = true;
         self.next_frame = Instant::now();
     }
@@ -639,13 +642,7 @@ impl EmuHost {
         // Esc comes through the same door as for the log: it closes this rather than the game
         self.shared.log_close.store(false, Ordering::Relaxed);
         self.shared.log_open.store(true, Ordering::Relaxed);
-        let mut frame = Vec::with_capacity(w * h);
-        for y in 0..h {
-            frame.extend_from_slice(&pixels[y * stride..y * stride + w]);
-        }
-        if self.title.active {
-            self.title.draw(&mut frame, w, h);
-        }
+        let mut frame = self.picture(pixels, w, h, stride, true);
         if let Some(font) = &self.log.font {
             textlog::draw_paused(&mut frame, w, h, font);
         }
@@ -664,13 +661,12 @@ impl EmuHost {
         self.next_frame = Instant::now();
     }
 
-    /// The picture, with the title menu's extra line when it's there.
-    fn show_game(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
-        let saved = self.saved_until.is_some_and(|t| Instant::now() < t);
-        if !self.title.active && !saved {
-            self.show(pixels, w, h, stride);
-            return;
-        }
+    /// The game's picture as the player sees it: the title menu's extra line when it's there, and with subtitles on the
+    /// picture and portraits raised, the same behind the settings, the log and the pause as in play. With `subtitle`, the
+    /// line being spoken as well.
+    fn picture(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize, subtitle: bool) -> Vec<u32> {
+        // with subtitles on, the portraits always sit a little higher, so they don't jump with each line
+        let subs_on = (self.subs.transcript.is_some() || self.subs_cd.transcript.is_some()) && self.shared.settings.lock().unwrap().subtitles;
         let mut frame = std::mem::take(&mut self.title_frame);
         frame.clear();
         for y in 0..h {
@@ -678,7 +674,38 @@ impl EmuHost {
         }
         if self.title.active {
             self.title.draw(&mut frame, w, h);
+            return frame;
         }
+        if !subs_on {
+            return frame;
+        }
+        if !self.blaster_out {
+            subtitles::raise_picture(&mut frame, w, h);
+        }
+        subtitles::lift_portraits(&mut frame, w, h);
+        if !subtitle {
+            return frame;
+        }
+        // a voice clip's line, else the CD track's (true: no text of the game's to keep clear of)
+        let clip = self.subs.transcript.as_ref().and_then(|t| self.sub_tracker.current(t)).map(|(s, p)| (s.to_string(), p, false));
+        let cd = match (&self.subs_cd.transcript, self.cd_pos) {
+            (Some(t), Some((track, pos))) => t.at(track, pos).map(|(s, p)| (s.to_string(), p, true)),
+            _ => None,
+        };
+        if let (Some((text, progress, anywhere)), Some(font)) = (clip.or(cd), &self.log.font) {
+            if anywhere {
+                subtitles::draw_anywhere(&mut frame, w, h, font, &text, progress);
+            } else {
+                subtitles::draw(&mut frame, w, h, font, &text, progress);
+            }
+        }
+        frame
+    }
+
+    /// The picture, with the title menu's extra line, the subtitles and the Saved notice when they're there.
+    fn show_game(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        let saved = self.saved_until.is_some_and(|t| Instant::now() < t);
+        let mut frame = self.picture(pixels, w, h, stride, true);
         if let (true, Some(font)) = (saved, &self.log.font) {
             textlog::draw_saved(&mut frame, w, h, font);
         }
@@ -815,6 +842,15 @@ impl Host for EmuHost {
         }
         self.title.observe(m);
         self.in_play = u16::from_be_bytes([m.prg_ram[0x7842], m.prg_ram[0x7843]]) == 5;
+        self.sub_tracker.observe(&m.prg_ram);
+        self.cd_pos = subtitles::cd_position(&m.cd);
+        // about once a second: edits to the transcript show up while playing
+        self.sub_check += 1;
+        if self.sub_check >= 60 {
+            self.sub_check = 0;
+            self.subs.refresh();
+            self.subs_cd.refresh();
+        }
         // the game's own control presets stay on the first: A, B and C as they come. Rebinding happens here, before the game.
         m.prg_ram[0x78BA] = 0;
         m.prg_ram[0x78BB] = 0;
@@ -846,6 +882,7 @@ impl Host for EmuHost {
         self.auto_mark_seen = Some(mark);
         // aiming with the mouse, the pointer is the only crosshair: it mustn't go away while it's held still
         let blaster_out = m.prg_ram[0x78F9] & 1 != 0 && u16::from_be_bytes([m.prg_ram[0x78E8], m.prg_ram[0x78E9]]) < 4;
+        self.blaster_out = blaster_out;
         self.shared.aiming.store(s.mouse_aim && self.in_play && blaster_out, Ordering::Relaxed);
         // not with the settings up: going past a slot on the way to another mustn't save there
         m.auto_save = self.screen.is_none();
@@ -1281,6 +1318,10 @@ Details are in {}", info, crash_path.display()));
     }));
     let save_path = cue.with_extension("sav");
     let ini_path = cue.with_file_name("snatcher.ini");
+    let subs = TranscriptFile::new(&cue.with_file_name(subtitles::FILE_NAME));
+    // the CD lines are in subtitles.tsv too, unless the older separate file is still there
+    let cd_path = cue.with_file_name(subtitles::CD_FILE_NAME);
+    let subs_cd = TranscriptFile::new(&if cd_path.exists() { cd_path } else { cue.with_file_name(subtitles::FILE_NAME) });
     let settings = Settings::load(&ini_path);
     let (pause_on_focus_loss, fast_forward_speed, start_fullscreen) = (settings.pause_on_focus_loss, settings.fast_forward_speed, settings.fullscreen);
     let settings_for_host = settings.clone();
@@ -1336,7 +1377,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, fast_forward_speed });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, blaster_out: false, fast_forward_speed });
             sched::run(machine, host);
         })
         .expect("game thread");

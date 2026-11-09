@@ -159,6 +159,8 @@ pub struct Settings {
     pub auto_save_slot: u32,
     pub mouse_aim: bool,
     pub rumble: bool,
+    /// lines for the voices, from subtitles.tsv beside the disc image
+    pub subtitles: bool,
     // controls, in `Action` order
     pub keys: [String; 12],
     pub pads: [String; 12],
@@ -189,6 +191,7 @@ impl Default for Settings {
             auto_save_slot: 0,
             mouse_aim: false,
             rumble: true,
+            subtitles: false,
             keys: DEFAULT_KEYS.map(String::from),
             pads: DEFAULT_PADS.map(String::from),
         }
@@ -293,6 +296,7 @@ impl Settings {
                 "mouse_aim" => s.mouse_aim = v.parse().unwrap_or(s.mouse_aim),
                 "auto_save_slot" => s.auto_save_slot = num(s.auto_save_slot, 0, 4),
                 "rumble" => s.rumble = v.parse().unwrap_or(s.rumble),
+                "subtitles" => s.subtitles = v.parse().unwrap_or(s.subtitles),
                 "auto_advance" => {
                     s.auto_advance = match v {
                         "off" => AutoAdvance::Off,
@@ -346,7 +350,7 @@ impl Settings {
         o += &format!("scale = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\n\n", scale_name(self.scale), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen);
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
-        o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\nmouse_aim = {}\nrumble = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble);
+        o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\nmouse_aim = {}\nrumble = {}\nsubtitles = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble, self.subtitles);
         for a in ACTIONS {
             o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
         }

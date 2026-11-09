@@ -43,6 +43,7 @@ enum Item {
     AutoSaveSlot,
     MouseAim,
     Rumble,
+    Subtitles,
     Bind(Action),
     Reset,
     Close,
@@ -78,6 +79,8 @@ pub struct SettingsScreen {
     pub auto_save_no_slot: bool,
     /// the slot chosen for auto-saves holds a save of the player's, which the next auto-save will replace
     pub auto_save_overwrites: bool,
+    /// subtitles are on but there's no transcript to show
+    pub subtitles_missing: bool,
 }
 
 /// The rows of a page as they stand now.
@@ -99,7 +102,7 @@ fn items(p: Page, filter: Filter) -> Vec<Item> {
             v.extend([Item::Brightness, Item::Fullscreen]);
         },
         Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
-        Page::Game => v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::MouseAim, Item::Rumble]),
+        Page::Game => v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::MouseAim, Item::Rumble, Item::Subtitles]),
         Page::Controls => v.extend(ACTIONS.map(Item::Bind)),
     }
     v.extend([Item::Reset, Item::Close]);
@@ -250,7 +253,7 @@ impl Default for SettingsScreen {
 
 impl SettingsScreen {
     pub fn new() -> SettingsScreen {
-        SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None, pad_style: PadStyle::default(), auto_save_no_slot: false, auto_save_overwrites: false }
+        SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None, pad_style: PadStyle::default(), auto_save_no_slot: false, auto_save_overwrites: false, subtitles_missing: false }
     }
 
     fn item(&self, s: &Settings) -> Item {
@@ -365,6 +368,10 @@ impl SettingsScreen {
                 s.rumble = !s.rumble;
                 true
             }
+            Item::Subtitles => {
+                s.subtitles = !s.subtitles;
+                true
+            }
             Item::Bind(_) | Item::Reset | Item::Close => false,
         }
     }
@@ -395,6 +402,7 @@ impl SettingsScreen {
                 s.auto_save_slot = d.auto_save_slot;
                 s.mouse_aim = d.mouse_aim;
                 s.rumble = d.rumble;
+                s.subtitles = d.subtitles;
             }
             Page::Controls => {
                 s.keys = DEFAULT_KEYS.map(String::from);
@@ -483,6 +491,8 @@ impl SettingsScreen {
             },
             Item::MouseAim => onoff(s.mouse_aim),
             Item::Rumble => onoff(s.rumble),
+            Item::Subtitles if s.subtitles && self.subtitles_missing => "On (no subtitles.tsv)".to_string(),
+            Item::Subtitles => onoff(s.subtitles),
             Item::Bind(a) => format!("{} / {}", key_label(&s.keys[a.index()]), pad_label(&s.pads[a.index()], self.pad_style)),
             Item::Reset | Item::Close => String::new(),
         }
@@ -509,6 +519,7 @@ impl SettingsScreen {
             Item::AutoSaveSlot => "Auto-save slot".into(),
             Item::MouseAim => "Aim with mouse".into(),
             Item::Rumble => "Rumble".into(),
+            Item::Subtitles => "Subtitles".into(),
             Item::Bind(a) => a.label().into(),
             Item::Reset => "Reset to Default".into(),
             Item::Close => "Close".into(),
@@ -722,6 +733,23 @@ mod tests {
         sc.press(Press::Confirm, &mut s);
         assert_eq!(s.auto_advance, AutoAdvance::Off);
         assert!(s.rumble);
+    }
+
+    #[test]
+    fn subtitles_start_off_are_saved_and_reset() {
+        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        go_to(&mut sc, &mut s, Page::Game);
+        select(&mut sc, &s, Item::Subtitles);
+        assert!(!s.subtitles);
+        assert!(sc.press(Press::Right, &mut s).changed);
+        assert!(s.subtitles);
+        assert_eq!(sc.value(Item::Subtitles, &s), "On");
+        sc.subtitles_missing = true;
+        assert_eq!(sc.value(Item::Subtitles, &s), "On (no subtitles.tsv)");
+        assert!(Settings::parse(&s.to_text()).subtitles);
+        select(&mut sc, &s, Item::Reset);
+        sc.press(Press::Confirm, &mut s);
+        assert!(!s.subtitles);
     }
 
     #[test]

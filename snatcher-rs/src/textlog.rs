@@ -67,6 +67,11 @@ impl Font {
         }
     }
 
+    /// How wide `s` is drawn, in pixels.
+    pub fn width(&self, s: &str) -> usize {
+        s.bytes().map(|b| self.widths[(b.wrapping_sub(0x20) as usize).min(95)] as usize).sum()
+    }
+
     fn text(&self, canvas: &mut [u32], mut x: i32, y: usize, s: &str, colour: u32) {
         for b in s.bytes() {
             self.glyph(canvas, x, y, b, colour);
