@@ -4,6 +4,7 @@ pub mod disc;
 pub mod game;
 pub mod gl_present;
 pub mod hints;
+pub mod load_menu;
 pub mod hw;
 pub mod borders;
 pub mod picture;

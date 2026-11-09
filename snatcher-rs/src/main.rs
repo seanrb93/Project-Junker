@@ -413,16 +413,17 @@ struct EmuHost {
     saved_until: Option<Instant>,
     /// a notice for a moment, as Saved is
     notice: Option<(String, Instant)>,
-    /// a quick load under way; its button; the slot last chosen on the Investigation File, loading or saving (an
-    /// auto-save puts it back to the latest); the latest save in the backup RAM; the slot a first press asked about,
-    /// until when; what the game's pad was last frame; frames shown while loading
+    /// a save being loaded, from LOAD in Metal Gear's menu; frames shown meanwhile
     quick: Option<snatcher::quick_load::QuickLoad>,
-    quick_button: bool,
-    quick_slot: Option<usize>,
-    latest_save: Option<usize>,
-    quick_ask: Option<(usize, Instant)>,
-    game_pad_prev: u16,
     quick_frames: u32,
+    /// the slots LOAD offers, while they're up; LOAD chosen; each slot's save, if any, and where it was made; whether
+    /// what chose LOAD has been let go; the buttons and the pointer last frame
+    load_menu: Option<snatcher::load_menu::LoadMenu>,
+    load_asked: bool,
+    save_files: [(bool, Option<u16>); 4],
+    load_armed: bool,
+    load_prev: (u32, u32),
+    load_pointer: (u8, u8),
     /// the player's transcript for the voices, and which clip is playing
     subs: TranscriptFile,
     subs_cd: TranscriptFile<CdTranscript>,
@@ -763,23 +764,72 @@ impl EmuHost {
         }
     }
 
-    /// The quick load button: the first press asks, a second within a few seconds loads.
-    fn ask_quick_load(&mut self) {
-        let now = Instant::now();
-        let Some(slot) = self.quick_slot.or(self.latest_save) else {
-            self.notice = Some(("No save to load".into(), now + Duration::from_secs(2)));
-            return;
-        };
-        if self.quick_ask.is_some_and(|(s, until)| s == slot && now < until) {
-            self.quick_ask = None;
-            self.notice = None;
-            self.quick = Some(snatcher::quick_load::QuickLoad::new(slot));
-            self.quick_frames = 0;
-            self.shared.audio.lock().unwrap().clear();
+    /// A frame of LOAD's slots, over the game as it runs on: Up and Down, or the pointer, move the cursor; Select or
+    /// Start, or a click, loads; Cancel, the other button or Esc backs out. Nothing reaches the game until what chose
+    /// LOAD has been let go.
+    fn load_step(&mut self, actions: u32, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        use snatcher::load_menu::Outcome;
+        let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.shared.mouse_buttons.load(Ordering::Relaxed) } else { 0 };
+        let at = self.shared.mouse_at.load(Ordering::Relaxed);
+        let at = ((at >> 8) as u8, at as u8);
+        let (fresh, clicked) = (actions & !self.load_prev.0, buttons & !self.load_prev.1);
+        self.load_prev = (actions, buttons);
+        let Some(menu) = self.load_menu.as_mut() else { return };
+        let mut outcome = Outcome::Stay;
+        if self.shared.log_close.swap(false, Ordering::Relaxed) {
+            outcome = Outcome::Back;
+        } else if !self.load_armed {
+            self.load_armed = actions & 0xFF == 0 && buttons == 0;
+            self.load_pointer = at;
         } else {
-            let until = now + Duration::from_secs(3);
-            self.quick_ask = Some((slot, until));
-            self.notice = Some((format!("Press again to load slot {}", slot + 1), until));
+            if fresh & Action::Up.bit() != 0 {
+                menu.step(false);
+            }
+            if fresh & Action::Down.bit() != 0 {
+                menu.step(true);
+            }
+            if at != self.load_pointer {
+                self.load_pointer = at;
+                if let Some(i) = menu.row_at(at) {
+                    menu.cursor = i;
+                }
+            }
+            if fresh & (Action::Select.bit() | Action::Start.bit()) != 0 {
+                outcome = menu.choose();
+            } else if clicked & 1 != 0 {
+                if let Some(i) = menu.row_at(at) {
+                    menu.cursor = i;
+                    outcome = menu.choose();
+                }
+            } else if fresh & Action::Cancel.bit() != 0 || clicked & 2 != 0 {
+                outcome = Outcome::Back;
+            }
+        }
+        match outcome {
+            Outcome::Stay => {
+                let shown = self.load_menu.take();
+                if let (Some(font), Some(list)) = (self.log.font.clone(), &shown) {
+                    let mut frame = self.picture(pixels, w, h, stride, false);
+                    list.draw(&mut frame, w, h, &font);
+                    self.show(&frame, w, h, w);
+                    self.title_frame = frame;
+                }
+                self.load_menu = shown;
+            }
+            Outcome::Back => {
+                self.load_menu = None;
+                self.shared.log_open.store(false, Ordering::Relaxed);
+                self.hold_pad = true;
+                self.mouse_prev = buttons;
+                self.show_game(pixels, w, h, stride);
+            }
+            Outcome::Load(slot) => {
+                self.load_menu = None;
+                self.shared.log_open.store(false, Ordering::Relaxed);
+                self.quick = Some(snatcher::quick_load::QuickLoad::new(slot));
+                self.quick_frames = 0;
+                self.shared.audio.lock().unwrap().clear();
+            }
         }
     }
 
@@ -1130,8 +1180,18 @@ impl Host for EmuHost {
             self.quick_step(w, h);
             return;
         }
-        if pressed(&mut self.quick_button, actions & Action::QuickLoad.bit() != 0) {
-            self.ask_quick_load();
+        if std::mem::take(&mut self.load_asked) {
+            self.load_menu = Some(snatcher::load_menu::LoadMenu::new(self.save_files));
+            self.load_armed = false;
+            self.shared.log_close.store(false, Ordering::Relaxed);
+            self.shared.log_open.store(true, Ordering::Relaxed);
+        }
+        if self.load_menu.is_some() {
+            self.load_step(actions, pixels, w, h, stride);
+            self.pad = 0;
+            self.fast_forward = false;
+            self.wait_while_paused();
+            return;
         }
         self.spinner.learn(pixels, stride, h, self.text_waiting && self.hint_lines.is_empty());
         // a hint being shown: the game goes on beneath it, sound and all, with no input until it's done
@@ -1183,13 +1243,6 @@ impl Host for EmuHost {
         let pad = if self.hold_pad { 0 } else { pad };
         let pad = self.menu_clicks().unwrap_or(pad);
         let (pad, open) = self.title.filter(pad);
-        // Start on the Investigation File chooses its slot, to load or to save: that's the one a quick load brings back
-        if let Some(slot) = self.save_screen {
-            if pad & 0x80 != 0 && self.game_pad_prev & 0x80 == 0 {
-                self.quick_slot = Some(slot);
-            }
-        }
-        self.game_pad_prev = pad;
         self.pad = pad;
         if open {
             self.open_settings();
@@ -1212,7 +1265,10 @@ impl Host for EmuHost {
     }
 
     fn inspect(&mut self, m: &mut Machine) {
-        self.latest_save = m.brm.latest_save();
+        // LOAD in Metal Gear's menu while there's something to load
+        let places = snatcher::save_screen::places(&m.brm);
+        self.save_files = std::array::from_fn(|i| (m.brm.files.iter().any(|f| f.name == *format!("SNATCHER_0{}", i + 1).as_bytes()), places[i]));
+        m.load_menu = self.save_files.iter().any(|s| s.0);
         if let Some(q) = self.quick.as_mut().filter(|q| q.wants_reset()) {
             q.reset_done();
             self.clicks.clear();
@@ -1240,8 +1296,10 @@ impl Host for EmuHost {
         self.script_file = file;
         // HINT and THINK in the menus, once there are hints to give
         m.hint_menus = self.cue.parent().is_some_and(|d| d.join(snatcher::hints::FILE).exists());
-        if let Some(who) = m.hint_request.take() {
-            self.hint_asked = Some(who);
+        match m.hint_request.take() {
+            Some(snatcher::game::sub_d::HINT_LOAD) => self.load_asked = true,
+            Some(who) => self.hint_asked = Some(who),
+            None => {}
         }
         let n = m.prg_ram[0x9853] as usize;
         if m.prg_ram[0x7A25] == 0 && m.prg_ram[0x9893] == 0 && (1..8).contains(&n) {
@@ -1314,7 +1372,6 @@ impl Host for EmuHost {
         let mark = m.brm.auto_mark.as_ref().map(|x| x.1);
         if self.auto_mark_seen.is_some_and(|seen| seen != mark) {
             self.saved_until = Some(Instant::now() + Duration::from_secs(2));
-            self.quick_slot = None;
         }
         self.auto_mark_seen = Some(mark);
         // aiming with the mouse, the pointer is the only crosshair: it mustn't go away while it's held still
@@ -1925,7 +1982,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_button: false, quick_slot: None, latest_save: None, quick_ask: None, game_pad_prev: 0, quick_frames: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
             sched::run(machine, host);
         })
         .expect("game thread");

@@ -67,7 +67,7 @@ pub fn s_10cbe(m: &mut Machine, r: &mut Regs) {
     if m.srw(0x971A) == 2 {
         return;
     }
-    if m.hint_menus {
+    if m.hint_menus || m.load_menu {
         hint_item(m);
     }
     m.swb(0x10CB8, 6);
@@ -336,22 +336,24 @@ fn auto_save(m: &mut Machine, r: &mut Regs) {
     m.sww(0x79E2 + slot as u32 * 2, 1);
 }
 
-/// Hints in the game's own menus, the port's: who gives them.
+/// The port's items in the game's own menus: a hint, from Metal Gear or from Gillian, and loading a save.
 pub const HINT_METAL_GEAR: u8 = 1;
 pub const HINT_GILLIAN: u8 = 2;
+pub const HINT_LOAD: u8 = 3;
 /// Where the items' words are put: memory past the end of SUBCODE that nothing uses, in reach of the menu's offsets
 /// (signed words from $1E000).
 const HINT_WORDS: u32 = 0x1A400;
 
-/// The port's hint item, added to the end of the menu about to be drawn ($9853 items, their text at $1E000 + the
-/// words at $9854): HINT in Metal Gear's own menu (one with VIDEOPHONE, SAVE or TURN ON LIGHT); THINK where USE METAL
-/// GEAR would be, at the end of a place's commands ($9893 = 0, with MOVE, LOOK, ASK and the like) when he isn't there;
-/// never in the save-or-not and continue-or-finish questions. Only to menus of fewer than seven, so the game's paging never comes into
-/// it; once. Choosing it is caught in the menu's loop ($11004) and never reaches the script.
+/// The port's items, added to the end of the menu about to be drawn ($9853 items, their text at $1E000 + the words at
+/// $9854): LOAD (while there's a save, `load_menu`) and HINT (with hints, `hint_menus`) in Metal Gear's own menu, one
+/// with VIDEOPHONE, SAVE or TURN ON LIGHT; THINK where USE METAL GEAR would be, at the end of a place's commands
+/// ($9893 = 0, with MOVE, LOOK, ASK and the like) when he isn't there; never in the save-or-not and continue-or-finish
+/// questions. Only while the menu has fewer than seven, so the game's paging never comes into it; once each. Choosing
+/// one is caught in the menu's loop ($11004) and never reaches the script.
 fn hint_item(m: &mut Machine) {
-    m.hint_item = None;
+    m.hint_item.clear();
     let n = m.srb(0x9853) as usize;
-    if n == 0 || n >= 7 {
+    if n == 0 {
         return;
     }
     let text = |m: &mut Machine, i: usize| -> Vec<u8> {
@@ -365,25 +367,36 @@ fn hint_item(m: &mut Machine) {
     let question = has(b"DON'T SAVE") || has(b"CONTINUE GAME") || has(b"FINISH");
     // a place's own commands, the menu USE METAL GEAR is at the end of when he's there
     let place = [&b"MOVE"[..], b"LOOK", b"INVESTIGATE", b"ASK", b"TALK", b"SHOW", b"POSSESSIONS", b"KNOCK", b"LISTEN", b"SMELL", b"CALL"].iter().any(|w| has(w));
-    let (word, who): (&[u8], u8) = if !question && (has(b"VIDEOPHONE") || has(b"SAVE") || has(b"TURN ON LIGHT")) {
-        (b"HINT", HINT_METAL_GEAR)
-    } else if !question && place && m.srb(0x9893) == 0 && !has(b"USE METAL GEAR") {
-        (b"THINK", HINT_GILLIAN)
-    } else {
-        return;
-    };
-    let at = HINT_WORDS + if who == HINT_METAL_GEAR { 0 } else { 0x10 };
-    for (k, &b) in word.iter().chain([0xFFu8].iter()).enumerate() {
-        m.swb(at + k as u32, b);
+    let mut wanted: Vec<(&[u8], u8)> = Vec::new();
+    if !question && (has(b"VIDEOPHONE") || has(b"SAVE") || has(b"TURN ON LIGHT")) {
+        if m.load_menu {
+            wanted.push((b"LOAD", HINT_LOAD));
+        }
+        if m.hint_menus {
+            wanted.push((b"HINT", HINT_METAL_GEAR));
+        }
+    } else if !question && place && m.srb(0x9893) == 0 && !has(b"USE METAL GEAR") && m.hint_menus {
+        wanted.push((b"THINK", HINT_GILLIAN));
     }
-    let off = (at as i32 - 0x1E000) as u16;
-    // already there, if the menu's being drawn again
-    let i = (0..n).find(|&i| m.srw(0x9854 + 2 * i as u32) == off).unwrap_or_else(|| {
-        m.sww(0x9854 + 2 * n as u32, off);
-        m.swb(0x9853, n as u8 + 1);
-        n
-    });
-    m.hint_item = Some((i as u8 + 1, who));
+    for (word, what) in wanted {
+        let at = HINT_WORDS + 0x10 * (what as u32 - 1);
+        for (k, &b) in word.iter().chain([0xFFu8].iter()).enumerate() {
+            m.swb(at + k as u32, b);
+        }
+        let off = (at as i32 - 0x1E000) as u16;
+        let n = m.srb(0x9853) as usize;
+        // already there, if the menu's being drawn again
+        let i = match (0..n).find(|&i| m.srw(0x9854 + 2 * i as u32) == off) {
+            Some(i) => i,
+            None if n < 7 => {
+                m.sww(0x9854 + 2 * n as u32, off);
+                m.swb(0x9853, n as u8 + 1);
+                n
+            }
+            None => continue,
+        };
+        m.hint_item.push((i as u8 + 1, what));
+    }
 }
 
 /// $11004
@@ -412,12 +425,11 @@ pub fn s_11004(m: &mut Machine, r: &mut Regs) {
                 break;
             }
             // the port's hint item: the host shows the hint, and the menu carries on
-            if let Some((item, who)) = m.hint_item {
-                if m.srb(0x79F4) == item {
-                    m.swb(0x79F4, 0);
-                    m.hint_request = Some(who);
-                    continue;
-                }
+            let chosen = m.srb(0x79F4);
+            if let Some(&(_, what)) = m.hint_item.iter().find(|h| chosen != 0 && h.0 == chosen) {
+                m.swb(0x79F4, 0);
+                m.hint_request = Some(what);
+                continue;
             }
             if m.srb(0x79F4) != 0 {
                 break;
@@ -1445,6 +1457,12 @@ mod hint_item_tests {
 
     /// A menu of `items`, top-level or not, and what `hint_item` makes of it: the items after, and who the added one's for.
     fn menu(items: &[&str], top: bool) -> (Vec<String>, Option<u8>) {
+        let (words, added) = menu_with(items, top, false);
+        (words, added.last().copied())
+    }
+
+    /// The same, with or without a save to load, and what each added item's for.
+    fn menu_with(items: &[&str], top: bool, load: bool) -> (Vec<String>, Vec<u8>) {
         let mut m = Machine::new(None);
         for (i, t) in items.iter().enumerate() {
             let off = 0x100 * i as u32;
@@ -1455,6 +1473,8 @@ mod hint_item_tests {
         }
         m.swb(0x9853, items.len() as u8);
         m.swb(0x9893, if top { 0 } else { 1 });
+        m.hint_menus = true;
+        m.load_menu = load;
         hint_item(&mut m);
         let n = m.srb(0x9853) as usize;
         let words = (0..n)
@@ -1463,7 +1483,22 @@ mod hint_item_tests {
                 (0..24).map(|k| m.srb(at + k)).take_while(|&b| b != 0xFF).map(|b| b as char).collect()
             })
             .collect();
-        (words, m.hint_item.map(|h| h.1))
+        (words, m.hint_item.iter().map(|h| h.1).collect())
+    }
+
+    #[test]
+    fn load_comes_before_hint_in_metal_gears_menu() {
+        let (items, what) = menu_with(&["VIDEOPHONE", "SAVE"], false, true);
+        assert_eq!(items, ["VIDEOPHONE", "SAVE", "LOAD", "HINT"]);
+        assert_eq!(what, [HINT_LOAD, HINT_METAL_GEAR]);
+        // never LOAD where he isn't
+        let (items, what) = menu_with(&["MOVE", "LOOK"], true, true);
+        assert_eq!(items.last().map(String::as_str), Some("THINK"));
+        assert_eq!(what, [HINT_GILLIAN]);
+        // only up to seven
+        let (items, _) = menu_with(&["VIDEOPHONE", "SAVE", "A", "B", "C", "D"], false, true);
+        assert_eq!(items.len(), 7);
+        assert_eq!(items[6], "LOAD");
     }
 
     #[test]

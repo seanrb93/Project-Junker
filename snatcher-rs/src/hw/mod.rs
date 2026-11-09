@@ -156,9 +156,11 @@ pub struct Machine {
     pub auto_advance: u8,
     /// the port's hints: HINT in Metal Gear's menu, THINK in a menu where he isn't (see `game::sub_d::hint_item`)
     pub hint_menus: bool,
-    /// the item added to the menu on screen: its number as `$79F4` takes it, and who gives the hint (`HINT_*`)
-    pub hint_item: Option<(u8, u8)>,
-    /// a hint was asked for, by whom: for the host to show
+    /// the port's LOAD in Metal Gear's menu, while there's a save to load
+    pub load_menu: bool,
+    /// the items added to the menu on screen: each one's number as `$79F4` takes it, and what it's for (`HINT_*`)
+    pub hint_item: Vec<(u8, u8)>,
+    /// one of them was chosen (`HINT_*`): for the host to see to
     pub hint_request: Option<u8>,
     /// glyphs printed since the text area was last cleared, frames this page has been waiting, and of those the
     /// frames since a sample last played: what auto-advance goes by. Plain fields: no bus accesses, no game timing.
@@ -271,7 +273,8 @@ impl Machine {
             auto_save_clock: None,
             auto_advance: 0,
             hint_menus: false,
-            hint_item: None,
+            load_menu: false,
+            hint_item: Vec::new(),
             hint_request: None,
             auto_glyphs: 0,
             auto_waited: 0,
@@ -303,6 +306,7 @@ impl Machine {
         n.auto_save_slot = self.auto_save_slot;
         n.auto_advance = self.auto_advance;
         n.hint_menus = self.hint_menus;
+        n.load_menu = self.load_menu;
         n.skip_options = self.skip_options;
         n.gun = self.gun;
         *self = n;
