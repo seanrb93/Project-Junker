@@ -3,6 +3,7 @@
 //! usage: headless <cue> <frames> <outdir> [snap_every] [script]
 //! script: lines of `frame button [hold]` (button: start a b c up down left right)
 //! env SNAPS=first:last: also dump every frame in that range; HASHES=1: write hashes.txt, one line per frame
+//! QUICK=frame: a quick load from that frame, of QUICK_SLOT (1 to 4) or the latest save
 
 use snatcher::disc::Disc;
 use snatcher::hw::Machine;
@@ -10,6 +11,10 @@ use snatcher::sched::{self, Host};
 use std::path::Path;
 
 struct Out {
+    quick: Option<snatcher::quick_load::QuickLoad>,
+    quick_q: std::collections::VecDeque<u16>,
+    quick_at: Option<u32>,
+    quick_in_play: bool,
     frame: u32,
     frames: u32,
     snap: u32,
@@ -52,6 +57,18 @@ struct Out {
 impl Host for Out {
     fn frame(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
         self.frame += 1;
+        if let Some(q) = self.quick.as_mut() {
+            let file_cursor = if snatcher::save_screen::is_the_screen(pixels, stride, h) { snatcher::save_screen::cursor(pixels, stride) } else { None };
+            let seen = snatcher::quick_load::Seen { title: &self.title, file_cursor, in_play: self.quick_in_play, idle: self.quick_q.is_empty() };
+            match q.step(&seen) {
+                snatcher::quick_load::Step::Press(p) => self.quick_q.extend(p),
+                snatcher::quick_load::Step::Wait => {}
+                end => {
+                    println!("quick f{} {:?}", self.frame, end);
+                    self.quick = None;
+                }
+            }
+        }
         if std::env::var("SAVED_VIEW").ok().and_then(|v| v.parse::<u32>().ok()) == Some(self.frame) {
             if let Some(font) = &self.log.font {
                 let mut c: Vec<u32> = (0..h).flat_map(|y| pixels[y * stride..y * stride + w].iter().copied()).collect();
@@ -236,6 +253,24 @@ impl Host for Out {
         }
     }
     fn inspect(&mut self, m: &mut Machine) {
+        // QUICK=frame: a quick load of QUICK_SLOT (1 to 4), or the latest save, from that frame
+        if self.quick.is_none() && self.quick_at.is_some_and(|a| self.frame >= a) {
+            self.quick_at = None;
+            let slot = std::env::var("QUICK_SLOT").ok().and_then(|v| v.parse::<usize>().ok()).map(|s| s - 1).or(m.brm.latest_save());
+            println!("quick f{} slot {:?}", self.frame, slot);
+            self.quick = slot.map(snatcher::quick_load::QuickLoad::new);
+        }
+        if self.quick.is_some() {
+            self.title.observe(m);
+        }
+        self.quick_in_play = u16::from_be_bytes([m.prg_ram[0x7842], m.prg_ram[0x7843]]) == 5;
+        if let Some(q) = self.quick.as_mut().filter(|q| q.wants_reset()) {
+            q.reset_done();
+            self.quick_q.clear();
+            if let Some(f) = m.bios_reset {
+                f(m);
+            }
+        }
         if std::env::var("HINTS").is_ok() {
             m.text_capture = true;
             self.hints.observe(&m.prg_ram);
@@ -446,6 +481,10 @@ impl Host for Out {
         }
     }
     fn pad(&mut self) -> u16 {
+        if self.quick.is_some() || !self.quick_q.is_empty() {
+            let p = self.quick_q.pop_front().unwrap_or(0);
+            return self.title.filter(p).0;
+        }
         let p = self.script.iter().filter(|(f, _, h)| self.frame >= *f && self.frame < *f + *h).fold(0, |a, (_, b, _)| a | b);
         if self.title_test {
             let (p, open) = self.title.filter(p);
@@ -486,7 +525,7 @@ fn main() {
             }
         }
     }
-    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), gun_prev: Default::default(), title_test: std::env::var("TITLE_TEST").is_ok(), title: Default::default(), title_prev: (false, false, 0), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), settings_view: std::env::var("SETTINGS_VIEW").ok().and_then(|v| v.parse().ok()), title_shot: false, backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), auto_mark: None, voice: 0, snd: 0, text_state: Default::default(), shoot_state: Default::default(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())), subs: std::env::var("SUBS").ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| snatcher::subtitles::Transcript::parse(&s)), sub_tracker: Default::default(), sub_shown: None, subs_cd: std::env::var("SUBS_CD").or_else(|_| std::env::var("SUBS")).ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| snatcher::subtitles::CdTranscript::parse(&s)), cd_pos: None, hints: Default::default(), hints_said: String::new(), last_spoken: None, save_places: [None; 4] };
+    let out = Out { quick: None, quick_q: Default::default(), quick_in_play: false, quick_at: std::env::var("QUICK").ok().and_then(|v| v.parse().ok()), frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), gun_prev: Default::default(), title_test: std::env::var("TITLE_TEST").is_ok(), title: Default::default(), title_prev: (false, false, 0), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), settings_view: std::env::var("SETTINGS_VIEW").ok().and_then(|v| v.parse().ok()), title_shot: false, backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), auto_mark: None, voice: 0, snd: 0, text_state: Default::default(), shoot_state: Default::default(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())), subs: std::env::var("SUBS").ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| snatcher::subtitles::Transcript::parse(&s)), sub_tracker: Default::default(), sub_shown: None, subs_cd: std::env::var("SUBS_CD").or_else(|_| std::env::var("SUBS")).ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| snatcher::subtitles::CdTranscript::parse(&s)), cd_pos: None, hints: Default::default(), hints_said: String::new(), last_spoken: None, save_places: [None; 4] };
     let mut m = Machine::new(Some(Disc::open(Path::new(&a[1])).unwrap()));
     if let Some(v) = std::env::var("LOAD_SPEED").ok().and_then(|v| v.parse().ok()) {
         m.cd.load_speed = v;

@@ -142,9 +142,22 @@ impl BrmStore {
         name[10] = b'1' + slot as u8;
         self.auto_mark = Some((name, hash(&data)));
         match self.find(&name) {
-            Some(i) => self.files[i].data = data,
+            // last, as the game's own save leaves it
+            Some(i) => {
+                let mut f = self.files.remove(i);
+                f.data = data;
+                self.files.push(f);
+            }
             None => self.add(BrmFile { name, flag: 0xFF, start: 0, blocks: 0xE, data }),
         }
+    }
+
+    /// The slot (0 to 3) saved to last: a save goes after the other files.
+    pub fn latest_save(&self) -> Option<usize> {
+        self.files.iter().rev().find_map(|f| match f.name {
+            [b'S', b'N', b'A', b'T', b'C', b'H', b'E', b'R', b'_', b'0', d @ b'1'..=b'4'] => Some((d - b'1') as usize),
+            _ => None,
+        })
     }
 
     fn find(&self, name: &[u8; 11]) -> Option<usize> {

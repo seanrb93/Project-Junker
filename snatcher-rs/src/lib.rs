@@ -7,6 +7,7 @@ pub mod hints;
 pub mod hw;
 pub mod borders;
 pub mod picture;
+pub mod quick_load;
 pub mod scenes;
 pub mod save_screen;
 pub mod sched;

@@ -135,6 +135,13 @@ fn draw_strip(frame: &mut [u32], w: usize, h: usize, font: &Font, left: usize, s
     font.text_on(frame, w, h, left + 8, TOP + 2, text, WHITE);
 }
 
+/// A short notice, in the top right corner as Saved is.
+pub fn draw_notice(frame: &mut [u32], w: usize, h: usize, font: &Font, text: &str) {
+    const MARGIN: usize = 8;
+    let strip_w = font.width(text) + 16;
+    draw_strip(frame, w, h, font, w.saturating_sub(strip_w + MARGIN), strip_w, text);
+}
+
 /// PAUSED, across the middle.
 pub fn draw_paused(frame: &mut [u32], w: usize, h: usize, font: &Font) {
     const STRIP_W: usize = 64;

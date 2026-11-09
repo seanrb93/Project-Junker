@@ -411,6 +411,18 @@ struct EmuHost {
     auto_mark_seen: Option<Option<u64>>,
     /// the Saved notice is up until then
     saved_until: Option<Instant>,
+    /// a notice for a moment, as Saved is
+    notice: Option<(String, Instant)>,
+    /// a quick load under way; its button; the slot last chosen on the Investigation File, loading or saving (an
+    /// auto-save puts it back to the latest); the latest save in the backup RAM; the slot a first press asked about,
+    /// until when; what the game's pad was last frame; frames shown while loading
+    quick: Option<snatcher::quick_load::QuickLoad>,
+    quick_button: bool,
+    quick_slot: Option<usize>,
+    latest_save: Option<usize>,
+    quick_ask: Option<(usize, Instant)>,
+    game_pad_prev: u16,
+    quick_frames: u32,
     /// the player's transcript for the voices, and which clip is playing
     subs: TranscriptFile,
     subs_cd: TranscriptFile<CdTranscript>,
@@ -751,6 +763,64 @@ impl EmuHost {
         }
     }
 
+    /// The quick load button: the first press asks, a second within a few seconds loads.
+    fn ask_quick_load(&mut self) {
+        let now = Instant::now();
+        let Some(slot) = self.quick_slot.or(self.latest_save) else {
+            self.notice = Some(("No save to load".into(), now + Duration::from_secs(2)));
+            return;
+        };
+        if self.quick_ask.is_some_and(|(s, until)| s == slot && now < until) {
+            self.quick_ask = None;
+            self.notice = None;
+            self.quick = Some(snatcher::quick_load::QuickLoad::new(slot));
+            self.quick_frames = 0;
+            self.shared.audio.lock().unwrap().clear();
+        } else {
+            let until = now + Duration::from_secs(3);
+            self.quick_ask = Some((slot, until));
+            self.notice = Some((format!("Press again to load slot {}", slot + 1), until));
+        }
+    }
+
+    /// A frame of a quick load: the next press towards the save, nothing of the player's, and Loading on the screen.
+    fn quick_step(&mut self, w: usize, h: usize) {
+        use snatcher::quick_load::{Seen, Step};
+        let Some(q) = self.quick.as_mut() else { return };
+        let slot = q.slot;
+        let seen = Seen { title: &self.title, file_cursor: self.save_screen, in_play: self.in_play, idle: self.clicks.is_empty() };
+        let end = match q.step(&seen) {
+            Step::Press(p) => {
+                self.clicks.extend(p);
+                None
+            }
+            Step::Wait => None,
+            Step::Done => Some(format!("Loaded slot {}", slot + 1)),
+            Step::Failed => Some(format!("Couldn't load slot {}", slot + 1)),
+        };
+        let p = self.clicks.pop_front().unwrap_or(0);
+        self.pad = self.title.filter(p).0;
+        self.fast_forward = false;
+        if let Some(text) = end {
+            self.quick = None;
+            self.clicks.clear();
+            self.hold_pad = true;
+            self.mouse_prev = self.shared.mouse_buttons.load(Ordering::Relaxed);
+            self.notice = Some((text, Instant::now() + Duration::from_secs(2)));
+            self.next_frame = Instant::now();
+            return;
+        }
+        // now and then, not every one of its very quick frames
+        if self.quick_frames % 8 == 0 {
+            if let Some(font) = self.log.font.clone() {
+                let mut frame = vec![0u32; w * h];
+                textlog::draw_notice(&mut frame, w, h, &font, &format!("Loading slot {}", slot + 1));
+                self.show(&frame, w, h, w);
+            }
+        }
+        self.quick_frames += 1;
+    }
+
     fn open_settings(&mut self) {
         self.settings = self.shared.settings.lock().unwrap().clone();
         self.screen = Some(SettingsScreen::new());
@@ -972,6 +1042,10 @@ impl EmuHost {
         let mut frame = self.picture(pixels, w, h, stride, true);
         if let (true, Some(font)) = (saved, &self.log.font) {
             textlog::draw_saved(&mut frame, w, h, font);
+        } else if let (Some((text, until)), Some(font)) = (&self.notice, &self.log.font) {
+            if Instant::now() < *until {
+                textlog::draw_notice(&mut frame, w, h, font, text);
+            }
         }
         self.show(&frame, w, h, w);
         self.title_frame = frame;
@@ -1052,6 +1126,13 @@ impl Host for EmuHost {
             }
         }
         let (actions, _) = self.poll_input();
+        if self.quick.is_some() {
+            self.quick_step(w, h);
+            return;
+        }
+        if pressed(&mut self.quick_button, actions & Action::QuickLoad.bit() != 0) {
+            self.ask_quick_load();
+        }
         self.spinner.learn(pixels, stride, h, self.text_waiting && self.hint_lines.is_empty());
         // a hint being shown: the game goes on beneath it, sound and all, with no input until it's done
         if !self.hint_lines.is_empty() {
@@ -1102,6 +1183,13 @@ impl Host for EmuHost {
         let pad = if self.hold_pad { 0 } else { pad };
         let pad = self.menu_clicks().unwrap_or(pad);
         let (pad, open) = self.title.filter(pad);
+        // Start on the Investigation File chooses its slot, to load or to save: that's the one a quick load brings back
+        if let Some(slot) = self.save_screen {
+            if pad & 0x80 != 0 && self.game_pad_prev & 0x80 == 0 {
+                self.quick_slot = Some(slot);
+            }
+        }
+        self.game_pad_prev = pad;
         self.pad = pad;
         if open {
             self.open_settings();
@@ -1110,6 +1198,9 @@ impl Host for EmuHost {
     }
 
     fn audio(&mut self, samples: &[(i16, i16)]) {
+        if self.quick.is_some() {
+            return;
+        }
         if !self.fast_forward && self.shared.has_audio.load(Ordering::Relaxed) {
             self.shared.audio.lock().unwrap().extend(samples.iter().copied());
         }
@@ -1121,6 +1212,20 @@ impl Host for EmuHost {
     }
 
     fn inspect(&mut self, m: &mut Machine) {
+        self.latest_save = m.brm.latest_save();
+        if let Some(q) = self.quick.as_mut().filter(|q| q.wants_reset()) {
+            q.reset_done();
+            self.clicks.clear();
+            self.save_target = None;
+            self.grid_target = None;
+            self.hint_lines.clear();
+            self.hint_asked = None;
+            self.shared.log_open.store(false, Ordering::Relaxed);
+            // started again from the beginning: this call doesn't come back
+            if let Some(f) = m.bios_reset {
+                f(m);
+            }
+        }
         if self.log.font.is_none() {
             self.log.font = Some(textlog::Font::from_machine(m));
         }
@@ -1209,6 +1314,7 @@ impl Host for EmuHost {
         let mark = m.brm.auto_mark.as_ref().map(|x| x.1);
         if self.auto_mark_seen.is_some_and(|seen| seen != mark) {
             self.saved_until = Some(Instant::now() + Duration::from_secs(2));
+            self.quick_slot = None;
         }
         self.auto_mark_seen = Some(mark);
         // aiming with the mouse, the pointer is the only crosshair: it mustn't go away while it's held still
@@ -1819,7 +1925,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_button: false, quick_slot: None, latest_save: None, quick_ask: None, game_pad_prev: 0, quick_frames: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
             sched::run(machine, host);
         })
         .expect("game thread");

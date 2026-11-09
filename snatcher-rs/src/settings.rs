@@ -99,13 +99,14 @@ pub enum Action {
     Settings,
     Pause,
     Hints,
+    QuickLoad,
 }
 
 /// How many actions there are.
-pub const N_ACTIONS: usize = 13;
+pub const N_ACTIONS: usize = 14;
 
 pub const ACTIONS: [Action; N_ACTIONS] =
-    [Action::Up, Action::Down, Action::Left, Action::Right, Action::Select, Action::Cancel, Action::Blaster, Action::Start, Action::Pause, Action::Log, Action::Hints, Action::FastForward, Action::Settings];
+    [Action::Up, Action::Down, Action::Left, Action::Right, Action::Select, Action::Cancel, Action::Blaster, Action::Start, Action::Pause, Action::Log, Action::Hints, Action::QuickLoad, Action::FastForward, Action::Settings];
 
 impl Action {
     pub fn index(self) -> usize {
@@ -129,6 +130,7 @@ impl Action {
             Action::Settings => "Settings",
             Action::Pause => "Pause",
             Action::Hints => "Hints",
+            Action::QuickLoad => "Quick load",
         }
     }
     fn ini_name(self) -> &'static str {
@@ -146,16 +148,17 @@ impl Action {
             Action::Settings => "settings",
             Action::Pause => "pause",
             Action::Hints => "hints",
+            Action::QuickLoad => "quick_load",
         }
     }
 }
 
 /// In `Action` order.
-pub const DEFAULT_KEYS: [&str; N_ACTIONS] = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyX", "KeyC", "KeyZ", "Enter", "KeyL", "Tab", "F1", "KeyP", "KeyH"];
-pub const DEFAULT_PADS: [&str; N_ACTIONS] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "South", "West", "Start", "LeftShoulder", "RightTrigger", "Back", "Start", "RightShoulder"];
+pub const DEFAULT_KEYS: [&str; N_ACTIONS] = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyX", "KeyC", "KeyZ", "Enter", "KeyL", "Tab", "F1", "KeyP", "KeyH", "F9"];
+pub const DEFAULT_PADS: [&str; N_ACTIONS] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "South", "West", "Start", "LeftShoulder", "RightTrigger", "Back", "Start", "RightShoulder", "None"];
 /// The defaults before `pad_layout = 2`. A file with exactly these, and no `pad_layout`, never chose them, so it gets the new ones.
-/// (Hints came later: its default is there for the comparison.)
-const FIRST_DEFAULT_PADS: [&str; N_ACTIONS] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "West", "South", "Start", "Back", "RightTrigger", "None", "Start", "RightShoulder"];
+/// (Hints and quick load came later: their defaults are there for the comparison.)
+const FIRST_DEFAULT_PADS: [&str; N_ACTIONS] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "West", "South", "Start", "Back", "RightTrigger", "None", "Start", "RightShoulder", "None"];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
