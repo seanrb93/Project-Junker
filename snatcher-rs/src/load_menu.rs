@@ -14,6 +14,9 @@ const CYAN: u32 = 0x0000_FFFF;
 const WHITE: u32 = 0x00FF_FFFF;
 const GREY: u32 = 0x0060_6060;
 
+/// What Metal Gear says when LOAD is chosen, before the files come up.
+pub const METAL_GEAR_SAYS: &str = "Accessing the Investigation Files, Gillian. If I load one, anything we have done since it was saved will be lost. Which file shall I load?";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Stay,

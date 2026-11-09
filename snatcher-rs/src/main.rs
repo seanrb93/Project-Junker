@@ -420,6 +420,8 @@ struct EmuHost {
     /// what chose LOAD has been let go; the buttons and the pointer last frame
     load_menu: Option<snatcher::load_menu::LoadMenu>,
     load_asked: bool,
+    /// Metal Gear's line before the files is up: the files follow it, unless Esc ends it
+    load_after_talk: bool,
     save_files: [(bool, Option<u16>); 4],
     load_armed: bool,
     load_prev: (u32, u32),
@@ -913,6 +915,7 @@ impl EmuHost {
         self.hint_mouse_prev = buttons;
         if self.shared.log_close.swap(false, Ordering::Relaxed) {
             self.hint_lines.clear();
+            self.load_after_talk = false;
         } else {
             let down = actions & 0xFF != 0 || actions & Action::Hints.bit() != 0 || buttons != 0;
             let length = self.hint_lines.front().map_or(0, |l| l.1.len() * 6);
@@ -946,6 +949,12 @@ impl EmuHost {
                 }
                 self.show(&frame, w, h, w);
                 self.title_frame = frame;
+            }
+            _ if std::mem::take(&mut self.load_after_talk) => {
+                // straight on to the files, which wait for this press to be let go
+                self.hint_lines.clear();
+                self.load_menu = Some(snatcher::load_menu::LoadMenu::new(self.save_files));
+                self.load_armed = false;
             }
             _ => {
                 self.hint_lines.clear();
@@ -1180,9 +1189,14 @@ impl Host for EmuHost {
             self.quick_step(w, h);
             return;
         }
+        // LOAD: Metal Gear says what it means first, then the files
         if std::mem::take(&mut self.load_asked) {
-            self.load_menu = Some(snatcher::load_menu::LoadMenu::new(self.save_files));
-            self.load_armed = false;
+            self.hint_lines = [("Metal Gear", snatcher::load_menu::METAL_GEAR_SAYS.to_string())].into();
+            self.hint_armed = false;
+            self.hint_printed = 0;
+            self.spin_t = 0;
+            self.hint_mouse_prev = u32::MAX;
+            self.load_after_talk = true;
             self.shared.log_close.store(false, Ordering::Relaxed);
             self.shared.log_open.store(true, Ordering::Relaxed);
         }
@@ -1982,7 +1996,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
             sched::run(machine, host);
         })
         .expect("game thread");
