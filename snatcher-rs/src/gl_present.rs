@@ -324,6 +324,9 @@ pub struct GlPresenter {
     blit_brightness: Option<glow::UniformLocation>,
     window_tex: glow::Texture,
     window_tex_size: (usize, usize),
+    /// what's shown round the CRT picture, and the size it was last sent at
+    back_tex: glow::Texture,
+    back_size: (usize, usize),
     chain: Option<Chain>,
     /// why the chain can't run, if it can't: then the CRT filter falls back on the one in `picture.rs`
     pub crt_error: Option<String>,
@@ -378,7 +381,8 @@ impl GlPresenter {
             gl.use_program(Some(blit));
             gl.uniform_1_i32(gl.get_uniform_location(blit, "picture").as_ref(), 0);
             let window_tex = gl.create_texture()?;
-            Ok((window, GlPresenter { gl, context, surface, size: (0, 0), blit, blit_brightness, window_tex, window_tex_size: (0, 0), chain: None, crt_error: None, cable: 1.0 }))
+            let back_tex = gl.create_texture()?;
+            Ok((window, GlPresenter { gl, context, surface, size: (0, 0), blit, blit_brightness, window_tex, window_tex_size: (0, 0), back_tex, back_size: (0, 0), chain: None, crt_error: None, cable: 1.0 }))
         }
     }
 
@@ -441,8 +445,10 @@ impl GlPresenter {
         let _ = self.surface.swap_buffers(&self.context);
     }
 
-    /// Shows a frame through the CRT chain, in that part of the window. False if the chain failed.
-    pub fn show_crt(&mut self, frame: &[u32], w: usize, h: usize, r: Rect, dw: usize, dh: usize, brightness: u32) -> bool {
+    /// Shows a frame through the CRT chain, in that part of the window, on black or on `back` (drawn at the window's
+    /// size, and sent again when `changed`). False if the chain failed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_crt(&mut self, frame: &[u32], w: usize, h: usize, r: Rect, dw: usize, dh: usize, brightness: u32, back: Option<(&[u32], bool)>) -> bool {
         self.resize(dw as u32, dh as u32);
         if !self.run_crt(frame, w, h, r.w, r.h) {
             return false;
@@ -454,6 +460,18 @@ impl GlPresenter {
             gl.viewport(0, 0, dw as i32, dh as i32);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
+            if let Some((b, changed)) = back.filter(|(b, _)| b.len() >= dw * dh) {
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.back_tex));
+                if changed || self.back_size != (dw, dh) {
+                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, dw as i32, dh as i32, 0, glow::BGRA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(Some(as_bytes(&b[..dw * dh]))));
+                    set_sampling(gl, false, false);
+                    self.back_size = (dw, dh);
+                }
+                gl.use_program(Some(self.blit));
+                gl.uniform_1_f32(self.blit_brightness.as_ref(), 1.0);
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            }
             gl.viewport(r.x as i32, (dh - r.y - r.h) as i32, r.w as i32, r.h as i32);
             gl.use_program(Some(self.blit));
             gl.uniform_1_f32(self.blit_brightness.as_ref(), brightness as f32 / 100.0);

@@ -16,7 +16,8 @@ use snatcher::sched::{self, Host};
 use snatcher::settings::{ACTIONS, Action, Settings, TextSpeed};
 use snatcher::settings_screen::{PadStyle, Press, SettingsScreen};
 use snatcher::gl_present::GlPresenter;
-use snatcher::subtitles::{self, CdTranscript, Tracker, TranscriptFile};
+use snatcher::menu_hints::MenuHints;
+use snatcher::subtitles::{self, CdTranscript, Style, Tracker, TranscriptFile};
 use snatcher::textlog::{self, TextLog};
 use snatcher::title_menu::TitleMenu;
 use std::collections::VecDeque;
@@ -417,9 +418,71 @@ struct EmuHost {
     cd_pos: Option<(u8, f32)>,
     sub_tracker: Tracker,
     sub_check: u32,
+    /// the line last put in the dialogue log, so each is put in once
+    last_spoken: Option<(u8, u32, u64)>,
+    /// command menu items with nothing new to say
+    hints: MenuHints,
+    /// where each save slot was made, for the Investigation File screen
+    save_places: [Option<u16>; 4],
     /// the blaster is drawn: the picture mustn't move, or aiming with the mouse would be off
     blaster_out: bool,
     fast_forward_speed: u32,
+    /// the pad states a click on a menu command became, fed to the game one a frame
+    clicks: VecDeque<u16>,
+    /// the mouse buttons as last seen, to see new presses
+    mouse_prev: u32,
+    /// the menu's cursor row ($9710), and whether the menu is the usual list of commands (`$79FE` below 2)
+    menu_cursor: usize,
+    menu_list: bool,
+    /// the Investigation File screen is up, all the way open, and the slot its cursor is on
+    save_screen: Option<usize>,
+    /// a slot pointed at or clicked, for the cursor to be taken to
+    save_target: Option<SaveTarget>,
+    /// where the pointer was, to see it move
+    pointer_seen: (u8, u8),
+    /// the printer is waiting for a press at the end of a page (state 5, `$9740`)
+    text_waiting: bool,
+    /// the game's grid of keys, when it's up (the videophone's), and a key pointed at or clicked
+    grid: Option<snatcher::menu_hints::Grid>,
+    /// the script file in use, the last that's a place rather than a passing screen, and how many hints each has had shown
+    script_file: Option<u16>,
+    last_place: Option<u16>,
+    hints_shown: std::collections::HashMap<u16, usize>,
+    hints_button: bool,
+    /// how many hints have been asked for, to vary how they're asked
+    hints_asked: usize,
+    /// the hint's lines still to show, while the game runs on beneath (so its sound and music go on) with no input; and
+    /// whether what asked for it has been let go, and the mouse's buttons last frame
+    hint_lines: std::collections::VecDeque<(&'static str, String)>,
+    /// how many letters of the hint's line have printed, in sixths of a letter
+    hint_printed: usize,
+    /// the game's "press to go on" mark, to show when a hint's line has printed; and the frames it's been showing
+    spinner: snatcher::hints::Spinner,
+    spin_t: usize,
+    hint_armed: bool,
+    hint_mouse_prev: u32,
+    /// a hint asked for in the game's menu, by whom; and whether Metal Gear is with Gillian here (the place's menu
+    /// offers USE METAL GEAR), for the hints button
+    hint_asked: Option<u8>,
+    metal_gear_here: bool,
+    cue: PathBuf,
+    grid_target: Option<GridTarget>,
+}
+
+/// A key of the game's grid the cursor's being taken to, how far off it was, and whether to enter it there.
+#[derive(Clone, Copy)]
+struct GridTarget {
+    cell: usize,
+    gap: usize,
+    enter: bool,
+}
+
+/// A slot of the Investigation File the cursor's being taken to, how far off it was, and whether to choose it there.
+#[derive(Clone, Copy)]
+struct SaveTarget {
+    slot: usize,
+    gap: usize,
+    choose: bool,
 }
 
 /// Up/Down hold: one row at once, then repeating after a moment.
@@ -491,6 +554,21 @@ impl EmuHost {
                 self.nav_prev = u32::MAX;
             }
         } else {
+            // the mouse: the cursor follows it when it moves, a click is Confirm (the right button, Left)
+            let at = self.shared.mouse_at.load(Ordering::Relaxed);
+            let at = ((at >> 8) as u8, at as u8);
+            let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.shared.mouse_buttons.load(Ordering::Relaxed) } else { 0 };
+            let clicked = buttons & !self.mouse_prev;
+            self.mouse_prev = buttons;
+            if at != self.pointer_seen {
+                self.pointer_seen = at;
+                screen.point(&self.settings, at);
+            }
+            if clicked & 3 != 0 {
+                let o = screen.click(&mut self.settings, at, clicked & 1 == 0);
+                changed |= o.changed;
+                closed |= o.closed;
+            }
             let fresh = nav & !self.nav_prev;
             let mut presses = Vec::new();
             if settings_pressed {
@@ -540,6 +618,102 @@ impl EmuHost {
         self.screen = Some(screen);
     }
 
+    /// A click on a command in the game's menu, a line of the title menu or a slot of the Investigation File moves the
+    /// cursor to it and chooses it, and the other button backs out of a submenu: they become the pad presses a player
+    /// would make, one state a frame, in place of the pad's.
+    fn menu_clicks(&mut self) -> Option<u16> {
+        let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.shared.mouse_buttons.load(Ordering::Relaxed) } else { 0 };
+        let fresh = buttons & !self.mouse_prev;
+        self.mouse_prev = buttons;
+        let at = self.shared.mouse_at.load(Ordering::Relaxed);
+        let at = ((at >> 8) as u8, at as u8);
+        // the mouse moved: the cursor goes where it points, as the buttons would take it
+        let moved = at != self.pointer_seen;
+        // a slot pointed at or clicked: the cursor a step at a time towards it while each step brings it closer (when
+        // loading it skips the empty slots), then, for a click, chosen once it's there
+        if self.clicks.is_empty() {
+            if let (Some(t), Some(now)) = (self.save_target.take(), self.save_screen) {
+                let gap = now.abs_diff(t.slot);
+                if gap == 0 {
+                    if t.choose {
+                        self.clicks.extend(snatcher::save_screen::choose_presses());
+                    }
+                } else if gap < t.gap {
+                    self.clicks.extend(snatcher::save_screen::step_presses(now, t.slot));
+                    self.save_target = Some(SaveTarget { gap, ..t });
+                }
+            }
+        }
+        // likewise a key of the grid: the cursor a step at a time while it gets closer, then the key entered for a click
+        if self.clicks.is_empty() {
+            if let (Some(t), Some(g)) = (self.grid_target.take(), &self.grid) {
+                let gap = g.distance(t.cell);
+                if gap == 0 {
+                    if t.enter {
+                        self.clicks.extend(snatcher::menu_hints::grid_enter_presses());
+                    }
+                } else if gap < t.gap {
+                    self.clicks.extend(g.step_presses(t.cell));
+                    self.grid_target = Some(GridTarget { gap, ..t });
+                }
+            }
+        }
+        if let Some(g) = &self.grid {
+            if self.clicks.is_empty() && fresh & 2 != 0 {
+                // the other button takes the last key back, as B does
+                self.grid_target = None;
+                self.clicks.extend(snatcher::menu_hints::grid_back_presses());
+            } else if self.clicks.is_empty() && (fresh & 1 != 0 || moved) {
+                if let Some(cell) = g.key_at(at) {
+                    self.grid_target = Some(GridTarget { cell, gap: usize::MAX, enter: fresh & 1 != 0 });
+                }
+            }
+        } else if self.save_screen.is_some() {
+            if self.clicks.is_empty() && fresh & 2 != 0 {
+                // the other button leaves the screen, as B does
+                self.save_target = None;
+                self.clicks.extend(snatcher::save_screen::back_presses());
+            } else if self.clicks.is_empty() && (fresh & 1 != 0 || moved) {
+                if let Some(slot) = snatcher::save_screen::hovered_slot(at) {
+                    self.save_target = Some(SaveTarget { slot, gap: usize::MAX, choose: fresh & 1 != 0 });
+                }
+            }
+        } else if self.clicks.is_empty() && self.title.active {
+            if fresh & 1 != 0 {
+                if let Some(p) = self.title.click_presses(at) {
+                    self.clicks.extend(p);
+                }
+            } else if moved {
+                if let Some(line) = self.title.hovered_line(at) {
+                    self.clicks.extend(self.title.move_presses(line));
+                }
+            }
+        } else if self.clicks.is_empty() && fresh & 1 != 0 && self.in_play && self.text_waiting {
+            // the text waiting for a press at the end of a page: a click is that press
+            self.clicks.extend(snatcher::menu_hints::advance_presses());
+        } else if self.clicks.is_empty() && self.in_play && self.menu_list && self.hints.menu_open() {
+            if let Some(font) = &self.log.font {
+                let rows = self.hints.rows(font);
+                if fresh & 1 != 0 {
+                    if let Some(p) = snatcher::menu_hints::click_presses(&rows, self.menu_cursor, at) {
+                        self.clicks.extend(p);
+                    }
+                } else if fresh & 2 != 0 {
+                    self.clicks.extend(snatcher::menu_hints::back_presses());
+                } else if moved {
+                    if let Some(row) = snatcher::menu_hints::hovered_row(&rows, at) {
+                        self.clicks.extend(snatcher::menu_hints::move_presses(self.menu_cursor, row));
+                    }
+                }
+            }
+        }
+        // only once the cursor has caught up does a move count as seen
+        if self.clicks.is_empty() {
+            self.pointer_seen = at;
+        }
+        self.clicks.pop_front()
+    }
+
     /// The light gun's whereabouts and buttons, and whether the game is to use it. It stays plugged in either way, so the
     /// setting can change mid-game: the game looks for one only at certain moments.
     fn update_gun(&self, m: &mut Machine, on: bool) {
@@ -582,6 +756,85 @@ impl EmuHost {
         self.screen = Some(SettingsScreen::new());
         self.shared.overlay_open.store(true, Ordering::Relaxed);
         self.nav_prev = u32::MAX;
+    }
+
+    /// The next hint for where the player is (see `hints`), as the game would put a line: Metal Gear saying it, or Gillian
+    /// thinking it. The game waits until a button or a click.
+    fn give_hint(&mut self, who: u8, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        let Some(font) = self.log.font.clone() else { return };
+        // read each time, so that edits show
+        let path = self.cue.parent().unwrap_or(std::path::Path::new(".")).join(snatcher::hints::FILE);
+        let hints = std::fs::read_to_string(&path).map(|t| snatcher::hints::Hints::parse(&t)).unwrap_or_default();
+        let file = self.script_file.filter(|&f| hints.for_file(f).is_some()).or(self.last_place);
+        // the next one each time, round again once they've all been given
+        let hint = file.and_then(|f| {
+            let steps = hints.for_file(f)?;
+            let given = self.hints_shown.entry(f).or_insert(0);
+            let s = steps[*given % steps.len()].clone();
+            *given += 1;
+            Some(s)
+        });
+        self.hints_asked += 1;
+        let _ = font;
+        self.hint_lines = snatcher::hints::conversation(who, self.hints_asked - 1, hint.as_ref()).into();
+        self.hint_armed = false;
+        self.hint_printed = 0;
+        self.hint_mouse_prev = u32::MAX;
+        self.shared.log_close.store(false, Ordering::Relaxed);
+        self.shared.log_open.store(true, Ordering::Relaxed);
+        let _ = (pixels, w, h, stride);
+    }
+
+    /// A frame of the hint being shown: its line over the game's picture, and on to the next line once whatever asked for
+    /// it has been let go and then a button or a click comes (Esc ends it). The game runs on beneath with no input.
+    fn hint_step(&mut self, actions: u32, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.shared.mouse_buttons.load(Ordering::Relaxed) } else { 0 };
+        let clicked = if self.hint_mouse_prev == u32::MAX { 0 } else { buttons & !self.hint_mouse_prev };
+        self.hint_mouse_prev = buttons;
+        if self.shared.log_close.swap(false, Ordering::Relaxed) {
+            self.hint_lines.clear();
+        } else {
+            let down = actions & 0xFF != 0 || actions & Action::Hints.bit() != 0 || buttons != 0;
+            let length = self.hint_lines.front().map_or(0, |l| l.1.len() * 6);
+            if self.hint_armed && (down || clicked != 0) {
+                // as the game's own lines: a press while it prints shows it all, then the next
+                if self.hint_printed < length {
+                    self.hint_printed = length;
+                } else {
+                    self.hint_lines.pop_front();
+                    self.hint_printed = 0;
+                    self.spin_t = 0;
+                }
+                self.hint_armed = false;
+            } else {
+                self.hint_armed |= !down;
+                // the game's pace: a letter a frame, half that slow, a few at a time fast
+                self.hint_printed += match self.shared.settings.lock().unwrap().text_speed {
+                    TextSpeed::Slow => 3,
+                    TextSpeed::Normal => 6,
+                    TextSpeed::Fast => 24,
+                };
+            }
+        }
+        match (self.hint_lines.front().cloned(), self.log.font.clone()) {
+            (Some((name, words)), Some(font)) => {
+                let mut frame = self.picture(pixels, w, h, stride, false);
+                snatcher::hints::draw_line(&mut frame, w, h, &font, name, &words, self.hint_printed / 6);
+                if self.hint_printed >= words.len() * 6 {
+                    self.spinner.draw(&mut frame, w, h, self.spin_t);
+                    self.spin_t += 1;
+                }
+                self.show(&frame, w, h, w);
+                self.title_frame = frame;
+            }
+            _ => {
+                self.hint_lines.clear();
+                self.shared.log_open.store(false, Ordering::Relaxed);
+                self.show_game(pixels, w, h, stride);
+                self.hold_pad = true;
+                self.mouse_prev = buttons;
+            }
+        }
     }
 
     /// The dialogue log, with the game stopped until it closes.
@@ -666,15 +919,25 @@ impl EmuHost {
     /// line being spoken as well.
     fn picture(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize, subtitle: bool) -> Vec<u32> {
         // with subtitles on, the portraits always sit a little higher, so they don't jump with each line
-        let subs_on = (self.subs.transcript.is_some() || self.subs_cd.transcript.is_some()) && self.shared.settings.lock().unwrap().subtitles;
+        let (subs_on, style, hints_on) = {
+            let s = self.shared.settings.lock().unwrap();
+            let style = Style { scale: if s.large_subtitles { 2 } else { 1 }, boxed: s.subtitle_box };
+            ((self.subs.transcript.is_some() || self.subs_cd.transcript.is_some()) && s.subtitles, style, s.dim_used_commands)
+        };
         let mut frame = std::mem::take(&mut self.title_frame);
         frame.clear();
         for y in 0..h {
             frame.extend_from_slice(&pixels[y * stride..y * stride + w]);
         }
+        if let Some(font) = &self.log.font {
+            snatcher::save_screen::draw(&mut frame, w, h, font, &self.save_places);
+        }
         if self.title.active {
             self.title.draw(&mut frame, w, h);
             return frame;
+        }
+        if let (true, Some(font)) = (hints_on, &self.log.font) {
+            self.hints.draw(&mut frame, w, h, font);
         }
         if !subs_on {
             return frame;
@@ -687,16 +950,17 @@ impl EmuHost {
             return frame;
         }
         // a voice clip's line, else the CD track's (true: no text of the game's to keep clear of)
-        let clip = self.subs.transcript.as_ref().and_then(|t| self.sub_tracker.current(t)).map(|(s, p)| (s.to_string(), p, false));
+        // a voice clip's line, else the CD track's (the CD's: no text of the game's to keep clear of)
+        let clip = self.subs.transcript.as_ref().and_then(|t| self.sub_tracker.current(t)).map(|l| (l, false));
         let cd = match (&self.subs_cd.transcript, self.cd_pos) {
-            (Some(t), Some((track, pos))) => t.at(track, pos).map(|(s, p)| (s.to_string(), p, true)),
+            (Some(t), Some((track, pos))) => t.at(track, pos).map(|l| (l, true)),
             _ => None,
         };
-        if let (Some((text, progress, anywhere)), Some(font)) = (clip.or(cd), &self.log.font) {
+        if let (Some((line, anywhere)), Some(font)) = (clip.or(cd), &self.log.font) {
             if anywhere {
-                subtitles::draw_anywhere(&mut frame, w, h, font, &text, progress);
+                subtitles::draw_anywhere(&mut frame, w, h, font, &line, &style);
             } else {
-                subtitles::draw(&mut frame, w, h, font, &text, progress);
+                subtitles::draw(&mut frame, w, h, font, &line, &style);
             }
         }
         frame
@@ -777,6 +1041,7 @@ impl Host for EmuHost {
                 let _ = log.flush();
             }
         }
+        self.save_screen = if snatcher::save_screen::is_the_screen(pixels, stride, h) { snatcher::save_screen::cursor(pixels, stride) } else { None };
         if self.screen.is_some() {
             self.settings_step(pixels, w, h, stride);
             self.pad = 0;
@@ -786,12 +1051,33 @@ impl Host for EmuHost {
                 return;
             }
         }
-        self.show_game(pixels, w, h, stride);
         let (actions, _) = self.poll_input();
+        self.spinner.learn(pixels, stride, h, self.text_waiting && self.hint_lines.is_empty());
+        // a hint being shown: the game goes on beneath it, sound and all, with no input until it's done
+        if !self.hint_lines.is_empty() {
+            self.hint_step(actions, pixels, w, h, stride);
+            self.pad = 0;
+            self.fast_forward = false;
+            self.wait_while_paused();
+            return;
+        }
+        self.show_game(pixels, w, h, stride);
         if pressed(&mut self.log_button, actions & Action::Log.bit() != 0) {
             self.log_viewer(pixels, w, h, stride);
         }
-        if pressed(&mut self.settings_button, actions & Action::Settings.bit() != 0) {
+        let who = if self.metal_gear_here { snatcher::hints::METAL_GEAR } else { snatcher::hints::GILLIAN };
+        if pressed(&mut self.hints_button, actions & Action::Hints.bit() != 0) && self.in_play {
+            self.hint_asked = Some(who);
+        }
+        if let Some(who) = self.hint_asked.take() {
+            self.give_hint(who, pixels, w, h, stride);
+            self.hint_step(actions, pixels, w, h, stride);
+            self.pad = 0;
+            self.wait_while_paused();
+            return;
+        }
+        // only once the game is under way: at start-up and on the title, the settings are the title menu's SETTINGS line
+        if pressed(&mut self.settings_button, actions & Action::Settings.bit() != 0) && self.in_play && !self.title.active {
             self.open_settings();
         }
         // The button can be the game's Start as well. In the title and the intro it's only that, as it is there that the game
@@ -814,6 +1100,7 @@ impl Host for EmuHost {
         let pad = (actions & 0xFF) as u16;
         self.hold_pad &= pad != 0;
         let pad = if self.hold_pad { 0 } else { pad };
+        let pad = self.menu_clicks().unwrap_or(pad);
         let (pad, open) = self.title.filter(pad);
         self.pad = pad;
         if open {
@@ -837,13 +1124,57 @@ impl Host for EmuHost {
         if self.log.font.is_none() {
             self.log.font = Some(textlog::Font::from_machine(m));
         }
+        self.hints.observe(&m.prg_ram);
+        self.menu_cursor = m.prg_ram[0x9710] as usize;
+        self.text_waiting = m.prg_ram[0x9740] == 5;
+        self.grid = snatcher::menu_hints::Grid::read(&m.prg_ram);
+        let file = snatcher::hints::script_file(&m.prg_ram);
+        if file != self.script_file {
+            self.metal_gear_here = true;
+        }
+        self.script_file = file;
+        // HINT and THINK in the menus, once there are hints to give
+        m.hint_menus = self.cue.parent().is_some_and(|d| d.join(snatcher::hints::FILE).exists());
+        if let Some(who) = m.hint_request.take() {
+            self.hint_asked = Some(who);
+        }
+        let n = m.prg_ram[0x9853] as usize;
+        if m.prg_ram[0x7A25] == 0 && m.prg_ram[0x9893] == 0 && (1..8).contains(&n) {
+            self.metal_gear_here = (0..n).any(|i| {
+                let off = u16::from_be_bytes([m.prg_ram[0x9854 + 2 * i], m.prg_ram[0x9855 + 2 * i]]) as i16 as isize;
+                m.prg_ram.get((0x1E000 + off) as usize..(0x1E000 + off) as usize + 15) == Some(b"USE METAL GEAR\xFF".as_slice())
+            });
+        }
+        // the turbocycle, the videophone, the shooting range and the files every place shares are passed through
+        if let Some(f) = self.script_file.filter(|f| ![4, 5, 17, 18, 19, 20, 34, 35].contains(f)) {
+            self.last_place = Some(f);
+        }
+        self.menu_list = u16::from_be_bytes([m.prg_ram[0x79FE], m.prg_ram[0x79FF]]) < 2;
+        self.save_places = snatcher::save_screen::places(&m.brm);
         for e in m.text_events.drain(..) {
+            self.hints.feed(&e);
             self.log.feed(e);
         }
         self.title.observe(m);
         self.in_play = u16::from_be_bytes([m.prg_ram[0x7842], m.prg_ram[0x7843]]) == 5;
         self.sub_tracker.observe(&m.prg_ram);
         self.cd_pos = subtitles::cd_position(&m.cd);
+        // each spoken line goes in the dialogue log as it starts, while subtitles are on
+        let subs_on = self.shared.settings.lock().unwrap().subtitles;
+        if subs_on {
+            let clip = self.subs.transcript.as_ref().and_then(|t| self.sub_tracker.current(t));
+            let cd = match (&self.subs_cd.transcript, self.cd_pos) {
+                (Some(t), Some((track, pos))) => t.at(track, pos),
+                _ => None,
+            };
+            if let Some(line) = clip.or(cd) {
+                if self.last_spoken != Some(line.key) {
+                    let text = line.text.to_string();
+                    self.last_spoken = Some(line.key);
+                    self.log.add_spoken(&text);
+                }
+            }
+        }
         // about once a second: edits to the transcript show up while playing
         self.sub_check += 1;
         if self.sub_check >= 60 {
@@ -941,6 +1272,20 @@ struct App {
     gl: Option<GlPresenter>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     window_buffer: Vec<u32>,
+    /// the border, drawn for this window size, picture placement and style, and whether it's new since last shown
+    border_buffer: Vec<u32>,
+    border_size: (usize, usize, picture::Rect, snatcher::settings::Border),
+    border_new: bool,
+    /// the disc, for the border's art, and that art once decoded
+    cue: PathBuf,
+    blueprint: Option<Option<snatcher::borders::Blueprint>>,
+    cover: Option<Option<snatcher::borders::Cover>>,
+    characters: Option<Option<snatcher::borders::Cover>>,
+    jamie: Option<Option<snatcher::borders::Pair>>,
+    mika: Option<Option<snatcher::borders::Pair>>,
+    katrina: Option<Option<snatcher::borders::Pair>>,
+    poster: Option<Option<snatcher::borders::Cover>>,
+    metal_gear: Option<Option<snatcher::borders::Pair>>,
     told_crt_error: bool,
 }
 
@@ -1142,18 +1487,94 @@ impl App {
             self.frame.extend_from_slice(&v.pixels);
             (v.w, v.h)
         };
-        let (scale, filter, brightness, scanlines, cable) = {
+        let (scale, filter, brightness, scanlines, cable, style) = {
             let s = self.shared.settings.lock().unwrap();
-            (s.scale, s.filter, s.brightness, s.scanlines, s.cable)
+            (s.scale, s.filter, s.brightness, s.scanlines, s.cable, s.border)
         };
         let (dw_u, dh_u) = (dw.get() as usize, dh.get() as usize);
+        let around = picture::layout(scale, dw_u, dh_u);
+        let mut bordered = style != snatcher::settings::Border::Off && (around.w < dw_u || around.h < dh_u);
+        if bordered && self.border_size != (dw_u, dh_u, around, style) {
+            // the art is read the first time it's wanted; without it, the bars stay black
+            let cue = &self.cue;
+            self.border_buffer.clear();
+            self.border_buffer.resize(dw_u * dh_u, 0);
+            match style {
+                snatcher::settings::Border::Blueprint => {
+                    let art = self.blueprint.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::blueprint(&d)));
+                    if let Some(art) = art {
+                        snatcher::borders::draw(&mut self.border_buffer, dw_u, dh_u, around, art);
+                    }
+                }
+                snatcher::settings::Border::Cover => {
+                    let art = self.cover.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::cover(&d)));
+                    if let Some(art) = art {
+                        snatcher::borders::draw_cover(&mut self.border_buffer, dw_u, dh_u, around, art);
+                    }
+                }
+                snatcher::settings::Border::Characters => {
+                    let art = self.characters.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::characters(&d)));
+                    if let Some(art) = art {
+                        snatcher::borders::draw_cover(&mut self.border_buffer, dw_u, dh_u, around, art);
+                    }
+                }
+                snatcher::settings::Border::Jamie => {
+                    let art = self.jamie.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::jamie(&d)));
+                    if let Some(art) = art {
+                        snatcher::borders::draw_pair(&mut self.border_buffer, dw_u, dh_u, around, art);
+                    }
+                }
+                snatcher::settings::Border::Mika => {
+                    let art = self.mika.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::mika(&d)));
+                    if let Some(art) = art {
+                        snatcher::borders::draw_pair(&mut self.border_buffer, dw_u, dh_u, around, art);
+                    }
+                }
+                snatcher::settings::Border::Katrina => {
+                    let art = self.katrina.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::katrina(&d)));
+                    if let Some(art) = art {
+                        snatcher::borders::draw_pair(&mut self.border_buffer, dw_u, dh_u, around, art);
+                    }
+                }
+                snatcher::settings::Border::Poster => {
+                    let art = self.poster.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::poster(&d)));
+                    if let Some(art) = art {
+                        snatcher::borders::draw_cover(&mut self.border_buffer, dw_u, dh_u, around, art);
+                    }
+                }
+                snatcher::settings::Border::MetalGear => {
+                    let art = self.metal_gear.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::metal_gear(&d)));
+                    if let Some(art) = art {
+                        snatcher::borders::draw_pair(&mut self.border_buffer, dw_u, dh_u, around, art);
+                    }
+                }
+                snatcher::settings::Border::Off => {}
+            }
+            self.border_size = (dw_u, dh_u, around, style);
+            self.border_new = true;
+        }
+        bordered &= match style {
+            snatcher::settings::Border::Blueprint => self.blueprint.as_ref().is_some_and(|a| a.is_some()),
+            snatcher::settings::Border::Cover => self.cover.as_ref().is_some_and(|a| a.is_some()),
+            snatcher::settings::Border::Characters => self.characters.as_ref().is_some_and(|a| a.is_some()),
+            snatcher::settings::Border::Jamie => self.jamie.as_ref().is_some_and(|a| a.is_some()),
+            snatcher::settings::Border::Mika => self.mika.as_ref().is_some_and(|a| a.is_some()),
+            snatcher::settings::Border::Katrina => self.katrina.as_ref().is_some_and(|a| a.is_some()),
+            snatcher::settings::Border::Poster => self.poster.as_ref().is_some_and(|a| a.is_some()),
+            snatcher::settings::Border::MetalGear => self.metal_gear.as_ref().is_some_and(|a| a.is_some()),
+            snatcher::settings::Border::Off => false,
+        };
         if let Some(gl) = &mut self.gl {
             let r = picture::layout(scale, dw_u, dh_u);
             gl.cable = cable.shader_value();
-            let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && r.w > 0 && r.h > 0 && gl.crt_ready() && gl.show_crt(&self.frame, w, h, r, dw_u, dh_u, brightness);
+            let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && r.w > 0 && r.h > 0 && gl.crt_ready() && gl.show_crt(&self.frame, w, h, r, dw_u, dh_u, brightness, bordered.then_some((&self.border_buffer[..], self.border_new)));
+            self.border_new = false;
             if !crt_drawn {
                 self.window_buffer.resize(dw_u * dh_u, 0);
                 picture::render(&mut self.window_buffer, dw_u, dh_u, &self.frame, w, h, scale, filter, brightness, scanlines);
+                if bordered {
+                    copy_border(&mut self.window_buffer, &self.border_buffer, dw_u, around);
+                }
                 gl.show_buffer(&self.window_buffer, dw_u, dh_u);
             }
             if let Some(e) = gl.crt_error.clone() {
@@ -1170,7 +1591,27 @@ impl App {
         }
         let Ok(mut buf) = surf.buffer_mut() else { return };
         picture::render(&mut buf, dw_u, dh_u, &self.frame, w, h, scale, filter, brightness, scanlines);
+        if bordered {
+            copy_border(&mut buf, &self.border_buffer, dw_u, around);
+        }
+        self.border_new = false;
         let _ = buf.present();
+    }
+}
+
+/// Copies the border drawn beforehand into everything outside the picture at `r`.
+fn copy_border(buf: &mut [u32], border: &[u32], dw: usize, r: picture::Rect) {
+    let n = buf.len().min(border.len());
+    if dw == 0 {
+        return;
+    }
+    for (y, (row, from)) in buf[..n].chunks_mut(dw).zip(border[..n].chunks(dw)).enumerate() {
+        if (r.y..r.y + r.h).contains(&y) {
+            row[..r.x].copy_from_slice(&from[..r.x]);
+            row[r.x + r.w..].copy_from_slice(&from[r.x + r.w..]);
+        } else {
+            row.copy_from_slice(from);
+        }
     }
 }
 
@@ -1373,16 +1814,17 @@ Details are in {}", info, crash_path.display()));
         std::thread::Builder::new().name("vsync".into()).spawn(move || vsync_thread(sh, follow)).expect("vsync thread");
     }
     let sh = shared.clone();
+    let cue_for_host = cue.clone();
     std::thread::Builder::new()
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, blaster_out: false, fast_forward_speed });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
             sched::run(machine, host);
         })
         .expect("game thread");
 
-    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), told_crt_error: false };
+    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), blueprint: None, cover: None, characters: None, jamie: None, mika: None, katrina: None, poster: None, metal_gear: None, told_crt_error: false };
     let _ = event_loop.run_app(&mut app);
     drop(stream);
     std::process::exit(0);
@@ -1436,7 +1878,7 @@ mod tests {
             }
             assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), Action::Log.bit());
             assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_BACK), Action::Settings.bit());
-            assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), 0, "nothing is bound to it");
+            assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), Action::Hints.bit());
             assert_eq!(press(&mut pads, sdl::SDL_GAMEPAD_BUTTON_NORTH), 0, "nothing is bound to it");
 
             let tilt = |pads: &mut Pads, a: sdl::SDL_GamepadAxis, v: i16| {

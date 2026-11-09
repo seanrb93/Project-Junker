@@ -1,6 +1,6 @@
 //! The settings screen, drawn over the game in its own font like the dialogue log.
 
-use crate::settings::{AutoAdvance, Cable, ACTIONS, Action, DEFAULT_KEYS, DEFAULT_PADS, Filter, Scale, Settings, TextSpeed};
+use crate::settings::{AutoAdvance, Border, Cable, ACTIONS, Action, DEFAULT_KEYS, DEFAULT_PADS, Filter, N_ACTIONS, Scale, Settings, TextSpeed};
 use crate::textlog::{Font, VIEW_H, VIEW_W};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -15,8 +15,8 @@ const PAGES: [Page; 4] = [Page::Picture, Page::Sound, Page::Game, Page::Controls
 
 fn page_name(p: Page) -> &'static str {
     match p {
-        Page::Picture => "Picture",
-        Page::Sound => "Sound",
+        Page::Picture => "Video",
+        Page::Sound => "Audio",
         Page::Game => "Game",
         Page::Controls => "Controls",
     }
@@ -26,6 +26,7 @@ fn page_name(p: Page) -> &'static str {
 enum Item {
     Page,
     Scale,
+    Border,
     Filter,
     Brightness,
     Scanlines,
@@ -44,6 +45,9 @@ enum Item {
     MouseAim,
     Rumble,
     Subtitles,
+    SubtitleSize,
+    SubtitleBox,
+    DimUsedCommands,
     Bind(Action),
     Reset,
     Close,
@@ -85,15 +89,16 @@ pub struct SettingsScreen {
 
 /// The rows of a page as they stand now.
 fn rows(p: Page, s: &Settings) -> Vec<Item> {
-    items(p, s.filter)
+    items(p, s.filter, s.subtitles)
 }
 
-/// The rows of a page. The Filter row comes before the rows that depend on it, so changing it doesn't move the cursor.
-fn items(p: Page, filter: Filter) -> Vec<Item> {
+/// The rows of a page. The Filter row comes before the rows that depend on it, so changing it doesn't move the cursor;
+/// the subtitle options show only with subtitles on, and come last, for the same reason.
+fn items(p: Page, filter: Filter, subtitles: bool) -> Vec<Item> {
     let mut v = vec![Item::Page];
     match p {
         Page::Picture => {
-            v.extend([Item::Scale, Item::Filter]);
+            v.extend([Item::Scale, Item::Border, Item::Filter]);
             match filter {
                 Filter::Scanlines => v.push(Item::Scanlines),
                 Filter::Crt => v.push(Item::Cable),
@@ -102,11 +107,25 @@ fn items(p: Page, filter: Filter) -> Vec<Item> {
             v.extend([Item::Brightness, Item::Fullscreen]);
         },
         Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
-        Page::Game => v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::MouseAim, Item::Rumble, Item::Subtitles]),
+        Page::Game => {
+            v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::MouseAim, Item::Rumble, Item::DimUsedCommands, Item::Subtitles]);
+            if subtitles {
+                v.extend([Item::SubtitleSize, Item::SubtitleBox]);
+            }
+        }
         Page::Controls => v.extend(ACTIONS.map(Item::Bind)),
     }
     v.extend([Item::Reset, Item::Close]);
     v
+}
+
+/// Where the rows start, and the column the values start in.
+const ROWS_TOP: usize = 18;
+const VALUE_X: usize = 128;
+
+/// The rows' spacing: closer when there are many.
+fn row_height(n: usize) -> usize {
+    if n > 12 { 11 } else { 13 }
 }
 
 fn cycle<T: Copy + PartialEq>(list: &[T], cur: T, dir: i32) -> T {
@@ -256,6 +275,39 @@ impl SettingsScreen {
         SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None, pad_style: PadStyle::default(), auto_save_no_slot: false, auto_save_overwrites: false, subtitles_missing: false }
     }
 
+    /// The row under the pointer at screen (x, y), as `draw` lays the rows out.
+    fn row_at(&self, s: &Settings, at: (u8, u8)) -> Option<usize> {
+        let (x, y) = (at.0 as usize, at.1 as usize);
+        let n = rows(self.page, s).len();
+        let (top, rh) = (ROWS_TOP, row_height(n));
+        if !(4..VIEW_W - 4).contains(&x) || y + 2 < top {
+            return None;
+        }
+        let i = (y + 2 - top) / rh;
+        (i < n).then_some(i)
+    }
+
+    /// The pointer moved to `at`: the cursor goes to the row under it. Not while waiting for a key to bind.
+    pub fn point(&mut self, s: &Settings, at: (u8, u8)) {
+        if self.capturing.is_none() {
+            if let Some(i) = self.row_at(s, at) {
+                self.row = i;
+            }
+        }
+    }
+
+    /// A click at `at`: with the left button as Confirm on the row under it, with the right as Left (the value back a
+    /// step). On the page row, the left button on its `<` goes back a page.
+    pub fn click(&mut self, s: &mut Settings, at: (u8, u8), right: bool) -> Outcome {
+        if self.capturing.is_some() {
+            return Outcome::default();
+        }
+        let Some(i) = self.row_at(s, at) else { return Outcome::default() };
+        self.row = i;
+        let back = right || (self.item(s) == Item::Page && (at.0 as usize) < VALUE_X + 8);
+        self.press(if back { Press::Left } else { Press::Confirm }, s)
+    }
+
     fn item(&self, s: &Settings) -> Item {
         let list = rows(self.page, s);
         list[self.row.min(list.len() - 1)]
@@ -306,6 +358,10 @@ impl SettingsScreen {
             }
             Item::Scale => {
                 s.scale = cycle(&[Scale::Fit, Scale::Stretch], s.scale, dir);
+                true
+            }
+            Item::Border => {
+                s.border = cycle(&[Border::Off, Border::Blueprint, Border::Cover, Border::Characters, Border::Jamie, Border::Mika, Border::Katrina, Border::Poster, Border::MetalGear], s.border, dir);
                 true
             }
             Item::Filter => {
@@ -372,6 +428,18 @@ impl SettingsScreen {
                 s.subtitles = !s.subtitles;
                 true
             }
+            Item::SubtitleSize => {
+                s.large_subtitles = !s.large_subtitles;
+                true
+            }
+            Item::SubtitleBox => {
+                s.subtitle_box = !s.subtitle_box;
+                true
+            }
+            Item::DimUsedCommands => {
+                s.dim_used_commands = !s.dim_used_commands;
+                true
+            }
             Item::Bind(_) | Item::Reset | Item::Close => false,
         }
     }
@@ -381,6 +449,7 @@ impl SettingsScreen {
         match self.page {
             Page::Picture => {
                 s.scale = d.scale;
+                s.border = d.border;
                 s.filter = d.filter;
                 s.brightness = d.brightness;
                 s.scanlines = d.scanlines;
@@ -403,6 +472,9 @@ impl SettingsScreen {
                 s.mouse_aim = d.mouse_aim;
                 s.rumble = d.rumble;
                 s.subtitles = d.subtitles;
+                s.large_subtitles = d.large_subtitles;
+                s.subtitle_box = d.subtitle_box;
+                s.dim_used_commands = d.dim_used_commands;
             }
             Page::Controls => {
                 s.keys = DEFAULT_KEYS.map(String::from);
@@ -451,6 +523,18 @@ impl SettingsScreen {
                 Filter::Crt => "CRT",
             }
             .to_string(),
+            Item::Border => match s.border {
+                Border::Off => "Off",
+                Border::Blueprint => "1",
+                Border::Cover => "2",
+                Border::Characters => "3",
+                Border::Jamie => "4",
+                Border::Mika => "5",
+                Border::Katrina => "6",
+                Border::Poster => "7",
+                Border::MetalGear => "8",
+            }
+            .to_string(),
             Item::Brightness => format!("{}%", s.brightness),
             Item::Scanlines => format!("{}%", s.scanlines),
             Item::Cable => match s.cable {
@@ -493,6 +577,9 @@ impl SettingsScreen {
             Item::Rumble => onoff(s.rumble),
             Item::Subtitles if s.subtitles && self.subtitles_missing => "On (no subtitles.tsv)".to_string(),
             Item::Subtitles => onoff(s.subtitles),
+            Item::SubtitleSize => if s.large_subtitles { "Large" } else { "Normal" }.to_string(),
+            Item::SubtitleBox => onoff(s.subtitle_box),
+            Item::DimUsedCommands => onoff(s.dim_used_commands),
             Item::Bind(a) => format!("{} / {}", key_label(&s.keys[a.index()]), pad_label(&s.pads[a.index()], self.pad_style)),
             Item::Reset | Item::Close => String::new(),
         }
@@ -502,6 +589,7 @@ impl SettingsScreen {
         match it {
             Item::Page => "Page".into(),
             Item::Scale => "Scaling".into(),
+            Item::Border => "Border".into(),
             Item::Filter => "Filter".into(),
             Item::Brightness => "Brightness".into(),
             Item::Scanlines => "Scanlines".into(),
@@ -520,6 +608,9 @@ impl SettingsScreen {
             Item::MouseAim => "Aim with mouse".into(),
             Item::Rumble => "Rumble".into(),
             Item::Subtitles => "Subtitles".into(),
+            Item::SubtitleSize => "Subtitle size".into(),
+            Item::SubtitleBox => "Subtitle box".into(),
+            Item::DimUsedCommands => "Dim used commands".into(),
             Item::Bind(a) => a.label().into(),
             Item::Reset => "Reset to Default".into(),
             Item::Close => "Close".into(),
@@ -542,8 +633,7 @@ impl SettingsScreen {
         const GREY: u32 = 0x00A0_A0A0;
         font.text_on(canvas, VIEW_W, VIEW_H, 8, 4, "SETTINGS", YELLOW);
         let list = rows(self.page, s);
-        let top = 18;
-        let rh = if list.len() > 12 { 11 } else { 13 };
+        let (top, rh) = (ROWS_TOP, row_height(list.len()));
         // darker behind the rows, so they read over anything; the rest of the picture still shows the filter at work
         for py in top - 3..(top + list.len() * rh).min(VIEW_H) {
             for px in 4..VIEW_W - 4 {
@@ -561,7 +651,7 @@ impl SettingsScreen {
             }
             font.text_on(canvas, VIEW_W, VIEW_H, 8, y, &self.label(it), WHITE);
             let v = self.value(it, s);
-            let vx = if matches!(it, Item::Bind(_)) { 100 } else { 128 };
+            let vx = if matches!(it, Item::Bind(_)) { 100 } else { VALUE_X };
             font.text_on(canvas, VIEW_W, VIEW_H, vx, y, &v, if i == 0 { YELLOW } else { WHITE });
         }
         let help = if let Some(a) = self.capturing {
@@ -578,7 +668,7 @@ impl SettingsScreen {
 }
 
 /// Binds `name` to the action. If another action had it, that one gets what this one had, so nothing is left without a key.
-fn bind(table: &mut [String; 12], a: Action, name: &str, label: impl Fn(&str) -> String) -> Option<String> {
+fn bind(table: &mut [String; N_ACTIONS], a: Action, name: &str, label: impl Fn(&str) -> String) -> Option<String> {
     let old = std::mem::replace(&mut table[a.index()], name.to_string());
     for other in ACTIONS {
         // the game's Start and pausing can share a button: see `frame` in main.rs
@@ -648,6 +738,34 @@ mod tests {
         assert_eq!(s.filter, Filter::Crt);
     }
 
+    #[test]
+    fn the_mouse_points_at_rows_and_clicks_them() {
+        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        // the Video page: Page, Scale, Border, Filter, ... 13 apart from row 18
+        sc.point(&s, (60, 18 + 13 + 4));
+        assert_eq!(sc.item(&s), Item::Scale);
+        // a left click on Filter moves it on, a right click back
+        let o = sc.click(&mut s, (60, 18 + 3 * 13 + 2), false);
+        assert!(o.changed);
+        assert_eq!((sc.item(&s), s.filter), (Item::Filter, Filter::Smooth));
+        sc.click(&mut s, (60, 18 + 3 * 13 + 2), true);
+        assert_eq!(s.filter, Filter::None);
+        // the page row: on its right, the next page; on its <, back
+        sc.click(&mut s, (VALUE_X as u8 + 30, 20), false);
+        assert_eq!(sc.page, Page::Sound);
+        sc.click(&mut s, (VALUE_X as u8 + 2, 20), false);
+        assert_eq!(sc.page, Page::Picture);
+        // below the rows, or while waiting for a key, nothing
+        assert_eq!(sc.click(&mut s, (60, 220), false), Outcome::default());
+        sc.capturing = Some(Action::Up);
+        sc.point(&s, (60, 20));
+        assert_eq!(sc.click(&mut s, (60, 20), false), Outcome::default());
+        // and Close closes
+        sc.capturing = None;
+        let n = rows(sc.page, &s).len();
+        assert!(sc.click(&mut s, (60, (18 + (n - 1) * 13) as u8), false).closed);
+    }
+
     fn go_to_page_row0(sc: &mut SettingsScreen) {
         sc.row = 0;
     }
@@ -676,7 +794,7 @@ mod tests {
 
     #[test]
     fn rows_appear_only_with_their_filter() {
-        let rows = |f| items(Page::Picture, f);
+        let rows = |f| items(Page::Picture, f, false);
         for f in [Filter::None, Filter::Smooth] {
             assert!(!rows(f).contains(&Item::Scanlines) && !rows(f).contains(&Item::Cable));
         }
@@ -733,6 +851,29 @@ mod tests {
         sc.press(Press::Confirm, &mut s);
         assert_eq!(s.auto_advance, AutoAdvance::Off);
         assert!(s.rumble);
+    }
+
+    #[test]
+    fn subtitle_and_command_options_are_saved_and_reset() {
+        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        go_to(&mut sc, &mut s, Page::Game);
+        assert!(!s.large_subtitles && !s.subtitle_box && s.dim_used_commands);
+        // the subtitle options are there only with subtitles on
+        assert!(!rows(Page::Game, &s).contains(&Item::SubtitleSize));
+        select(&mut sc, &s, Item::Subtitles);
+        sc.press(Press::Right, &mut s);
+        let on = rows(Page::Game, &s);
+        assert_eq!(&on[on.len() - 5..], [Item::Subtitles, Item::SubtitleSize, Item::SubtitleBox, Item::Reset, Item::Close]);
+        for it in [Item::SubtitleSize, Item::SubtitleBox, Item::DimUsedCommands] {
+            select(&mut sc, &s, it);
+            assert!(sc.press(Press::Right, &mut s).changed);
+        }
+        assert_eq!(sc.value(Item::SubtitleSize, &s), "Large");
+        let back = Settings::parse(&s.to_text());
+        assert!(back.large_subtitles && back.subtitle_box && !back.dim_used_commands);
+        select(&mut sc, &s, Item::Reset);
+        sc.press(Press::Confirm, &mut s);
+        assert!(!s.large_subtitles && !s.subtitle_box && s.dim_used_commands);
     }
 
     #[test]

@@ -24,6 +24,16 @@ Only one of the overlays is resident at a time. `$D832` is the file-name table u
 Ghidra exports under-report: `functions.idx.txt` shows 270 sub functions while SUBCODE alone has 487 `rts`, because
 code reached through word-offset jump tables isn't discovered. Use oracle coverage to seed more.
 
+## Scene pictures on the disc
+`examples/scene_decode.rs` decodes the pictures in the window above the text straight from the `DATA_*.BIN` files,
+without running the game, and matches the screen pixel for pixel (planes, and sprites that start visible). The file
+loads at `$28000`; the long at +4 points at the scene table (word offsets to records, `$F68E`). A record is
+`type, length, data` entries up to a byte >= `$80` (`$F6A6`): 0 palette script (`$E41A`; colours stored plain, offset
+`$20` is lines 1-3), 1 graphics list (`long src, word delay, word VRAM`; src is a length word then the LZ stream that
+`$F348` and `$FF1996` both unpack; `$C000` plane B, `$E000` plane A), 2 sprite objects (`$F708`). H32, 32x32 planes,
+window x 32..223, y 8..135. The title art is DATA_D2 scene 0, plane A; the Konami logo is in the system area.
+Records that rely on scrolling or on graphics already in VRAM don't come out right on their own.
+
 ## Hardware behaviour the game depends on
 - V-INT must arrive about 112 main cycles after the vblank status flag rises. `$FF2D34` polls the flag while nested
   V-INTs are possible; if flag and interrupt coincide, the poll never sees it and the game hangs.

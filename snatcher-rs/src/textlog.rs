@@ -23,6 +23,8 @@ const WHITE: u32 = 0x00FF_FFFF;
 const YELLOW: u32 = 0x00FF_FF00;
 const PINK: u32 = 0x00FF_6D91;
 const GREY: u32 = 0x0088_8888;
+/// lines that were spoken rather than printed, from the subtitles
+const SPOKEN: u32 = 0x0080_C8FF;
 
 /// The game's font: 96 glyphs of 8 bytes from code $20 (table at $14B7C), and their widths (table at $14EAC).
 #[derive(Clone)]
@@ -65,6 +67,47 @@ impl Font {
             self.glyph_on(canvas, bw, bh, x as i32, y, b, colour);
             x += self.widths[(b.wrapping_sub(0x20) as usize).min(95)] as usize;
         }
+    }
+
+    /// Text at (x, y) on any buffer, each glyph pixel drawn as a `scale` x `scale` block.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_scaled(&self, canvas: &mut [u32], bw: usize, bh: usize, mut x: usize, y: usize, s: &str, colour: u32, scale: usize) {
+        if scale <= 1 {
+            self.text_on(canvas, bw, bh, x, y, s, colour);
+            return;
+        }
+        for b in s.bytes() {
+            if (0x20..0x80).contains(&b) {
+                let g = &self.bitmaps[(b as usize - 0x20) * 8..][..8];
+                for (row, bits) in g.iter().enumerate() {
+                    for col in 0..8 {
+                        if bits & (0x80 >> col) == 0 {
+                            continue;
+                        }
+                        for dy in 0..scale {
+                            for dx in 0..scale {
+                                let (px, py) = (x + col * scale + dx, y + row * scale + dy);
+                                if px < bw && py < bh {
+                                    canvas[py * bw + px] = colour;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            x += self.widths[(b.wrapping_sub(0x20) as usize).min(95)] as usize * scale;
+        }
+    }
+
+    /// A character's 8 rows of pixels (leftmost the top bit) and how far it advances.
+    pub fn bitmap(&self, c: char) -> Option<([u8; 8], usize)> {
+        let i = (c as usize).checked_sub(0x20).filter(|&i| i < 96)?;
+        Some((self.bitmaps[i * 8..i * 8 + 8].try_into().ok()?, self.widths[i] as usize))
+    }
+
+    /// A blank font of fixed widths, for tests elsewhere.
+    pub fn for_tests(width: u8) -> Font {
+        Font { bitmaps: vec![0xFF; 96 * 8], widths: vec![width; 96] }
     }
 
     /// How wide `s` is drawn, in pixels.
@@ -160,6 +203,49 @@ impl TextLog {
         }
     }
 
+    /// A line that was spoken, from the subtitles, as a page of its own, set out as the game sets out its own pages' text
+    /// (from x 24) in a colour of its own.
+    pub fn add_spoken(&mut self, text: &str) {
+        let Some(font) = &self.font else { return };
+        let place = |s: &str, x0: usize| {
+            let mut x = x0;
+            s.bytes()
+                .map(|b| {
+                    let at = x.min(255) as u8;
+                    x += font.widths[(b.wrapping_sub(0x20) as usize).min(95)] as usize;
+                    (b, at)
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut page = Vec::new();
+        let mut y = 0u8;
+        let width = VIEW_W - 24 - 2 * LEFT as usize;
+        let mut row = String::new();
+        let mut rows = Vec::new();
+        for word in text.split_whitespace() {
+            let next = if row.is_empty() { word.to_string() } else { format!("{} {}", row, word) };
+            if font.width(&next) > width && !row.is_empty() {
+                rows.push(std::mem::replace(&mut row, word.to_string()));
+            } else {
+                row = next;
+            }
+        }
+        if !row.is_empty() {
+            rows.push(row);
+        }
+        for r in rows {
+            page.push(Line { y, colour: 5, glyphs: place(&r, 24) });
+            y = y.saturating_add(9);
+        }
+        if page.is_empty() {
+            return;
+        }
+        self.pages.push_back(page);
+        if self.pages.len() > MAX_PAGES {
+            self.pages.pop_front();
+        }
+    }
+
     /// Everything to show, oldest first: each page's rows, then an empty row. `None` is an empty row.
     pub fn rows(&self) -> Vec<Option<&Line>> {
         let mut rows = Vec::new();
@@ -198,6 +284,7 @@ impl TextLog {
                 let colour = match line.colour {
                     2 => YELLOW,
                     3 => PINK,
+                    5 => SPOKEN,
                     _ => WHITE,
                 };
                 for &(code, x) in &line.glyphs {
@@ -257,6 +344,21 @@ mod tests {
         assert_eq!(texts(&log), ["Metal Gear", "We've arrived at the abandoned", "factory.", "", "Gillian", "...you really going in there?"]);
         assert_eq!(log.rows()[0].unwrap().colour, 2);
         assert_eq!(log.rows()[1].unwrap().colour, 1);
+    }
+
+    #[test]
+    fn spoken_lines_go_in_as_pages_of_their_own() {
+        let mut log = TextLog { font: Some(Font { bitmaps: vec![0; 96 * 8], widths: vec![6; 96] }), ..Default::default() };
+        say(&mut log, "A", &["Printed."]);
+        log.feed(TextEvent::Clear);
+        log.add_spoken("Spoken out loud.");
+        log.add_spoken("Another.");
+        assert_eq!(texts(&log), ["A", "Printed.", "", "Spoken out loud.", "", "Another."]);
+        let rows = log.rows();
+        assert_eq!((rows[3].unwrap().colour, rows[3].unwrap().glyphs[0].1), (5, 24));
+        // long lines wrap within the view
+        log.add_spoken(&"word ".repeat(40));
+        assert!(log.rows().len() > 9);
     }
 
     #[test]

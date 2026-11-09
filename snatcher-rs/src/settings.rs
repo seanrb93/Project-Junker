@@ -10,6 +10,29 @@ pub enum Scale {
     Stretch,
 }
 
+/// What fills the window beside a 4:3 picture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Border {
+    /// black
+    Off,
+    /// the Snatcher blueprint with the logo (see `borders`)
+    Blueprint,
+    /// pictures supplied next to the `.cue` (see `borders::cover`)
+    Cover,
+    /// a picture of the cast supplied next to the `.cue` (see `borders::characters`)
+    Characters,
+    /// Jamie, from the disc (see `borders::jamie`)
+    Jamie,
+    /// Mika, from the disc (see `borders::mika`)
+    Mika,
+    /// Katrina, from the disc (see `borders::katrina`)
+    Katrina,
+    /// a poster supplied next to the `.cue` (see `borders::poster`)
+    Poster,
+    /// Metal Gear Mk-II, from the disc (see `borders::metal_gear`)
+    MetalGear,
+}
+
 /// What the CRT filter's console is plugged into the TV with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cable {
@@ -75,10 +98,14 @@ pub enum Action {
     FastForward,
     Settings,
     Pause,
+    Hints,
 }
 
-pub const ACTIONS: [Action; 12] =
-    [Action::Up, Action::Down, Action::Left, Action::Right, Action::Select, Action::Cancel, Action::Blaster, Action::Start, Action::Pause, Action::Log, Action::FastForward, Action::Settings];
+/// How many actions there are.
+pub const N_ACTIONS: usize = 13;
+
+pub const ACTIONS: [Action; N_ACTIONS] =
+    [Action::Up, Action::Down, Action::Left, Action::Right, Action::Select, Action::Cancel, Action::Blaster, Action::Start, Action::Pause, Action::Log, Action::Hints, Action::FastForward, Action::Settings];
 
 impl Action {
     pub fn index(self) -> usize {
@@ -101,6 +128,7 @@ impl Action {
             Action::FastForward => "Fast-forward",
             Action::Settings => "Settings",
             Action::Pause => "Pause",
+            Action::Hints => "Hints",
         }
     }
     fn ini_name(self) -> &'static str {
@@ -117,15 +145,17 @@ impl Action {
             Action::FastForward => "fast_forward",
             Action::Settings => "settings",
             Action::Pause => "pause",
+            Action::Hints => "hints",
         }
     }
 }
 
 /// In `Action` order.
-pub const DEFAULT_KEYS: [&str; 12] = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyX", "KeyC", "KeyZ", "Enter", "KeyL", "Tab", "F1", "KeyP"];
-pub const DEFAULT_PADS: [&str; 12] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "South", "West", "Start", "LeftShoulder", "RightTrigger", "Back", "Start"];
+pub const DEFAULT_KEYS: [&str; N_ACTIONS] = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyX", "KeyC", "KeyZ", "Enter", "KeyL", "Tab", "F1", "KeyP", "KeyH"];
+pub const DEFAULT_PADS: [&str; N_ACTIONS] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "South", "West", "Start", "LeftShoulder", "RightTrigger", "Back", "Start", "RightShoulder"];
 /// The defaults before `pad_layout = 2`. A file with exactly these, and no `pad_layout`, never chose them, so it gets the new ones.
-const FIRST_DEFAULT_PADS: [&str; 12] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "West", "South", "Start", "Back", "RightTrigger", "None", "Start"];
+/// (Hints came later: its default is there for the comparison.)
+const FIRST_DEFAULT_PADS: [&str; N_ACTIONS] = ["DpadUp", "DpadDown", "DpadLeft", "DpadRight", "East", "West", "South", "Start", "Back", "RightTrigger", "None", "Start", "RightShoulder"];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
@@ -136,6 +166,8 @@ pub struct Settings {
     pub follow_display: bool,
     // picture
     pub scale: Scale,
+    /// what goes in place of black bars round the picture
+    pub border: Border,
     pub filter: Filter,
     /// percent
     pub brightness: u32,
@@ -161,9 +193,15 @@ pub struct Settings {
     pub rumble: bool,
     /// lines for the voices, from subtitles.tsv beside the disc image
     pub subtitles: bool,
+    /// subtitles at twice the size
+    pub large_subtitles: bool,
+    /// a dark box behind them
+    pub subtitle_box: bool,
+    /// menu items that have nothing new to say are dimmed
+    pub dim_used_commands: bool,
     // controls, in `Action` order
-    pub keys: [String; 12],
-    pub pads: [String; 12],
+    pub keys: [String; N_ACTIONS],
+    pub pads: [String; N_ACTIONS],
 }
 
 impl Default for Settings {
@@ -174,6 +212,7 @@ impl Default for Settings {
             fast_forward_speed: 8,
             follow_display: true,
             scale: Scale::Fit,
+            border: Border::Off,
             filter: Filter::None,
             brightness: 100,
             scanlines: 55,
@@ -192,9 +231,26 @@ impl Default for Settings {
             mouse_aim: false,
             rumble: true,
             subtitles: false,
+            large_subtitles: false,
+            subtitle_box: false,
+            dim_used_commands: true,
             keys: DEFAULT_KEYS.map(String::from),
             pads: DEFAULT_PADS.map(String::from),
         }
+    }
+}
+
+fn border_name(b: Border) -> &'static str {
+    match b {
+        Border::Off => "off",
+        Border::Blueprint => "blueprint",
+        Border::Cover => "cover",
+        Border::Characters => "characters",
+        Border::Jamie => "jamie",
+        Border::Mika => "mika",
+        Border::Katrina => "katrina",
+        Border::Poster => "poster",
+        Border::MetalGear => "metal_gear",
     }
 }
 
@@ -256,6 +312,19 @@ impl Settings {
                 "pause_on_focus_loss" => s.pause_on_focus_loss = v.parse().unwrap_or(s.pause_on_focus_loss),
                 "fast_forward_speed" => s.fast_forward_speed = num(s.fast_forward_speed, 2, 32),
                 "follow_display" => s.follow_display = v.parse().unwrap_or(s.follow_display),
+                "border" => {
+                    s.border = match v {
+                        "blueprint" => Border::Blueprint,
+                        "cover" => Border::Cover,
+                        "characters" => Border::Characters,
+                        "jamie" => Border::Jamie,
+                        "mika" => Border::Mika,
+                        "katrina" => Border::Katrina,
+                        "poster" => Border::Poster,
+                        "metal_gear" => Border::MetalGear,
+                        _ => Border::Off,
+                    }
+                }
                 "scale" => {
                     s.scale = match v {
                         "stretch" => Scale::Stretch,
@@ -266,7 +335,8 @@ impl Settings {
                 }
                 "filter" => {
                     s.filter = match v {
-                        "smooth" => Filter::Smooth,
+                        // there was a pixel art filter once, smooth with the edges rounded off first
+                        "smooth" | "pixel_art" => Filter::Smooth,
                         "scanlines" => Filter::Scanlines,
                         "crt" => Filter::Crt,
                         "none" => Filter::None,
@@ -297,6 +367,9 @@ impl Settings {
                 "auto_save_slot" => s.auto_save_slot = num(s.auto_save_slot, 0, 4),
                 "rumble" => s.rumble = v.parse().unwrap_or(s.rumble),
                 "subtitles" => s.subtitles = v.parse().unwrap_or(s.subtitles),
+                "large_subtitles" => s.large_subtitles = v.parse().unwrap_or(s.large_subtitles),
+                "subtitle_box" => s.subtitle_box = v.parse().unwrap_or(s.subtitle_box),
+                "dim_used_commands" => s.dim_used_commands = v.parse().unwrap_or(s.dim_used_commands),
                 "auto_advance" => {
                     s.auto_advance = match v {
                         "off" => AutoAdvance::Off,
@@ -347,10 +420,10 @@ impl Settings {
         o += &format!("fast_forward_speed = {}\n", self.fast_forward_speed);
         o += "# Follow the display's refresh when it's a multiple of the game's 59.92 Hz, such as 60, 120 or 240 Hz.\n";
         o += &format!("follow_display = {}\n\n", self.follow_display);
-        o += &format!("scale = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\n\n", scale_name(self.scale), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen);
+        o += &format!("scale = {}\nborder = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\n\n", scale_name(self.scale), border_name(self.border), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen);
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
-        o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\nmouse_aim = {}\nrumble = {}\nsubtitles = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble, self.subtitles);
+        o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\nmouse_aim = {}\nrumble = {}\nsubtitles = {}\nlarge_subtitles = {}\nsubtitle_box = {}\ndim_used_commands = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble, self.subtitles, self.large_subtitles, self.subtitle_box, self.dim_used_commands);
         for a in ACTIONS {
             o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
         }

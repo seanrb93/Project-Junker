@@ -42,6 +42,10 @@ struct Out {
     sub_tracker: snatcher::subtitles::Tracker,
     sub_shown: Option<String>,
     subs_cd: Option<snatcher::subtitles::CdTranscript>,
+    hints: snatcher::menu_hints::MenuHints,
+    hints_said: String,
+    last_spoken: Option<(u8, u32, u64)>,
+    save_places: [Option<u16>; 4],
     cd_pos: Option<(u8, f32)>,
 }
 
@@ -156,20 +160,26 @@ impl Host for Out {
         // SUBS=<transcript>: the subtitles drawn into the snapshots, and each one logged as it's shown
         let mut composed: Option<Vec<u32>> = None;
         if let (true, Some(font)) = (self.subs.is_some() || self.subs_cd.is_some(), &self.log.font) {
-            let clip = self.subs.as_ref().and_then(|t| self.sub_tracker.current(t)).map(|(s, p)| (s.to_string(), p, false));
+            let clip = self.subs.as_ref().and_then(|t| self.sub_tracker.current(t)).map(|l| (l, false));
             let cd = match (&self.subs_cd, self.cd_pos) {
-                (Some(t), Some((track, pos))) => t.at(track, pos).map(|(s, p)| (format!("[cd {}] {}", track, s), p, true)),
+                (Some(t), Some((track, pos))) => t.at(track, pos).map(|l| (l, true)),
                 _ => None,
             };
             let now = clip.or(cd);
+            // SUB_STYLE=large,box
+            let st = std::env::var("SUB_STYLE").unwrap_or_default();
+            let style = snatcher::subtitles::Style { scale: if st.contains("large") { 2 } else { 1 }, boxed: st.contains("box") };
             let mut c: Vec<u32> = (0..h).flat_map(|y| pixels[y * stride..y * stride + w].iter().copied()).collect();
+            snatcher::save_screen::draw(&mut c, w, h, font, &self.save_places);
+            if std::env::var("HINTS").is_ok() {
+                self.hints.draw(&mut c, w, h, font);
+            }
             snatcher::subtitles::raise_picture(&mut c, w, h);
             snatcher::subtitles::lift_portraits(&mut c, w, h);
-            let drawn = now.as_ref().is_some_and(|(s, p, any)| {
-                let s = s.strip_prefix("[cd ").and_then(|r| r.split_once("] ")).map_or(s.as_str(), |x| x.1);
-                if *any { snatcher::subtitles::draw_anywhere(&mut c, w, h, font, s, *p) } else { snatcher::subtitles::draw(&mut c, w, h, font, s, *p) }
+            let drawn = now.as_ref().is_some_and(|(l, any)| {
+                if *any { snatcher::subtitles::draw_anywhere(&mut c, w, h, font, l, &style) } else { snatcher::subtitles::draw(&mut c, w, h, font, l, &style) }
             });
-            let now = now.map(|(s, p, _)| (s, p));
+            let now = now.map(|(l, any)| (if any { format!("[cd] {}", l.text) } else { l.text.to_string() }, l.progress));
             let shown = now.filter(|_| drawn).map(|n| n.0);
             if shown != self.sub_shown {
                 println!("{} subtitle {:?}", self.frame, shown.as_deref().map(|s| &s[..s.len().min(60)]));
@@ -226,9 +236,46 @@ impl Host for Out {
         }
     }
     fn inspect(&mut self, m: &mut Machine) {
+        if std::env::var("HINTS").is_ok() {
+            m.text_capture = true;
+            self.hints.observe(&m.prg_ram);
+            for e in m.text_events.iter() {
+                self.hints.feed(e);
+            }
+            if std::env::var("TEXTLOG").is_err() {
+                m.text_events.clear();
+            }
+            if std::env::var("HINTS").as_deref() == Ok("log") {
+                let d = self.hints.describe();
+                if d != self.hints_said {
+                    println!("{} hints {}", self.frame, d);
+                    self.hints_said = d;
+                }
+            }
+            if self.log.font.is_none() {
+                self.log.font = Some(snatcher::textlog::Font::from_machine(m));
+            }
+        }
+        self.save_places = snatcher::save_screen::places(&m.brm);
         if self.subs.is_some() || self.subs_cd.is_some() {
             self.sub_tracker.observe(&m.prg_ram);
             self.cd_pos = snatcher::subtitles::cd_position(&m.cd);
+            // spoken lines into the dialogue log, as the game window does
+            let clip = self.subs.as_ref().and_then(|t| self.sub_tracker.current(t));
+            let cd = match (&self.subs_cd, self.cd_pos) {
+                (Some(t), Some((track, pos))) => t.at(track, pos),
+                _ => None,
+            };
+            if let Some(line) = clip.or(cd) {
+                if self.last_spoken != Some(line.key) {
+                    self.last_spoken = Some(line.key);
+                    let tx = line.text.to_string();
+                    if self.log.font.is_none() {
+                        self.log.font = Some(snatcher::textlog::Font::from_machine(m));
+                    }
+                    self.log.add_spoken(&tx);
+                }
+            }
             if self.log.font.is_none() {
                 self.log.font = Some(snatcher::textlog::Font::from_machine(m));
             }
@@ -439,7 +486,7 @@ fn main() {
             }
         }
     }
-    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), gun_prev: Default::default(), title_test: std::env::var("TITLE_TEST").is_ok(), title: Default::default(), title_prev: (false, false, 0), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), settings_view: std::env::var("SETTINGS_VIEW").ok().and_then(|v| v.parse().ok()), title_shot: false, backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), auto_mark: None, voice: 0, snd: 0, text_state: Default::default(), shoot_state: Default::default(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())), subs: std::env::var("SUBS").ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| snatcher::subtitles::Transcript::parse(&s)), sub_tracker: Default::default(), sub_shown: None, subs_cd: std::env::var("SUBS_CD").or_else(|_| std::env::var("SUBS")).ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| snatcher::subtitles::CdTranscript::parse(&s)), cd_pos: None };
+    let out = Out { frame: 0, frames: a[2].parse().unwrap(), snap: a.get(4).and_then(|v| v.parse().ok()).unwrap_or(0), dir, wav: Vec::new(), script, started: std::time::Instant::now(), snaps: std::env::var("SNAPS").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }), hashes: std::env::var("HASHES").ok().map(|_| Vec::new()), prev: [vec![0; 320 * 224], vec![0; 320 * 224]], log: Default::default(), gun_prev: Default::default(), title_test: std::env::var("TITLE_TEST").is_ok(), title: Default::default(), title_prev: (false, false, 0), log_view: std::env::var("LOG_VIEW").ok().and_then(|v| v.parse().ok()), settings_view: std::env::var("SETTINGS_VIEW").ok().and_then(|v| v.parse().ok()), title_shot: false, backlog: [0; 4], cdlog: std::env::var("CDLOG").is_ok(), pace: std::env::var("PACE").is_ok(), pace_prev: Vec::new(), auto_mark: None, voice: 0, snd: 0, text_state: Default::default(), shoot_state: Default::default(), ymlog: std::env::var("YMLOG").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap())), subs: std::env::var("SUBS").ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| snatcher::subtitles::Transcript::parse(&s)), sub_tracker: Default::default(), sub_shown: None, subs_cd: std::env::var("SUBS_CD").or_else(|_| std::env::var("SUBS")).ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| snatcher::subtitles::CdTranscript::parse(&s)), cd_pos: None, hints: Default::default(), hints_said: String::new(), last_spoken: None, save_places: [None; 4] };
     let mut m = Machine::new(Some(Disc::open(Path::new(&a[1])).unwrap()));
     if let Some(v) = std::env::var("LOAD_SPEED").ok().and_then(|v| v.parse().ok()) {
         m.cd.load_speed = v;

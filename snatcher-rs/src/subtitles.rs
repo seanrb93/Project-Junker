@@ -34,6 +34,15 @@ pub struct Line {
     pub text: String,
 }
 
+/// A line being spoken now: its text, how far through it is (0 to 1), and what tells it apart from any other time a line
+/// is spoken, so the dialogue log takes it once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spoken<'a> {
+    pub text: &'a str,
+    pub progress: f32,
+    pub key: (u8, u32, u64),
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Transcript {
     lines: HashMap<u16, Line>,
@@ -45,8 +54,8 @@ fn text_column(header: Option<&str>) -> Option<usize> {
 }
 
 /// The one file for both kinds of line: columns headed `source` (voice or cd), `number` (the clip, or the CD track),
-/// `from` and `to` (seconds: 0 and the clip's length for a voice clip, or the time into the CD track) and `text`. Gives the
-/// rows of the given source as (number, from, to, text).
+/// `from` and `to` (seconds: 0 and the clip's length for a voice clip, or the time into the CD track) and `text`. Gives
+/// the rows of the given source as (number, from, to, text).
 fn combined<'a>(s: &'a str, source: &str) -> Option<Vec<(u32, f32, f32, &'a str)>> {
     let head: Vec<String> = s.lines().next()?.split('\t').map(|c| c.trim().to_ascii_lowercase()).collect();
     let col = |name: &str| head.iter().position(|c| c == name);
@@ -107,15 +116,23 @@ impl Transcript {
     }
 }
 
+/// One line of a CD track.
+#[derive(Clone, Debug, PartialEq)]
+struct CdLine {
+    start: f32,
+    end: f32,
+    text: String,
+}
+
 /// Lines for the CD audio tracks, by track, each with its start and end in seconds.
 #[derive(Default, Clone, Debug)]
 pub struct CdTranscript {
-    tracks: HashMap<u8, Vec<(f32, f32, String)>>,
+    tracks: HashMap<u8, Vec<CdLine>>,
 }
 
 impl CdTranscript {
     pub fn parse(s: &str) -> CdTranscript {
-        let mut tracks: HashMap<u8, Vec<(f32, f32, String)>> = HashMap::new();
+        let mut tracks: HashMap<u8, Vec<CdLine>> = HashMap::new();
         let at = text_column(s.lines().next());
         let rows: Vec<(u32, f32, f32, &str)> = match combined(s, "cd") {
             Some(r) => r,
@@ -137,11 +154,11 @@ impl CdTranscript {
         for (track, start, end, text) in rows {
             let text = clean(text);
             if let (Ok(track), false, true) = (u8::try_from(track), text.is_empty(), end > start) {
-                tracks.entry(track).or_default().push((start, end, text));
+                tracks.entry(track).or_default().push(CdLine { start, end, text });
             }
         }
         for v in tracks.values_mut() {
-            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v.sort_by(|a, b| a.start.total_cmp(&b.start));
         }
         CdTranscript { tracks }
     }
@@ -150,12 +167,16 @@ impl CdTranscript {
         self.tracks.is_empty()
     }
 
-    /// The line at `pos` seconds into `track`, and how far through it is.
-    pub fn at(&self, track: u8, pos: f32) -> Option<(&str, f32)> {
+    /// The line at `pos` seconds into `track`.
+    pub fn at(&self, track: u8, pos: f32) -> Option<Spoken<'_>> {
         let lines = self.tracks.get(&track)?;
         let linger = LINGER_FRAMES as f32 / 60.0;
-        let (start, end, text) = lines.iter().rev().find(|l| l.0 <= pos && pos < l.1 + linger)?;
-        Some((text, ((pos - start) / (end - start)).clamp(0.0, 1.0)))
+        let (i, l) = lines.iter().enumerate().rev().find(|(_, l)| l.start <= pos && pos < l.end + linger)?;
+        Some(Spoken {
+            text: &l.text,
+            progress: ((pos - l.start) / (l.end - l.start)).clamp(0.0, 1.0),
+            key: (1, track as u32, i as u64),
+        })
     }
 }
 
@@ -215,6 +236,8 @@ impl<T: Load> TranscriptFile<T> {
 pub struct Tracker {
     queued: bool,
     now: Option<(u16, u32)>,
+    /// counts the clips started, to tell one playing of a clip from the next
+    started: u64,
 }
 
 /// Shown this much longer than the clip, to finish reading.
@@ -235,6 +258,7 @@ impl Tracker {
             if self.queued {
                 self.queued = false;
                 self.now = Some((u16::from_be_bytes([prg[0x7F84C], prg[0x7F84D]]), 0));
+                self.started += 1;
             }
         } else {
             self.queued = false;
@@ -242,15 +266,15 @@ impl Tracker {
         }
     }
 
-    /// The line to show and how far through the clip it is, from 0 to 1.
-    pub fn current<'a>(&self, t: &'a Transcript) -> Option<(&'a str, f32)> {
+    /// The line to show.
+    pub fn current<'a>(&self, t: &'a Transcript) -> Option<Spoken<'a>> {
         let (clip, f) = self.now?;
         let line = t.get(clip)?;
         let frames = (line.seconds * 60.0).max(1.0);
         if f as f32 >= frames + LINGER_FRAMES as f32 {
             return None;
         }
-        Some((&line.text, (f as f32 / frames).min(1.0)))
+        Some(Spoken { text: &line.text, progress: (f as f32 / frames).min(1.0), key: (0, clip as u32, self.started) })
     }
 }
 
@@ -278,6 +302,9 @@ const WHITE: u32 = 0x00FF_FFFF;
 const PORTRAIT_FILL: usize = 40;
 /// Columns this close to a portrait's are its edge, however little they hold.
 const PORTRAIT_EDGE: usize = 3;
+/// Portraits are 64 columns wide: a narrower run of full columns is something else, such as the first letters of a long
+/// menu with the cursor's bar across them.
+const PORTRAIT_MIN_WIDTH: usize = 24;
 
 fn lit(p: u32) -> bool {
     p & 0x00FF_FFFF != 0
@@ -309,6 +336,7 @@ fn portraits(fill: &[usize]) -> Vec<(usize, usize)> {
             }
         }
     }
+    runs.retain(|&(a, b)| b + 1 - a >= PORTRAIT_MIN_WIDTH);
     runs
 }
 
@@ -390,13 +418,13 @@ fn free_area(pixels: &[u32], w: usize, h: usize, stride: usize) -> Option<Area> 
     (rows > 0).then_some(Area { left: 16, right: w.saturating_sub(16), top, rows: rows.min(MAX_ROWS) })
 }
 
-/// The text broken into rows no wider than `width`.
-fn wrap(font: &Font, text: &str, width: usize) -> Vec<String> {
+/// The text broken into rows no wider than `width`, at `scale`.
+fn wrap(font: &Font, text: &str, width: usize, scale: usize) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
     for word in text.split(' ') {
         let try_row = if row.is_empty() { word.to_string() } else { format!("{} {}", row, word) };
-        if font.width(&try_row) <= width || row.is_empty() {
+        if font.width(&try_row) * scale <= width || row.is_empty() {
             row = try_row;
         } else {
             rows.push(std::mem::take(&mut row));
@@ -423,38 +451,68 @@ fn page(rows: &[String], per_page: usize, progress: f32) -> &[String] {
     pages.last().copied().unwrap_or(&[])
 }
 
+/// How subtitles look: the size of the letters (1 or 2), and a dark box behind them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub scale: usize,
+    pub boxed: bool,
+}
+
+impl Default for Style {
+    fn default() -> Style {
+        Style { scale: 1, boxed: false }
+    }
+}
+
+/// Writes the line's current page into `a`.
+fn put(frame: &mut [u32], w: usize, h: usize, font: &Font, line: &Spoken, style: &Style, a: Area) {
+    let scale = style.scale.max(1);
+    let row_h = ROW_H * scale;
+    // the area's rows were counted at the normal size
+    let room = a.rows * ROW_H;
+    let per_page = ((room + row_h - 8 * scale) / row_h).max(1);
+    let rows = wrap(font, line.text, a.right - a.left, scale);
+    let shown = page(&rows, per_page, line.progress);
+    if style.boxed {
+        let wide = shown.iter().map(|r| font.width(r) * scale).max().unwrap_or(0);
+        let (x0, x1) = (a.left.saturating_sub(3), (a.left + wide + 3).min(w));
+        let (y0, y1) = (a.top.saturating_sub(2), (a.top + (shown.len() - 1) * row_h + 8 * scale + 2).min(h));
+        for y in y0..y1 {
+            frame[y * w + x0..y * w + x1].fill(0);
+        }
+    }
+    for (i, row) in shown.iter().enumerate() {
+        font.text_scaled(frame, w, h, a.left, a.top + i * row_h, row, WHITE, scale);
+    }
+}
+
 /// Draws the line on the picture being shown (packed, `w` x `h`) where it's free. Call `lift_portraits` first.
-pub fn draw(frame: &mut [u32], w: usize, h: usize, font: &Font, text: &str, progress: f32) -> bool {
+pub fn draw(frame: &mut [u32], w: usize, h: usize, font: &Font, line: &Spoken, style: &Style) -> bool {
     let Some(a) = free_area(frame, w, h, w) else {
         return false;
     };
-    let rows = wrap(font, text, a.right - a.left);
-    for (i, row) in page(&rows, a.rows, progress).iter().enumerate() {
-        font.text_on(frame, w, h, a.left, a.top + i * ROW_H, row, WHITE);
-    }
+    put(frame, w, h, font, line, style, a);
     true
 }
 
 /// For the CD tracks' speech, where the game puts up no text of its own: the free part of the text area if there is
 /// one, else the rows below the picture, else one row on a black strip along the bottom.
-pub fn draw_anywhere(frame: &mut [u32], w: usize, h: usize, font: &Font, text: &str, progress: f32) -> bool {
-    if draw(frame, w, h, font, text, progress) {
+pub fn draw_anywhere(frame: &mut [u32], w: usize, h: usize, font: &Font, line: &Spoken, style: &Style) -> bool {
+    if draw(frame, w, h, font, line, style) {
         return true;
     }
+    let scale = style.scale.max(1);
     let lowest = (0..h).rev().find(|&y| frame[y * w..(y + 1) * w].iter().any(|&p| lit(p))).unwrap_or(0);
     let top = lowest + 3;
     let rows = (h.saturating_sub(top) + ROW_H - 8) / ROW_H;
-    let a = if rows > 0 && top < h {
+    let a = if top + 8 * scale <= h && rows > 0 {
         Area { left: 16, right: w.saturating_sub(16), top, rows: rows.min(MAX_ROWS) }
     } else {
-        let top = h.saturating_sub(ROW_H);
+        let top = h.saturating_sub(8 * scale + 2);
         frame[top.saturating_sub(1) * w..].fill(0);
         Area { left: 16, right: w.saturating_sub(16), top, rows: 1 }
     };
-    let rows = wrap(font, text, a.right - a.left);
-    for (i, row) in page(&rows, a.rows, progress).iter().enumerate() {
-        font.text_on(frame, w, h, a.left, a.top + i * ROW_H, row, WHITE);
-    }
+    put(frame, w, h, font, line, style, a);
     true
 }
 
@@ -477,18 +535,21 @@ mod tests {
     #[test]
     fn cd_lines_by_track_and_time() {
         let t = CdTranscript::parse("track\tstart\tend\tx\ttext\n4\t10\t12\t-0.1\tLine two, here.\n4\t2\t4\t\tFirst\n3\t0\t1\t\tOther\n");
-        assert_eq!(t.at(4, 1.0), None);
-        assert_eq!(t.at(4, 3.0), Some(("First", 0.5)));
-        assert_eq!(t.at(4, 11.0), Some(("Line two, here.", 0.5)));
-        assert_eq!(t.at(4, 12.2).map(|l| l.0), Some("Line two, here."));
-        assert_eq!(t.at(4, 13.0), None);
-        assert_eq!(t.at(5, 3.0), None);
+        let at = |tr: u8, p: f32| t.at(tr, p).map(|l| (l.text, l.progress));
+        assert_eq!(at(4, 1.0), None);
+        assert_eq!(at(4, 3.0), Some(("First", 0.5)));
+        assert_eq!(at(4, 11.0), Some(("Line two, here.", 0.5)));
+        assert_eq!(at(4, 12.2).map(|l| l.0), Some("Line two, here."));
+        assert_eq!(at(4, 13.0), None);
+        assert_eq!(at(5, 3.0), None);
+        // each line is told apart from the others
+        assert_ne!(t.at(4, 3.0).unwrap().key, t.at(4, 11.0).unwrap().key);
     }
 
     #[test]
     fn text_column_found_by_name_with_extra_columns_after() {
         let t = CdTranscript::parse("track\tstart\tend\tx\ttext\t  \r\n4\t1\t3\t-0.1\tLine three!\t\r\n");
-        assert_eq!(t.at(4, 2.0), Some(("Line three!", 0.5)));
+        assert_eq!(t.at(4, 2.0).map(|l| (l.text, l.progress)), Some(("Line three!", 0.5)));
         let v = Transcript::parse("clip\tseconds\tx\ttext\textra\r\n608\t2\t-0.1\tHello\t\r\n");
         assert_eq!(v.get(608).map(|l| l.text.as_str()), Some("Hello"));
         // no header naming it: the last column, as before
@@ -504,7 +565,7 @@ mod tests {
         assert_eq!(v.get(77), Some(&Line { seconds: 3.5, text: "Line five.".into() }));
         assert_eq!(v.get(78).map(|l| l.seconds), Some(3.3));
         let c = CdTranscript::parse(s);
-        assert_eq!(c.at(3, 40.0).map(|l| l.0), Some("Line four."));
+        assert_eq!(c.at(3, 40.0).map(|l| l.text), Some("Line four."));
         assert_eq!(c.at(3, 45.0), None);
         assert_eq!(c.at(77, 1.0), None);
     }
@@ -520,11 +581,13 @@ mod tests {
         assert_eq!(tr.current(&t), None);
         m[0x1511E] = 2;
         tr.observe(&m);
-        assert_eq!(tr.current(&t), Some(("Hello", 0.0)));
+        let cur = |tr: &Tracker| tr.current(&t).map(|l| (l.text, l.progress));
+        assert_eq!(cur(&tr), Some(("Hello", 0.0)));
+        let first = tr.current(&t).unwrap().key;
         for _ in 0..30 {
             tr.observe(&m);
         }
-        assert_eq!(tr.current(&t), Some(("Hello", 0.5)));
+        assert_eq!(cur(&tr), Some(("Hello", 0.5)));
         // the driver keeps bit 1 after the end: the line goes by its length
         for _ in 0..60 {
             tr.observe(&m);
@@ -535,7 +598,9 @@ mod tests {
         tr.observe(&m);
         m[0x1511E] = 2;
         tr.observe(&m);
-        assert_eq!(tr.current(&t).map(|c| c.0), Some("Hello"));
+        assert_eq!(tr.current(&t).map(|c| c.text), Some("Hello"));
+        // a second playing of the same clip is a different line for the log
+        assert_ne!(tr.current(&t).unwrap().key, first);
         // cut off by the next one
         m[0x7F84C..0x7F84E].copy_from_slice(&609u16.to_be_bytes());
         m[0x1511E] = 1;
@@ -543,7 +608,7 @@ mod tests {
         assert_eq!(tr.current(&t), None);
         m[0x1511E] = 2;
         tr.observe(&m);
-        assert_eq!(tr.current(&t).map(|c| c.0), Some("Again"));
+        assert_eq!(tr.current(&t).map(|c| c.text), Some("Again"));
         // stopped
         m[0x1511E] = 0;
         tr.observe(&m);
@@ -628,5 +693,20 @@ mod tests {
         let before = px2.clone();
         lift_portraits(&mut px2, w, h);
         assert!(px2 == before);
+    }
+
+    #[test]
+    fn a_long_menus_first_letters_arent_a_portrait() {
+        let (w, h) = (256, 224);
+        let mut px = vec![0u32; w * h];
+        // eight columns lit down most of the text area, black above: the first letters of a menu, and the cursor's bar
+        for y in 151..205 {
+            px[y * w + 16..y * w + 24].fill(0x00FF_FF);
+        }
+        let before = px.clone();
+        lift_portraits(&mut px, w, h);
+        assert!(px == before);
+        // and it keeps the subtitles out, as text does
+        assert_eq!(free_area(&px, w, h, w), None);
     }
 }

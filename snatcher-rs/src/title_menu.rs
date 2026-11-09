@@ -9,6 +9,8 @@ use crate::hw::vdp::SpritePatch;
 use crate::hw::vdp_render::cram_rgb;
 
 const LEFT: usize = 88;
+/// Screen row of the menu's first line, NEW GAME.
+const FIRST_LINE: usize = 160;
 const ARROW_X: usize = 72;
 /// Video memory tiles of the words: three sprites each, four cells wide and two high.
 const CONTINUE_LIT: [usize; 3] = [0x1E, 0x26, 0x2E];
@@ -153,7 +155,7 @@ impl TitleMenu {
         // with saves the menu has two lines, and $7F78 says which; without, one
         self.has_saves = w(0x7898) == 1;
         self.game_on_new_game = !self.has_saves || w(0x7F78) == 3;
-        let line_y = if self.has_saves { 192 } else { 176 };
+        let line_y = if self.has_saves { FIRST_LINE + 32 } else { FIRST_LINE + 16 };
         let rgb = |c: u8| cram_rgb(m.vdp.cram[16 + c as usize], 0);
         let (word, width) = settings_word(&m.vdp.vram, self.on_settings);
         for (y, row) in word.iter().enumerate() {
@@ -230,6 +232,50 @@ impl TitleMenu {
             self.swallow |= fresh & (UP | DOWN);
         }
         (pad & !self.swallow, open)
+    }
+
+    /// The pad states, one a frame, for a click at `at` (screen x, y): Down until the cursor is on the line clicked, then
+    /// Start, each held two frames and let go for two, going through `filter` as a player's would. The lines, top
+    /// first, are NEW GAME, CONTINUE (with saves) and ours, 16 rows apart from row 160; Down goes down them and round
+    /// to the top. None when the menu isn't up or the click isn't on a line.
+    pub fn click_presses(&self, at: (u8, u8)) -> Option<Vec<u16>> {
+        let mut out = self.move_presses(self.hovered_line(at)?);
+        out.extend([START, START, 0, 0]);
+        Some(out)
+    }
+
+    /// The line the cursor is on, from the top.
+    pub fn cursor_line(&self) -> usize {
+        if self.on_settings {
+            self.lines() - 1
+        } else if self.has_saves && !self.game_on_new_game {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// The pad states, one a frame, that bring the cursor to line `to`: Down until it's there, round from the bottom,
+    /// each held two frames and let go for two.
+    pub fn move_presses(&self, to: usize) -> Vec<u16> {
+        let n = self.lines();
+        let mut out = Vec::new();
+        for _ in 0..(to + n - self.cursor_line()) % n {
+            out.extend([DOWN, DOWN, 0, 0]);
+        }
+        out
+    }
+
+    /// How many lines the menu has: NEW GAME, CONTINUE with saves, and ours.
+    fn lines(&self) -> usize {
+        if self.has_saves { 3 } else { 2 }
+    }
+
+    /// The line under the pointer at `at` (screen x, y), from the top, while the menu is up.
+    pub fn hovered_line(&self, at: (u8, u8)) -> Option<usize> {
+        let (x, y) = (at.0 as usize, at.1 as usize);
+        let n = self.lines();
+        (self.active && (ARROW_X..LEFT + 96).contains(&x) && (FIRST_LINE..FIRST_LINE + n * 16).contains(&y)).then(|| (y - FIRST_LINE) / 16)
     }
 
     /// Puts the line over a tightly packed picture.
@@ -333,6 +379,39 @@ mod tests {
         assert_eq!(t.filter(UP), (0, false));
         assert_eq!(t.filter(0), (0, false));
         assert_eq!(tap(&mut t, UP), (UP, false));
+    }
+
+    #[test]
+    fn a_click_moves_down_to_its_line_and_presses_start() {
+        let tap4 = |b: u16| [b, b, 0, 0];
+        // with saves, the cursor on CONTINUE: NEW GAME is round past ours, CONTINUE is where it is, ours is one down
+        let t = menu(true, false);
+        assert_eq!(t.click_presses((120, 165)).unwrap(), [tap4(DOWN), tap4(DOWN), tap4(START)].concat());
+        assert_eq!(t.click_presses((120, 180)).unwrap(), tap4(START).to_vec());
+        assert_eq!(t.click_presses((120, 200)).unwrap(), [tap4(DOWN), tap4(START)].concat());
+        // without saves, two lines; below them, or off to the side, nothing
+        let t = menu(false, true);
+        assert_eq!(t.click_presses((120, 180)).unwrap(), [tap4(DOWN), tap4(START)].concat());
+        assert_eq!(t.click_presses((120, 195)), None);
+        assert_eq!(t.click_presses((20, 165)), None);
+        assert_eq!(TitleMenu::default().click_presses((120, 165)), None);
+        // the presses do what they say through the filter: from CONTINUE, a click on ours opens the settings
+        let mut t = menu(true, false);
+        let opened = t.click_presses((120, 200)).unwrap().into_iter().any(|p| t.filter(p).1);
+        assert!(opened && t.on_settings);
+    }
+
+    #[test]
+    fn the_cursor_is_brought_to_the_line_under_the_pointer() {
+        let t = menu(true, false);
+        assert_eq!(t.cursor_line(), 1);
+        assert_eq!(t.hovered_line((120, 165)), Some(0));
+        // to NEW GAME, round past ours; to CONTINUE, nothing; to ours, one down
+        assert_eq!(t.move_presses(0), vec![DOWN, DOWN, 0, 0, DOWN, DOWN, 0, 0]);
+        assert!(t.move_presses(1).is_empty());
+        assert_eq!(t.move_presses(2), vec![DOWN, DOWN, 0, 0]);
+        assert_eq!(menu(false, true).hovered_line((120, 200)), None);
+        assert_eq!(TitleMenu::default().hovered_line((120, 165)), None);
     }
 
     #[test]
