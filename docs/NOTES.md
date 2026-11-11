@@ -3,7 +3,9 @@
 Facts here were checked against the disc, the code or the reference emulator unless marked *unverified*.
 
 ## Layout of this project
-- `Snatcher (USA).bin/.cue`: the user's disc image, read at runtime. The port ships no game data.
+- `game/` (ignored by git): where the game is played from: `snatcher.exe` copied from the build, the user's disc image
+  (`Snatcher (USA).bin/.cue`, read at runtime), saves, `snatcher.ini`, `subtitles.tsv`, `hints.tsv` and `borders/`.
+  The port ships no game data. Nothing of the user's is kept in `target/`, so `cargo clean` is safe.
 - `work/`: extracted files, memory images, Ghidra project and exports, reference captures (not source).
 - `snatcher-rs/src/hw/`: native hardware replacement (VDP, gate array, CD, backup RAM).
 - `snatcher-rs/examples/`: `headless.rs` (the game with no window, a scripted pad, frame and sound dumps) and

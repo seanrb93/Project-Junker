@@ -2,7 +2,7 @@
 
 A native Rust translation of the Sega CD game Snatcher (USA): the game's own code, rewritten routine by routine, with no CPU emulator and no BIOS. The console's video and sound chips are reimplemented in software. It uses your own disc image and ships no game data.
 
-Build: `cargo build --release`, then run `target/release/snatcher.exe "path/to/Snatcher (USA).cue"`, or put the exe next to the `.cue`.
+Build: `cargo build --release`, then run `target/release/snatcher.exe "path/to/Snatcher (USA).cue"`, or put the exe next to the `.cue`. Keep the game in a folder of its own, outside `target`: the exe, the disc image, and the files the game keeps beside the `.cue` (saves, `snatcher.ini`, `subtitles.tsv`, `hints.tsv`, `borders`). `cargo clean` empties `target`, and anything kept there goes with it. A `game` folder at the top of this repository is ignored by git for this; copy the new exe into it after each build.
 
 Keys: arrows = D-pad, Z = A, X = B, C = C, Enter = Start, hold Tab = fast-forward, L = dialogue log, F1 = settings, Alt+Enter or F11 = fullscreen, Esc = leave fullscreen, or quit.
 
