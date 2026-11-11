@@ -1,6 +1,6 @@
 # Snatcher for Windows
 
-A native Rust translation of the Sega CD game Snatcher (USA). It uses your own disc image and ships no game data, BIOS or emulator.
+A native Rust translation of the Sega CD game Snatcher (USA): the game's own code, rewritten routine by routine, with no CPU emulator and no BIOS. The console's video and sound chips are reimplemented in software. It uses your own disc image and ships no game data.
 
 Build: `cargo build --release`, then run `target/release/snatcher.exe "path/to/Snatcher (USA).cue"`, or put the exe next to the `.cue`.
 

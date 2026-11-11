@@ -5,9 +5,15 @@ Facts here were checked against the disc, the code or the reference emulator unl
 ## Layout of this project
 - `Snatcher (USA).bin/.cue`: the user's disc image, read at runtime. The port ships no game data.
 - `work/`: extracted files, memory images, Ghidra project and exports, reference captures (not source).
-- `tools/`: `libretro_ref.py` (original game in Genesis Plus GX, headless), `dis68k.py`, `covmap.py`, Ghidra script.
 - `snatcher-rs/src/hw/`: native hardware replacement (VDP, gate array, CD, backup RAM).
-- `snatcher-rs/examples/oracle.rs`: dev-only runner: ORIGINAL 68k code on the native hardware model.
+- `snatcher-rs/examples/`: `headless.rs` (the game with no window, a scripted pad, frame and sound dumps) and
+  `scene_decode.rs` (scene pictures straight from the disc).
+
+The translation is finished, and the tools used to make and check it were removed on 2026-11-11: the oracle (the
+original 68k code run on the native hardware model through the `m68000` crate), the reference-emulator scripts
+(Genesis Plus GX through libretro), the sound-chip comparison, the disassembly helpers, the Ghidra export script and
+the translators' guide. They are in git history before that date. The sections below that mention them describe how
+the port was made and checked.
 
 ## Code on the disc (everything that must be translated)
 | Code | Source | Runs at | CPU | Notes |
@@ -22,7 +28,7 @@ All other `DATA_*` (2-pointer header) and `SP00..SP38` contain no `rts` patterns
 Only one of the overlays is resident at a time. `$D832` is the file-name table used by `$D7EA` (load file D1 to A1).
 
 Ghidra exports under-report: `functions.idx.txt` shows 270 sub functions while SUBCODE alone has 487 `rts`, because
-code reached through word-offset jump tables isn't discovered. Use oracle coverage to seed more.
+code reached through word-offset jump tables isn't discovered; oracle coverage seeded the rest.
 
 ## Scene pictures on the disc
 `examples/scene_decode.rs` decodes the pictures in the window above the text straight from the `DATA_*.BIN` files,
@@ -56,7 +62,7 @@ Records that rely on scrolling or on graphics already in VRAM don't come out rig
   Free blocks start at `$7D`; one extra block per second file; flag≠0 means 0x20 data bytes per block.
 
 - CD time matters: DATA_D1 (attract/intro) is driven by the CD audio position via `$787A`. CDBSTAT block format is in
-  `Cd::status_block`, taken from reference captures (`tools/ref_cdstat.py`).
+  `Cd::status_block`, taken from reference captures.
 - Status words: `$0808` seek for ROM, `$0101` reading, `$0500` paused (also automatically after the last sector),
   `$0800` seek for audio, `$0100` playing. Seek latency is approximate (*unverified against hardware*).
 - `$5F10` waits for the next INT2 (flag `$5EA4`), sector rate is 75/s (one per 209 lines).
@@ -100,8 +106,8 @@ Lessons from the first playtest:
 - All clocks derive from `MASTER_CLOCK` and `LINE_MCLK` (a line is 488 4/7 main cycles). The mixer only emits a sample when all four sources have one, so a source
   running even 0.13% fast (PCM did) builds up latency for as long as the game runs: voices drifted out of sync.
 
-Sound is checked note by note with `tools/chip_test.py`: it builds a small Mega Drive test program (no game data) that plays the game's own instruments, a logged
-register set, and synthetic cases on the reference, plays the same writes through `examples/chiptest.rs`, and compares waveforms. That found: the YM2612's 9-bit DAC with its
+Sound was checked note by note with a comparison tool (since removed): it built a small Mega Drive test program (no game data) that plays the game's own instruments, a logged
+register set, and synthetic cases on the reference, played the same writes through the port's chips, and compared waveforms. That found: the YM2612's 9-bit DAC with its
 offset around zero (the "ladder effect", which quiet notes depend on), the PSG's period (N, not N+1), and the output filter (one pole about 10.7 kHz, calibrated to the reference emulator, not measured on a console).
 
 RF5C164 end marker: a step that reads $FF only reloads the address from the loop start, with no advance. The sound driver ($15974) decides a sample has finished when the play position equals
@@ -111,7 +117,7 @@ Replaying from a real save: `SAV=<file> CDLOG=1 headless ...` with a pad script.
 Settings (`src/settings.rs`, `settings_screen.rs`, `picture.rs`): the game's options screen is skipped by `Machine::skip_options`, leaving through its normal exit ($290E2). The front end holds the game's control preset at 0 and rebinds before the game, so its A, B and C are the console pad's. Port options are off by default on `Machine`, so comparison runs still compare the original behaviour. Text speed works on the printer's delay at $9721; delays above 2 frames count as the script's pauses and survive Fast and Slow. Auto-advance stands in for the press in $137E8, the wait at the end of a page: enough frames for the page's glyphs, and the sound driver quiet ($1511E, as at $1016C). Auto-save runs at the top of the command menu's loop ($11004), once every 10 minutes of the game's play clock ($79EA) at most, only when the menu lists USE METAL GEAR, whose own menu holds the game's SAVE: it packs with $14F12 as the script's save does and writes one of the four normal slots: the one chosen in the settings, whatever is in it (the settings say if that will replace a save), or else the last free, which never replaces one. Which slot is its own stays in the `.sav`, after the files, with a hash, so that a slot the player has saved over since is left alone.
 
 ## Status
-- Everything is translated: IP, overlay at `$FFE100`, FM/PSG driver, SP, SUBCODE, DATA_D0/D1/D2/Y16. Sub translators' guide: `docs/TRANSLATING.md`.
+- Everything is translated: IP, overlay at `$FFE100`, FM/PSG driver, SP, SUBCODE, DATA_D0/D1/D2/Y16. The 68k interpreter used along the way is gone.
 - Game binary: `src/main.rs` (winit, softbuffer, cpal). `examples/headless.rs` runs the same scheduler with a scripted pad and dumps frames and audio.
 - Sound: YM2612 (`hw/ym2612.rs`), PSG (`hw/psg.rs`), mixer with CD audio (`hw/audio.rs`). Written from documented chip behaviour; levels compared with the
   reference by RMS and peak only, not sample by sample.

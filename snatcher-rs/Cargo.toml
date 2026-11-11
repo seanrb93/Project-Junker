@@ -13,5 +13,3 @@ sdl3-sys = { version = "0.7.3", features = ["build-from-source-static"] }
 softbuffer = "0.4.8"
 winit = "0.30.13"
 
-[dev-dependencies]
-m68000 = "0.2.3"
