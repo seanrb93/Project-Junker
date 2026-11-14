@@ -16,6 +16,9 @@
 
 # Build output
 target/
+*.apk
+*.apk.idsig
+snatcher-android/build.log
 __pycache__/
 *.pyc
 *.pdb

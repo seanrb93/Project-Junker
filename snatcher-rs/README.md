@@ -1,8 +1,12 @@
-# Snatcher for Windows
+# Snatcher for Windows, Linux and Android
 
 A native Rust translation of the Sega CD game Snatcher (USA): the game's own code, rewritten routine by routine, with no CPU emulator and no BIOS. The console's video and sound chips are reimplemented in software. It uses your own disc image and ships no game data.
 
 Build: `cargo build --release`, then run `target/release/snatcher.exe "path/to/Snatcher (USA).cue"`, or put the exe next to the `.cue`. Keep the game in a folder of its own, outside `target`: the exe, the disc image, and the files the game keeps beside the `.cue` (saves, `snatcher.ini`, `subtitles.tsv`, `hints.tsv`, `borders`). `cargo clean` empties `target`, and anything kept there goes with it. A `game` folder at the top of this repository is ignored by git for this; copy the new exe into it after each build.
+
+Linux: the same `cargo build --release` builds `target/release/snatcher`, which runs the same way. Building it needs a C compiler, CMake, pkg-config and the X11, Wayland, ALSA, PulseAudio and udev development packages, for the controller library (SDL) built in: on Ubuntu, `sudo apt install build-essential cmake pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libasound2-dev libpulse-dev libudev-dev`. The game keeps its pace by the clock rather than following the display.
+
+Android: `python snatcher-android/build_apk.py` builds `snatcher-android/Snatcher.apk` for ARM64 phones and x86_64 emulators. It needs Rust's `aarch64-linux-android` and `x86_64-linux-android` targets (`rustup target add ...`), and the Android SDK with an NDK, build-tools and a platform; it finds the SDK from `ANDROID_HOME` or Android Studio's usual place, and signs with the standard debug key, making one if there's none. Install the APK, start it once, and it says where the disc image goes: the app's own folder, `Android/data/io.github.snatcherport/files` on the phone's storage, reachable over USB. The saves, `snatcher.ini`, `subtitles.tsv`, `hints.tsv` and `borders` go there too. On Android a finger is the mouse: tap a command, a menu line, a slot or a key, or the text to go on, and touch with a second finger, or press Back, to back out, as the right button does. Controllers and the CRT filter aren't available there yet: the controller library needs a Java activity, and the CRT shaders desktop OpenGL; the other filters work. The game waits while the app is in the background.
 
 Keys: arrows = D-pad, Z = A, X = B, C = C, Enter = Start, hold Tab = fast-forward, L = dialogue log, F1 = settings, Alt+Enter or F11 = fullscreen, Esc = leave fullscreen, or quit.
 

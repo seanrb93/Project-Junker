@@ -9,7 +9,12 @@ glow = "0.16"
 glutin = "0.32"
 glutin-winit = "0.5"
 png = "0.17"
-sdl3-sys = { version = "0.7.3", features = ["build-from-source-static"] }
 softbuffer = "0.4.8"
 winit = "0.30.13"
 
+# Controllers through SDL, except in the Android app, where SDL would need its own Java activity
+[target.'cfg(not(target_os = "android"))'.dependencies]
+sdl3-sys = { version = "0.7.3", features = ["build-from-source-static"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30.13", features = ["android-native-activity"] }
