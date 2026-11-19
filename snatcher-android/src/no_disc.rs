@@ -95,7 +95,7 @@ fn lines(dir: &Path) -> Vec<String> {
         "SNATCHER".into(),
         String::new(),
         "NO DISC IMAGE FOUND.".into(),
-        "COPY \"Snatcher (USA).cue\" AND ITS .bin TO".into(),
+        "COPY \"Snatcher (USA).chd\", OR THE .cue AND ITS .bin, TO".into(),
         dir.display().to_string(),
         "OVER USB OR WITH A FILE MANAGER, THEN START THE APP AGAIN.".into(),
         String::new(),

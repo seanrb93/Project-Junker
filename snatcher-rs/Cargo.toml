@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+chd = "0.4.0"
 cpal = "0.18.2"
 glow = "0.16"
 glutin = "0.32"

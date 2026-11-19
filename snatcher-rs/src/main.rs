@@ -2002,17 +2002,7 @@ fn find_cue() -> Option<PathBuf> {
             dirs.push(d.to_path_buf());
         }
     }
-    for d in dirs {
-        if let Ok(rd) = std::fs::read_dir(&d) {
-            for f in rd.flatten() {
-                let p = f.path();
-                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cue")) {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    None
+    dirs.iter().find_map(|d| snatcher::disc::find_image(d))
 }
 
 #[cfg(not(any(windows, target_os = "android")))]
@@ -2045,7 +2035,7 @@ fn message(text: &str) {
 #[allow(dead_code)]
 fn main() {
     let Some(cue) = find_cue() else {
-        message("Put this next to \"Snatcher (USA).cue\", or give the path to the .cue file as the argument.");
+        message("Put this next to \"Snatcher (USA).cue\" or \"Snatcher (USA).chd\", or give the path to the .cue or .chd file as the argument.");
         return;
     };
     let event_loop = EventLoop::<()>::with_user_event().build().expect("event loop");

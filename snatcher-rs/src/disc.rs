@@ -1,11 +1,14 @@
-//! Disc image access: BIN/CUE parsing and ISO9660 file lookup.
+//! Disc image access: BIN/CUE or CHD, and ISO9660 file lookup.
 //!
-//! The port never ships game data: it reads the user's own `Snatcher (USA).cue/.bin`.
+//! The port never ships game data: it reads the user's own `Snatcher (USA).cue/.bin`, or the same disc as a CHD
+//! (MAME's compressed format, as `chdman createcd` makes it).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const RAW_SECTOR: usize = 2352;
 pub const DATA_SECTOR: usize = 2048;
@@ -28,7 +31,7 @@ pub struct IsoEntry {
 }
 
 pub struct Disc {
-    data: Image,
+    data: Source,
     pub tracks: Vec<Track>,
     pub total_sectors: u32,
     files: HashMap<String, IsoEntry>,
@@ -104,8 +107,139 @@ impl std::ops::Deref for Image {
     }
 }
 
+/// The disc image in `dir`: a `.cue` (with its `.bin`), or else a `.chd`.
+pub fn find_image(dir: &Path) -> Option<PathBuf> {
+    let files: Vec<PathBuf> = fs::read_dir(dir).ok()?.flatten().map(|f| f.path()).collect();
+    let with = |ext: &str| files.iter().find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext))).cloned();
+    with("cue").or_else(|| with("chd"))
+}
+
+/// Where the sectors come from.
+enum Source {
+    /// a `.bin`, mapped into memory: sector n is at n * 2352
+    Bin(Image),
+    Chd(Mutex<ChdImage>),
+}
+
+/// A CHD: the disc in hunks of whole frames (2352 bytes of sector and 96 of subcode), compressed one hunk at a time.
+/// Each track starts on a multiple of four frames; its pregap is stored when its type starts with V.
+struct ChdImage {
+    chd: chd::Chd<io::BufReader<fs::File>>,
+    tracks: Vec<ChdTrack>,
+    hunk_bytes: usize,
+    compressed: Vec<u8>,
+    /// the hunks read last, newest first
+    cache: Vec<(u32, Vec<u8>)>,
+}
+
+/// A track's frames: where they start on the disc (as the `.bin` numbers sectors) and in the CHD.
+#[derive(Debug, Clone, PartialEq)]
+struct ChdTrack {
+    first_lba: u32,
+    frames: u32,
+    first_frame: u32,
+    audio: bool,
+    /// 2352-byte sectors with the header (MODE1_RAW, AUDIO); otherwise 2048 bytes of data alone (MODE1)
+    raw: bool,
+}
+
+const CHD_FRAME: usize = 2352 + 96;
+const CHD_CACHE: usize = 4;
+
+/// The tracks from a CHD's track metadata, `CHT2` (or the older `CHTR`): text such as
+/// `TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:1234 PREGAP:150 PGTYPE:VAUDIO PGSUB:RW POSTGAP:0`.
+fn chd_tracks(entries: &[String]) -> Option<(Vec<Track>, Vec<ChdTrack>)> {
+    let mut found: Vec<(u8, String, u32, u32, bool)> = Vec::new();
+    for e in entries {
+        let field = |name: &str| {
+            e.split_whitespace().find_map(|f| f.strip_prefix(name).and_then(|v| v.strip_prefix(':'))).map(|v| v.trim_end_matches('\0').to_string())
+        };
+        let number: u8 = field("TRACK")?.parse().ok()?;
+        let kind = field("TYPE")?;
+        let frames: u32 = field("FRAMES")?.parse().ok()?;
+        let pregap: u32 = field("PREGAP").and_then(|v| v.parse().ok()).unwrap_or(0);
+        // a pregap whose type starts with V is in the CHD; otherwise it was never on the image
+        let stored = field("PGTYPE").is_some_and(|t| t.starts_with('V'));
+        found.push((number, kind, frames, pregap, stored));
+    }
+    found.sort_by_key(|t| t.0);
+    let (mut lba, mut frame) = (0u32, 0u32);
+    let (mut tracks, mut layout) = (Vec::new(), Vec::new());
+    for (number, kind, frames, pregap, stored) in found {
+        let audio = kind == "AUDIO";
+        let pregap = if stored { pregap.min(frames) } else { 0 };
+        tracks.push(Track { number, is_audio: audio, start_lba: lba + pregap, pregap_lba: (pregap > 0).then_some(lba) });
+        layout.push(ChdTrack { first_lba: lba, frames, first_frame: frame, audio, raw: audio || kind.ends_with("_RAW") });
+        lba += frames;
+        frame += frames.div_ceil(4) * 4;
+    }
+    (!tracks.is_empty()).then_some((tracks, layout))
+}
+
+impl ChdImage {
+    fn open(path: &Path) -> io::Result<(ChdImage, Vec<Track>)> {
+        let bad = |e: chd::Error| io::Error::new(io::ErrorKind::InvalidData, format!("CHD: {e}"));
+        let f = io::BufReader::new(fs::File::open(path)?);
+        let mut chd = chd::Chd::open(f, None).map_err(bad)?;
+        let hunk_bytes = chd.header().hunk_size() as usize;
+        if hunk_bytes == 0 || hunk_bytes % CHD_FRAME != 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "CHD isn't a CD"));
+        }
+        let metadata: Vec<chd::metadata::Metadata> = chd.metadata_refs().try_into().map_err(bad)?;
+        let cht2 = u32::from_be_bytes(*b"CHT2");
+        let chtr = u32::from_be_bytes(*b"CHTR");
+        let entries: Vec<String> = metadata.iter().filter(|m| m.metatag == cht2 || m.metatag == chtr).map(|m| String::from_utf8_lossy(&m.value).into_owned()).collect();
+        let (tracks, layout) = chd_tracks(&entries).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CHD has no CD track list"))?;
+        Ok((ChdImage { chd, tracks: layout, hunk_bytes, compressed: Vec::new(), cache: Vec::new() }, tracks))
+    }
+
+    fn total_sectors(&self) -> u32 {
+        self.tracks.last().map_or(0, |t| t.first_lba + t.frames)
+    }
+
+    /// The 2352 bytes of sector `lba` as a `.bin` has them: audio in little-endian samples (a CHD keeps them
+    /// big-endian), and a data track's 2048 bytes at 16 when only those are stored.
+    fn sector(&mut self, lba: u32) -> Option<Vec<u8>> {
+        let t = self.tracks.iter().find(|t| lba >= t.first_lba && lba < t.first_lba + t.frames)?.clone();
+        let at = (t.first_frame + lba - t.first_lba) as usize * CHD_FRAME;
+        let (hunk, offset) = ((at / self.hunk_bytes) as u32, at % self.hunk_bytes);
+        let i = match self.cache.iter().position(|c| c.0 == hunk) {
+            Some(i) => i,
+            None => {
+                let mut buf = vec![0u8; self.hunk_bytes];
+                self.chd.hunk(hunk).ok()?.read_hunk_in(&mut self.compressed, &mut buf).ok()?;
+                self.cache.insert(0, (hunk, buf));
+                self.cache.truncate(CHD_CACHE);
+                0
+            }
+        };
+        let frame = &self.cache[i].1[offset..offset + 2352];
+        let mut out = vec![0u8; 2352];
+        if t.raw {
+            out.copy_from_slice(frame);
+        } else {
+            out[16..16 + DATA_SECTOR].copy_from_slice(&frame[..DATA_SECTOR]);
+        }
+        if t.audio {
+            for s in out.chunks_exact_mut(2) {
+                s.swap(0, 1);
+            }
+        }
+        Some(out)
+    }
+}
+
 impl Disc {
-    pub fn open(cue: &Path) -> io::Result<Disc> {
+    /// The disc from a `.cue` (with its `.bin`) or a `.chd`.
+    pub fn open(path: &Path) -> io::Result<Disc> {
+        if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("chd")) {
+            let (image, tracks) = ChdImage::open(path)?;
+            let total_sectors = image.total_sectors();
+            let mut d = Disc { data: Source::Chd(Mutex::new(image)), tracks, total_sectors, files: HashMap::new() };
+            d.parse_iso()?;
+            return Ok(d);
+        }
+        let cue = path;
         let text = fs::read_to_string(cue)?;
         let mut bin: Option<PathBuf> = None;
         let mut tracks: Vec<Track> = Vec::new();
@@ -138,21 +272,28 @@ impl Disc {
         let bin = bin.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "cue has no FILE"))?;
         let data = Image::open(&bin)?;
         let total_sectors = (data.len() / RAW_SECTOR) as u32;
-        let mut d = Disc { data, tracks, total_sectors, files: HashMap::new() };
+        let mut d = Disc { data: Source::Bin(data), tracks, total_sectors, files: HashMap::new() };
         d.parse_iso()?;
         Ok(d)
     }
 
     /// 2048-byte user data of a MODE1 sector in the data track.
-    pub fn read_data_sector(&self, lba: u32) -> Option<&[u8]> {
-        let o = lba as usize * RAW_SECTOR + 16;
-        self.data.get(o..o + DATA_SECTOR)
+    pub fn read_data_sector(&self, lba: u32) -> Option<Cow<'_, [u8]>> {
+        Some(match self.read_raw_sector(lba)? {
+            Cow::Borrowed(s) => Cow::Borrowed(&s[16..16 + DATA_SECTOR]),
+            Cow::Owned(s) => Cow::Owned(s[16..16 + DATA_SECTOR].to_vec()),
+        })
     }
 
-    /// Raw 2352-byte sector (CD-DA PCM for audio tracks).
-    pub fn read_raw_sector(&self, lba: u32) -> Option<&[u8]> {
-        let o = lba as usize * RAW_SECTOR;
-        self.data.get(o..o + RAW_SECTOR)
+    /// Raw 2352-byte sector (CD-DA PCM for audio tracks, little-endian samples).
+    pub fn read_raw_sector(&self, lba: u32) -> Option<Cow<'_, [u8]>> {
+        match &self.data {
+            Source::Bin(image) => {
+                let o = lba as usize * RAW_SECTOR;
+                image.get(o..o + RAW_SECTOR).map(Cow::Borrowed)
+            }
+            Source::Chd(image) => image.lock().ok()?.sector(lba).map(Cow::Owned),
+        }
     }
 
     pub fn file(&self, name: &str) -> Option<&IsoEntry> {
@@ -163,7 +304,7 @@ impl Disc {
         let e = self.file(name)?;
         let mut out = Vec::with_capacity(e.size as usize);
         for i in 0..e.size.div_ceil(2048) {
-            out.extend_from_slice(self.read_data_sector(e.lba + i)?);
+            out.extend_from_slice(&self.read_data_sector(e.lba + i)?);
         }
         out.truncate(e.size as usize);
         Some(out)
@@ -186,7 +327,7 @@ impl Disc {
         while let Some((lba, len, path)) = stack.pop() {
             let mut buf = Vec::new();
             for i in 0..len.div_ceil(2048) {
-                buf.extend_from_slice(self.read_data_sector(lba + i).ok_or_else(bad)?);
+                buf.extend_from_slice(&self.read_data_sector(lba + i).ok_or_else(bad)?);
             }
             let mut p = 0usize;
             while p < len as usize {
@@ -221,4 +362,39 @@ impl Disc {
 
 fn le32(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cue_is_found_first_then_a_chd() {
+        let dir = std::env::temp_dir().join(format!("snatcher_find_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(find_image(&dir), None);
+        fs::write(dir.join("Disc.CHD"), b"").unwrap();
+        assert_eq!(find_image(&dir), Some(dir.join("Disc.CHD")));
+        fs::write(dir.join("Disc.cue"), b"").unwrap();
+        assert_eq!(find_image(&dir), Some(dir.join("Disc.cue")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn chd_tracks_line_up_as_the_cue_numbers_them() {
+        let entries = [
+            "TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:1001 PREGAP:0 PGTYPE:MODE1 PGSUB:RW POSTGAP:0\0".to_string(),
+            "TRACK:3 TYPE:AUDIO SUBTYPE:NONE FRAMES:300 PREGAP:150 PGTYPE:VAUDIO PGSUB:RW POSTGAP:0".to_string(),
+            "TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:500 PREGAP:150 PGTYPE:VAUDIO PGSUB:RW POSTGAP:0".to_string(),
+            "TRACK:4 TYPE:AUDIO SUBTYPE:NONE FRAMES:10 PREGAP:2 PGTYPE:AUDIO PGSUB:RW POSTGAP:0".to_string(),
+        ];
+        let (tracks, layout) = chd_tracks(&entries).unwrap();
+        let starts: Vec<(u8, u32, Option<u32>)> = tracks.iter().map(|t| (t.number, t.start_lba, t.pregap_lba)).collect();
+        // track 2's pregap is stored, so it's in the sectors; track 4's isn't
+        assert_eq!(starts, [(1, 0, None), (2, 1151, Some(1001)), (3, 1651, Some(1501)), (4, 1801, None)]);
+        // in the CHD each track starts on a multiple of four frames
+        assert_eq!(layout.iter().map(|t| t.first_frame).collect::<Vec<_>>(), [0, 1004, 1504, 1804]);
+        assert!(layout[0].raw && !layout[0].audio && layout[1].audio);
+    }
 }
