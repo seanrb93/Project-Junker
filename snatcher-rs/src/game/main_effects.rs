@@ -2,7 +2,7 @@
 //! both run from the table at $FF348E with their step counter ($FFE062) in D1.
 
 use super::main_game::{effect_clear, effect_off, effect_stop, effects_clear_tail, effects_reset_full};
-use super::{Native, B};
+use super::{mi_w, Native, B};
 use crate::cpu::Regs;
 use crate::hw::Machine;
 
@@ -226,14 +226,14 @@ fn shake(m: &mut Machine, r: &mut Regs) {
             band_fill(m, r, 0xFFFF_E8A2, 0xF, 4);
         }
         0xFF376E => {
-            if (add(m, CNT1, 1) as i16) >= 8 {
+            if !mi_w(add(m, CNT1, 1), 8) {
                 let v = m.rw(REG_SHADOW6) & 0xFFF8;
                 m.ww(REG_SHADOW6, v);
                 add(m, 0xFFE086, 1);
             }
         }
         0xFF3788 => {
-            if (add(m, CNT2, 1) as i16) >= 0xD {
+            if !mi_w(add(m, CNT2, 1), 0xD) {
                 let v = (m.rw(REG_SHADOW6) & 0xFFF8) | 3;
                 r.dw(0, v);
                 m.ww(REG_SHADOW6, v);
@@ -241,7 +241,7 @@ fn shake(m: &mut Machine, r: &mut Regs) {
             }
         }
         0xFF37AE => {
-            if (add(m, CNT3, 1) as i16) >= 7 {
+            if !mi_w(add(m, CNT3, 1), 7) {
                 r.d[1] = 0;
                 effects_reset_full(m, r);
             }
@@ -303,7 +303,7 @@ fn effect7(m: &mut Machine, r: &mut Regs) {
 /// $FF3836: effects 8-12, mosaic style strips: speed falls with each frame.
 fn strips(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0xC00004;
-    if (m.rw(STEP) as i16) < 1 {
+    if mi_w(m.rw(STEP), 1) {
         m.ww(VALUE, 0x17);
         r.d[0] = m.rb(0xFFE060) as u32;
         r.dw(0, (r.d[0] as u16).wrapping_sub(6));
@@ -342,7 +342,7 @@ fn effect13(m: &mut Machine, r: &mut Regs) {
         }
         0xFF38BC => {
             add(m, VALUE, -0x13);
-            if (add(m, VALUE2, 0x13) as i16) >= 0x100 {
+            if !mi_w(add(m, VALUE2, 0x13), 0x100) {
                 m.ww(VALUE, 0x88);
                 m.ww(VALUE2, 0x100);
                 m.ww(DONE, 1);
@@ -365,7 +365,7 @@ fn effect14(m: &mut Machine, r: &mut Regs) {
         }
         0xFF3916 => {
             add(m, VALUE, 0x13);
-            if (add(m, VALUE2, -0x13) as i16) < 0x90 {
+            if mi_w(add(m, VALUE2, -0x13), 0x90) {
                 m.ww(VALUE2, 0x90);
                 step_next(m);
             }
@@ -392,7 +392,7 @@ fn effect16(m: &mut Machine, r: &mut Regs) {
             step_next(m);
         }
         0xFF3986 => {
-            if (add(m, VALUE, 3) as i16) >= 0x75 {
+            if !mi_w(add(m, VALUE, 3), 0x75) {
                 m.ww(VALUE, 0x75);
                 m.ww(HINT_VEC, 0x0FA2);
                 step_next(m);
@@ -403,7 +403,7 @@ fn effect16(m: &mut Machine, r: &mut Regs) {
             step_next(m);
         }
         0xFF39AE => {
-            if (add(m, VALUE, 0xA) as i16) >= 0x70 {
+            if !mi_w(add(m, VALUE, 0xA), 0x70) {
                 m.ww(VALUE, 0x70);
                 step_next(m);
             }
@@ -430,7 +430,7 @@ fn effect17(m: &mut Machine, r: &mut Regs) {
         0xFF3A0E => {
             let v = add(m, VALUE3, -3);
             add(m, VALUE2, 3);
-            if (v as i16) < 0x64 {
+            if mi_w(v, 0x64) {
                 m.ww(VALUE3, 0x65);
                 step_next(m);
             }
@@ -466,7 +466,7 @@ fn effect18(m: &mut Machine, r: &mut Regs) {
             step_next(m);
         }
         0xFF3A82 => {
-            if (add(m, VALUE, 0x13) as i16) >= 0xF0 {
+            if !mi_w(add(m, VALUE, 0x13), 0xF0) {
                 m.ww(VALUE, 0xF0);
                 m.ww(DONE, 1);
                 step_next(m);
@@ -486,7 +486,7 @@ fn effect19(m: &mut Machine, r: &mut Regs) {
             step_next(m);
         }
         0xFF3ACA => {
-            if (add(m, VALUE, -0x13) as i16) < 0x90 {
+            if mi_w(add(m, VALUE, -0x13), 0x90) {
                 m.ww(VALUE, 0x90);
                 step_next(m);
             }
@@ -516,10 +516,11 @@ fn effect23(m: &mut Machine, r: &mut Regs) {
     r.dw(1, m.rw(VALUE2));
     match step_target(m, r, 0xFF3B4C) {
         0xFF3B52 => {
+            m.ww(VALUE3, 0x30);
             add(m, VALUE2, 1);
         }
         0xFF3B5E => {
-            if (add(m, VALUE3, 8) as i16) >= 0x60 {
+            if !mi_w(add(m, VALUE3, 8), 0x60) {
                 m.ww(VALUE3, 0x60);
                 add(m, VALUE2, 1);
             }
@@ -570,7 +571,7 @@ fn effect26(m: &mut Machine, r: &mut Regs) {
             step_next(m);
         }
         0xFF3C04 => {
-            if (add(m, VALUE, -8) as i16) < 0x30 {
+            if mi_w(add(m, VALUE, -8), 0x30) {
                 m.ww(VALUE, 0x30);
                 step_next(m);
             }
@@ -607,7 +608,7 @@ fn effect29(m: &mut Machine, r: &mut Regs) {
             step_next(m);
         }
         0xFF3C8C => {
-            if (add(m, VALUE, -8) as i16) < 0x30 {
+            if mi_w(add(m, VALUE, -8), 0x30) {
                 m.ww(VALUE, 0x30);
                 step_next(m);
             }

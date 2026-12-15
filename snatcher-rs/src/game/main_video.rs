@@ -52,13 +52,14 @@ pub fn transfer_entry(m: &mut Machine, r: &mut Regs) {
     m.ww(r.a[5], r.d[1] as u16);
     r.dw(5, r.d[5] as u16 & 3);
     m.ww(r.a[5], r.d[5] as u16);
-    // bit 5 of the top source byte separates work RAM from Word RAM
+    // bit 5 of the top source byte separates work RAM from Word RAM; the data port is -4(a5), as the original addresses it
+    let data = r.a[5].wrapping_sub(4);
     if r.d[4] & 0x20 == 0 {
         let v = m.rl(r.a[4].wrapping_sub(2));
-        m.wl(VDP_DATA, v);
+        m.wl(data, v);
     } else {
         let v = m.rw(r.a[4]);
-        m.ww(VDP_DATA, v);
+        m.ww(data, v);
     }
     m.set_main_mask(mask);
 }

@@ -258,6 +258,12 @@ pub fn divu(d: u32, s: u16) -> u32 {
     }
 }
 
+/// `cmpi.w #k,<v>` then `bmi`: the sign of `v - k`. Not a signed `v < k`, which differs when the subtraction overflows.
+#[inline]
+pub fn mi_w(v: u16, k: u16) -> bool {
+    v.wrapping_sub(k) & 0x8000 != 0
+}
+
 /// `move.w #v,ccr`
 pub fn set_ccr(r: &mut Regs, v: u8) {
     r.c = v & 1 != 0;

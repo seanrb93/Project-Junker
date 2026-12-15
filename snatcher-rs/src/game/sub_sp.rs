@@ -806,14 +806,21 @@ pub fn fs_call(m: &mut Machine, r: &mut Regs) {
         0 => {
             r.a[0] = 0x6962;
             m.swl(a5 + RESUME, r.a[0]);
+            // the last `move.w #0` leaves Z set and C clear
             m.sww(a5 + STATE, 0);
+            move_flags(r, 0, false);
         }
         1 => {
             r.a[0] = m.srl(a5 + RESUME);
             fs_run(m, r, r.a[0]);
+            // every yield leaves through $6986, whose `move.l` of the resume address clears C
+            move_flags(r, 1, false);
         }
         2 => fs_status(m, r),
-        3 => m.sww(a5 + STATE, 1),
+        3 => {
+            m.sww(a5 + STATE, 1);
+            move_flags(r, 1, false);
+        }
         4 => fs_start_host(m, r),
         5 => fs_start_read(m, r, 3),
         6 => fs_start_read(m, r, 4),
@@ -821,11 +828,20 @@ pub fn fs_call(m: &mut Machine, r: &mut Regs) {
         8 => {
             let v = m.srw(a5 + ENTRIES);
             r.dw(0, v);
+            move_flags(r, v, v & 0x8000 != 0);
         }
         9 => fs_find(m, r),
         n => panic!("file driver operation {:x}", n),
     }
     r.a[5] = saved_a5;
+}
+
+/// The condition codes a `move` leaves: N and Z from the value moved, V and C clear, X as it was.
+fn move_flags(r: &mut Regs, v: u16, negative: bool) {
+    r.n = negative;
+    r.z = v == 0;
+    r.v = false;
+    r.c = false;
 }
 
 /// $711C: settling delay after a PCM register write.

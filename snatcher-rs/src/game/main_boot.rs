@@ -2,7 +2,7 @@
 
 use super::main_cpu::pads_detect;
 use super::main_video::{decompress_to_vram, palette_select, screen_setup_a, screen_setup_boot, transfer_ram, white_palette};
-use super::{bset, btst, call_main, Native, B};
+use super::{bset, btst, call_main, mi_w, Native, B};
 use crate::cpu::Regs;
 use crate::hw::Machine;
 
@@ -148,6 +148,7 @@ pub fn sega_done(m: &mut Machine, _r: &mut Regs) {
 
 /// $FF2BE4: Konami screen. From sub-state 2 on, START (bit 7 of the newly-pressed byte) skips it.
 pub fn konami_dispatch(m: &mut Machine, r: &mut Regs) {
+    // `blt`: a true signed compare
     if (m.rw(SUBSTATE) as i16) >= 2 && btst(m, 0xA12011, 7) {
         r.db(0, 0xF2);
         call_main(m, r, SOUND_COMMAND);
@@ -246,7 +247,7 @@ pub fn konami_text(m: &mut Machine, r: &mut Regs) {
 /// $FF2D50: hold the license text for 3 seconds, until the sub CPU is ready too.
 pub fn konami_text_wait(m: &mut Machine, r: &mut Regs) {
     let t = add_w(m, TIMER_A, 1);
-    if (t as i16) < 0xB4 {
+    if mi_w(t, 0xB4) {
         return;
     }
     if !btst(m, 0xA1200F, 2) || m.rw(0xFFE044) == 0 || m.rw(0xFFE02A) == 0 {
