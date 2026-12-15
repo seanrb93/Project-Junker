@@ -19,3 +19,6 @@ sdl3-sys = { version = "0.7.3", features = ["build-from-source-static"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.13", features = ["android-native-activity"] }
+
+[dev-dependencies]
+m68000 = "=0.2.3"
