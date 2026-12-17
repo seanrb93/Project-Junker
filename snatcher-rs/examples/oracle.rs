@@ -642,6 +642,7 @@ fn player(m: &mut Machine, s: &mut Sim) {
     if key != 0 && s.player_acted && s.player_since == 120 {
         // the press may have come before the game was ready for it: the same again, not a new choice
         s.player_q.extend(s.player_last.iter());
+        eprintln!("PLAYER repeat at frame {}", s.frame);
         return;
     }
     let due = match (key, s.player_acted) {
@@ -689,7 +690,7 @@ fn player(m: &mut Machine, s: &mut Sim) {
 /// What's drawn at random ($12030, $FD8C) from here on: the same in both runs, whatever their timing.
 fn player_pin(s: &Sim) {
     let pin = (s.player_n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ s.player.unwrap();
-    snatcher::game::sub_e::RNG_PIN.store((pin >> 32) | 1, std::sync::atomic::Ordering::Relaxed);
+    snatcher::game::sub_e::rng_pin_set(pin >> 32);
 }
 
 /// Time passes on the main CPU: finishes lines (each runs the sub CPU) and delivers due interrupts.
@@ -1264,8 +1265,16 @@ fn run_sub_until(m: &mut Machine, stop: u32, stop_sp: u32) {
             }
         }
         if matches!(pc, 0x12030 | 0xFD8C) && s.sub_mode == 0 {
-            // the translation pins in sub_12030 and fd8c themselves
-            snatcher::game::sub_e::rng_pin(m);
+            // the translation pins in sub_12030 and fd8c themselves; $FD8C from $FD68 ($FD86) and $F9C2 ($F9D8) count apart
+            let sp = s.sub.regs.ssp.0 as usize & 0xFFFFF;
+            let ret = u32::from_be_bytes([m.prg_ram[sp], m.prg_ram[sp + 1], m.prg_ram[sp + 2], m.prg_ram[sp + 3]]) & 0xFFFFFF;
+            let site = match (pc, ret) {
+                (0x12030, _) => 0,
+                (_, 0xFD86) => 1,
+                (_, 0xF9D8) => 3,
+                _ => 2,
+            };
+            snatcher::game::sub_e::rng_pin(m, site);
         }
         if m.sub_waiting && pc == s.sub_wait_pc {
             sub_advance(m, 40);

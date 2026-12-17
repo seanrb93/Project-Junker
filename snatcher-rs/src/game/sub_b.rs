@@ -1403,6 +1403,7 @@ fn f8c0(m: &mut Machine, r: &mut Regs) {
                     r.db(4, m.srb(at(r, 5, 2)));
                     let v = m.srb(at(r, 5, 1));
                     r.db(4, (r.d[4] as u8).wrapping_sub(v));
+                    super::sub_e::RNG_SITE.store(3, std::sync::atomic::Ordering::Relaxed);
                     fd8c(m, r);
                     m.swb(at(r, 1, 0x27), r.d[0] as u8);
                 }
@@ -1704,13 +1705,15 @@ fn fd68(m: &mut Machine, r: &mut Regs) {
     r.db(3, m.srb(at(r, 5, 2)));
     r.db(4, m.srb(at(r, 5, 3)));
     r.dw(4, w(r, 4).wrapping_sub(w(r, 3)));
+    super::sub_e::RNG_SITE.store(1, std::sync::atomic::Ordering::Relaxed);
     fd8c(m, r);
     m.sww(at(r, 1, 0x2A), w(r, 0));
 }
 
 /// $FD8C: random number in D0.w, scaled by D4.w, plus D3.w.
 pub fn fd8c(m: &mut Machine, r: &mut Regs) {
-    super::sub_e::rng_pin(m);
+    let site = super::sub_e::RNG_SITE.swap(2, std::sync::atomic::Ordering::Relaxed);
+    super::sub_e::rng_pin(m, site);
     fd96(m, r);
     r.d[0] = (w(r, 0) as u32).wrapping_mul(w(r, 4) as u32);
     r.d[0] = r.d[0].rotate_left(16);

@@ -72,20 +72,36 @@ fn pick_a3(m: &mut Machine, r: &mut Regs, a: u32, b: u32) {
 /// animations) draw from is set to this (plus the count of draws since it was set) first, since it's also stepped every
 /// frame and so how many frames something took would otherwise change what they draw.
 pub static RNG_PIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Draws since the pin was set, counted apart for each kind of caller (see `rng_pin`).
+pub static RNG_DRAWS: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(0) }; 4];
+/// The kind of the next $FD8C draw, set by translated callers that are animations; `fd8c` takes it back to 2.
+pub static RNG_SITE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(2);
 
-/// Called on entering $12030 or $FD8C, translated or not.
-pub fn rng_pin(m: &mut Machine) {
+/// Sets the pin: the n-th draw of each kind gives the same number from here on in either run.
+pub fn rng_pin_set(pin: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    RNG_PIN.store(pin | 1, Relaxed);
+    for d in &RNG_DRAWS {
+        d.store(0, Relaxed);
+    }
+}
+
+/// Called on entering $12030 (site 0) or $FD8C (1 from $FD68, an object's animation delay; 3 from $F9C2, an object
+/// script's repeat count; 2 otherwise), translated or not. Counting the kinds apart keeps an animation's draw landing
+/// on the other side of a choice from shifting the script's draws.
+pub fn rng_pin(m: &mut Machine, site: usize) {
     use std::sync::atomic::Ordering::Relaxed;
     let p = RNG_PIN.load(Relaxed);
     if p != 0 {
-        RNG_PIN.store(p + (1 << 32), Relaxed);
-        m.swl(0x786A, (p as u32).wrapping_add((p >> 32) as u32 * 0x9E37_79B9));
+        let n = RNG_DRAWS[site].fetch_add(1, Relaxed);
+        let salt = (site as u32).wrapping_mul(0x85EB_CA6B);
+        m.swl(0x786A, (p as u32 ^ salt).wrapping_add(n.wrapping_add(1).wrapping_mul(0x9E37_79B9)));
     }
 }
 
 /// $12030: D2 = byte $12010[low 5 bits of the $FD96 result].
 pub fn sub_12030(m: &mut Machine, r: &mut Regs) {
-    rng_pin(m);
+    rng_pin(m, 0);
     call_sub(m, r, 0xFD96);
     r.dw(0, w(r, 0) & 0x1F);
     r.d[2] = 0;
