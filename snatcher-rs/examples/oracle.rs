@@ -400,8 +400,14 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
         }
         let hash = hs.finish();
         if std::env::var("FRAME_LOG").is_ok() {
+            // and the rows below the scene's picture (from 136), where the text and menus are: what the player reads
+            // and chooses from, without the scenery animating at its own pace above
+            let mut ht = std::collections::hash_map::DefaultHasher::new();
+            for y in 136.min(h)..h {
+                s.fb[y * 320..y * 320 + w].hash(&mut ht);
+            }
             let mut f = std::fs::OpenOptions::new().append(true).create(true).open(format!("{}/frames.txt", s.out)).unwrap();
-            let _ = writeln!(f, "{} {:016x}", frame + 1, hash);
+            let _ = writeln!(f, "{} {:016x} {:016x}", frame + 1, hash, ht.finish());
         }
         if std::env::var("PAD_LOG").is_ok() && m.pad[0] != 0 {
             let mut f = std::fs::OpenOptions::new().append(true).create(true).open(format!("{}/pads.txt", s.out)).unwrap();
@@ -601,7 +607,8 @@ fn player(m: &mut Machine, s: &mut Sim) {
     let prg = &m.prg_ram;
     let n = prg[0x9853] as usize;
     let mode = u16::from_be_bytes([prg[0x79FE], prg[0x79FF]]);
-    let key: u64 = if prg[0x7A25] == 0 && (2..=3).contains(&mode) && prg[0x97F1] > 0 {
+    // the grid (a menu of 9 items or more, $1130A) keeps $7A25 at 3 while it waits
+    let key: u64 = if (2..=3).contains(&mode) && prg[0x97F1] > 0 {
         3
     } else if prg[0x7A25] == 0 && (1..=16).contains(&n) {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -639,7 +646,12 @@ fn player(m: &mut Machine, s: &mut Sim) {
         return;
     }
     s.player_since += 1;
-    if key != 0 && s.player_acted && s.player_since == 120 {
+    // on a grid: its cursor ($97F0) and the count of characters entered ($97F2), to see whether a press was taken
+    static GRID_SEEN: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let grid_now = u16::from_be_bytes([m.prg_ram[0x97F0], m.prg_ram[0x97F2]]);
+    // a grid stays a grid whatever was pressed, so there only when the press changed nothing
+    let unanswered = key != 3 || grid_now == GRID_SEEN.load(std::sync::atomic::Ordering::Relaxed);
+    if key != 0 && s.player_acted && s.player_since == 120 && unanswered {
         // the press may have come before the game was ready for it: the same again, not a new choice
         s.player_q.extend(s.player_last.iter());
         eprintln!("PLAYER repeat at frame {}", s.frame);
@@ -668,16 +680,33 @@ fn player(m: &mut Machine, s: &mut Sim) {
     let (what, presses): (String, Vec<u16>) = match key & 3 {
         0 | 1 => (if key == 0 { "idle C".into() } else { "page C".into() }, vec![C, C, C, C, 0, 0, 0, 0]),
         2 => {
-            let i = (v % (n as u64 + 1)) as usize;
+            // the items' words: signed word offsets from $1E000 at $9854, each ending at $FF
+            let text = |k: usize| -> String {
+                let a = (0x1E000 + i16::from_be_bytes([prg[0x9854 + 2 * k], prg[0x9855 + 2 * k]]) as i32) as usize;
+                prg[a..].iter().take_while(|&&c| c != 0xFF).take(32).map(|&c| c as char).collect()
+            };
+            // PLAYER_PREFER=a|b|...: to steer to a scene, the first of those still to come that's on the menu is chosen,
+            // and it and the ones before it are done with
+            static PREFER_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let prefer: Vec<String> = std::env::var("PLAYER_PREFER").unwrap_or_default().split('|').filter(|v| !v.is_empty()).map(String::from).collect();
+            let at = PREFER_AT.load(std::sync::atomic::Ordering::Relaxed);
+            let found = prefer.iter().enumerate().skip(at).find_map(|(j, w)| (0..n).find(|&k| text(k) == *w).map(|k| (j, k)));
+            if let Some((j, _)) = found {
+                PREFER_AT.store(j + 1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let wanted = found.map(|(_, k)| k);
+            let i = wanted.unwrap_or((v % (n as u64 + 1)) as usize);
             if i == n {
                 (format!("menu {:x} B", key >> 2), vec![B, B, B, B, 0, 0, 0, 0])
             } else {
                 s.player_target = Some((i, prg[0x9710], 0));
-                (format!("menu {:x} item {} of {}", key >> 2, i, n), vec![])
+                (format!("menu {:x} item {} of {} {} [{}]", key >> 2, i, n, text(i), (0..n).map(text).collect::<Vec<_>>().join("/")), vec![])
             }
         }
         _ => {
-            let b = [UP, DOWN, 1 << 2, 1 << 3, C, C, B][(v % 7) as usize];
+            GRID_SEEN.store(grid_now, std::sync::atomic::Ordering::Relaxed);
+            // Start ends the entry
+            let b = [UP, DOWN, 1 << 2, 1 << 3, C, C, B, 1 << 7][(v % 8) as usize];
             (format!("grid {:x}", b), vec![b, b, b, b, 0, 0, 0, 0])
         }
     };
