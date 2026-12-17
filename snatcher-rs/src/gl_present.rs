@@ -317,8 +317,6 @@ void main() {
 /// The window's OpenGL.
 pub struct GlPresenter {
     pub gl: glow::Context,
-    /// showing a picture waits for the display's next refresh (the driver may refuse)
-    pub waits_for_refresh: bool,
     context: PossiblyCurrentContext,
     surface: Surface<WindowSurface>,
     size: (u32, u32),
@@ -353,7 +351,7 @@ impl GlPresenter {
         let surface = unsafe { display.create_window_surface(&config, &surface_attrs) }.map_err(|e| e.to_string())?;
         let context = context.make_current(&surface).map_err(|e| e.to_string())?;
         // never tear: the game keeps its own time on another thread, so this wait only costs this thread
-        let waits_for_refresh = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN)).is_ok();
+        let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
         // SAFETY: the context is current on this thread, and stays so
         let gl = unsafe {
             glow::Context::from_loader_function_cstr(|s| {
@@ -384,7 +382,7 @@ impl GlPresenter {
             gl.uniform_1_i32(gl.get_uniform_location(blit, "picture").as_ref(), 0);
             let window_tex = gl.create_texture()?;
             let back_tex = gl.create_texture()?;
-            Ok((window, GlPresenter { gl, waits_for_refresh, context, surface, size: (0, 0), blit, blit_brightness, window_tex, window_tex_size: (0, 0), back_tex, back_size: (0, 0), chain: None, crt_error: None, cable: 1.0 }))
+            Ok((window, GlPresenter { gl, context, surface, size: (0, 0), blit, blit_brightness, window_tex, window_tex_size: (0, 0), back_tex, back_size: (0, 0), chain: None, crt_error: None, cable: 1.0 }))
         }
     }
 
