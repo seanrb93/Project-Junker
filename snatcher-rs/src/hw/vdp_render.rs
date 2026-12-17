@@ -74,8 +74,12 @@ impl Vdp {
         let bg_idx = (self.reg[7] & 0x3F) as usize;
         let backdrop = self.cram[bg_idx & 0x3F];
         if !self.display_enabled() {
+            let c = match &self.palette_override {
+                Some(p) => p[0][bg_idx],
+                None => cram_rgb(backdrop, 0),
+            };
             for px in out.iter_mut().take(w) {
-                *px = cram_rgb(backdrop, 0);
+                *px = c;
             }
             return;
         }
@@ -171,11 +175,30 @@ impl Vdp {
                 }
             }
             let _ = spr_shadow_mask;
-            out[x] = cram_rgb(self.cram[(col & 0x3F) as usize], mode);
+            out[x] = match &self.palette_override {
+                Some(p) => p[mode as usize][(col & 0x3F) as usize],
+                None => cram_rgb(self.cram[(col & 0x3F) as usize], mode),
+            };
         }
     }
 
+    /// Planes A and B's horizontal scroll on line `y`, from the table in VRAM.
+    pub fn line_hscroll(&self, y: usize) -> [u16; 2] {
+        let hs_base = ((self.reg[13] & 0x3F) as usize) << 10;
+        let line_off = match self.reg[11] & 3 {
+            2 => (y & !7) * 4,
+            3 => y * 4,
+            _ => 0,
+        };
+        [self.vram16(hs_base + line_off) & 0x3FF, self.vram16(hs_base + line_off + 2) & 0x3FF]
+    }
+
     fn scroll_values(&self, plane_a: bool, y: usize, x_col: usize) -> (usize, usize) {
+        if let Some(o) = self.hscroll_override {
+            let vmode = self.reg[11] & 4 != 0;
+            let vs_idx = if vmode { (x_col / 2) * 2 + if plane_a { 0 } else { 1 } } else if plane_a { 0 } else { 1 };
+            return ((o[if plane_a { 0 } else { 1 }] & 0x3FF) as usize, (self.vsram[vs_idx.min(39)] & 0x3FF) as usize);
+        }
         // horizontal scroll
         let hs_base = ((self.reg[13] & 0x3F) as usize) << 10;
         let hmode = self.reg[11] & 3;

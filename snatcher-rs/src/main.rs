@@ -53,6 +53,11 @@ struct Video {
     pixels: Vec<u32>,
     w: usize,
     h: usize,
+    /// the scroll's in-between steps on the way to `pixels`, oldest first, and when they were handed over
+    between: Vec<Vec<u32>>,
+    at_refresh: u64,
+    /// counts the frames handed over
+    count: u64,
 }
 
 struct Shared {
@@ -82,6 +87,13 @@ struct Shared {
     vsync_tick: Condvar,
     /// show one game frame per this many refreshes; 0 = the display's rate doesn't fit, use the clock
     refreshes_per_frame: AtomicU32,
+    /// the display's rate in millihertz, 0 when unknown: the desktop's, as `vsync_thread` counts it, and the window's
+    /// screen's, when Windows says
+    refresh_mhz: AtomicU32,
+    screen_mhz: AtomicU32,
+    /// the window can show in-between frames: it draws through OpenGL, which waits for each refresh, and the display
+    /// is fast enough to gain from them
+    smooth_ok: std::sync::atomic::AtomicBool,
     has_audio: std::sync::atomic::AtomicBool,
     paused: std::sync::atomic::AtomicBool,
     focused: std::sync::atomic::AtomicBool,
@@ -355,6 +367,7 @@ fn vsync_thread(shared: Arc<Shared>, follow_display: bool) {
         if failed || now - last < 0.001 {
             // composition isn't running: leave pacing to the clock
             shared.refreshes_per_frame.store(0, Ordering::Relaxed);
+            shared.refresh_mhz.store(0, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(50));
             last = start.elapsed().as_secs_f64();
             continue;
@@ -367,9 +380,24 @@ fn vsync_thread(shared: Arc<Shared>, follow_display: bool) {
             times.sort_by(f64::total_cmp);
             let n = if follow_display { refreshes_per_frame(times[60]) } else { 0 };
             shared.refreshes_per_frame.store(n, Ordering::Relaxed);
+            shared.refresh_mhz.store((1000.0 / times[60]) as u32, Ordering::Relaxed);
             times.clear();
         }
     }
+}
+
+/// The display's refreshes per game frame: exactly so many when the game follows the display, else as measured,
+/// from the window's own screen if known.
+fn refreshes_per_game_frame(shared: &Shared) -> f64 {
+    let n = shared.refreshes_per_frame.load(Ordering::Relaxed);
+    if n > 0 {
+        return n as f64;
+    }
+    let screen = shared.screen_mhz.load(Ordering::Relaxed);
+    let mhz = if screen > 0 { screen } else { shared.refresh_mhz.load(Ordering::Relaxed) };
+    let r = mhz as f64 / 1000.0 * FRAME_SECONDS;
+    // a 120 Hz screen is 2.003 refreshes a frame: two, as far as showing steps goes
+    if (r / r.round() - 1.0).abs() < 0.005 { r.round() } else { r }
 }
 
 /// Waits accurately: a timer for most of it, then a short spin.
@@ -416,6 +444,9 @@ struct EmuHost {
     nav_repeat: [Repeat; 4],
     title: TitleMenu,
     title_frame: Vec<u32>,
+    /// this frame's in-between frames from the game, and then as shown, with subtitles and the rest
+    between_raw: Vec<Vec<u32>>,
+    between_ready: Vec<Vec<u32>>,
     fast_forward: bool,
     /// the game's count of the player's shots, as last seen
     shots: u16,
@@ -1123,6 +1154,15 @@ impl EmuHost {
 
     /// The picture, with the title menu's extra line, the subtitles and the Saved notice when they're there.
     fn show_game(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        let raw = std::mem::take(&mut self.between_raw);
+        self.between_ready = raw.iter().map(|f| self.game_picture(f, w, h, 320)).collect();
+        self.between_raw = raw;
+        let frame = self.game_picture(pixels, w, h, stride);
+        self.show(&frame, w, h, w);
+        self.title_frame = frame;
+    }
+
+    fn game_picture(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) -> Vec<u32> {
         let saved = self.saved_until.is_some_and(|t| Instant::now() < t);
         let mut frame = self.picture(pixels, w, h, stride, true);
         if let (true, Some(font)) = (saved, &self.log.font) {
@@ -1132,8 +1172,7 @@ impl EmuHost {
                 textlog::draw_notice(&mut frame, w, h, font, text);
             }
         }
-        self.show(&frame, w, h, w);
-        self.title_frame = frame;
+        frame
     }
 
     fn show(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
@@ -1141,6 +1180,10 @@ impl EmuHost {
             let mut v = self.shared.video.lock().unwrap();
             v.w = w;
             v.h = h;
+            // only a game frame shown by `show_game` has these
+            v.between = std::mem::take(&mut self.between_ready);
+            v.at_refresh = *self.shared.vsync.lock().unwrap();
+            v.count += 1;
             v.pixels.clear();
             for y in 0..h {
                 v.pixels.extend_from_slice(&pixels[y * stride..y * stride + w]);
@@ -1303,6 +1346,21 @@ impl Host for EmuHost {
 
     fn pad(&mut self) -> u16 {
         self.pad
+    }
+
+    fn wants_between(&self) -> u32 {
+        let rate = self.shared.settings.lock().unwrap().frame_rate;
+        if self.fast_forward || !self.shared.smooth_ok.load(Ordering::Relaxed) || rate == 60 {
+            return 0;
+        }
+        // steps of a frame: one a refresh, or fewer if the chosen rate is below the display's
+        let steps = (refreshes_per_game_frame(&self.shared) - 0.01).ceil() as u32;
+        if rate == 0 { steps } else { steps.min(rate / 60) }
+    }
+
+    fn between(&mut self, frames: &[Vec<u32>]) {
+        self.between_raw.clear();
+        self.between_raw.extend_from_slice(frames);
     }
 
     fn inspect(&mut self, m: &mut Machine) {
@@ -1475,6 +1533,13 @@ struct App {
     pointer_active: Instant,
     alt: bool,
     frame: Vec<u32>,
+    /// an in-between frame is on screen: draw again at the next refresh
+    animating: bool,
+    /// the frame handed over last time, and draws since, each a refresh as the drawing waits for one
+    shown_count: u64,
+    draws_since: u64,
+    /// when the window's screen's rate was last asked
+    screen_asked: Option<Instant>,
     window: Option<Rc<Window>>,
     /// the way to draw, if OpenGL 3.3 is there; `surface` otherwise
     gl: Option<GlPresenter>,
@@ -1698,7 +1763,14 @@ impl ApplicationHandler for App {
                 self.shared.mouse_buttons.store(buttons, Ordering::Relaxed);
                 self.shared.mouse_tapped.fetch_or(buttons, Ordering::Relaxed);
             }
-            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::RedrawRequested => {
+                self.draw();
+                if self.animating && self.gl.is_some() {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
             WindowEvent::Focused(focused) => {
                 self.shared.focused.store(focused, Ordering::Relaxed);
                 if !focused {
@@ -1747,14 +1819,40 @@ impl App {
     }
 
     fn draw(&mut self) {
+        self.animating = false;
         let Some(win) = &self.window else { return };
         let size = win.inner_size();
-        let (Some(dw), Some(dh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
+        let (Some(dw), Some(dh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            // minimised: nothing to show in-between frames on
+            self.shared.smooth_ok.store(false, Ordering::Relaxed);
+            return;
+        };
         // copy the picture and let go: the game thread needs this lock to deliver its next frame
+        if self.screen_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            self.screen_asked = Some(Instant::now());
+            let mhz = win.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(0);
+            self.shared.screen_mhz.store(mhz, Ordering::Relaxed);
+        }
+        // worth it with two refreshes or more a frame
+        let per_frame = refreshes_per_game_frame(&self.shared);
+        self.shared.smooth_ok.store(self.gl.as_ref().is_some_and(|g| g.waits_for_refresh) && per_frame >= 1.99, Ordering::Relaxed);
         let (w, h) = {
             let v = self.shared.video.lock().unwrap();
+            // the in-between steps spread over the frame's refreshes, counted from the one it came after; what's drawn
+            // now shows at the next
+            let k = v.between.len() + 1;
+            if v.count != self.shown_count {
+                self.shown_count = v.count;
+                self.draws_since = 0;
+            } else {
+                self.draws_since += 1;
+            }
+            // refreshes since: this window's draws, or the desktop's count if that's further on (a draw missed)
+            let since = self.draws_since.max(self.shared.vsync.lock().unwrap().saturating_sub(v.at_refresh));
+            let j = if k > 1 && per_frame > 1.0 { ((since as f64 * k as f64 / per_frame) as usize + 1).min(k) } else { k };
+            self.animating = j < k;
             self.frame.clear();
-            self.frame.extend_from_slice(&v.pixels);
+            self.frame.extend_from_slice(if j < k { &v.between[j - 1] } else { &v.pixels });
             (v.w, v.h)
         };
         let (scale, filter, brightness, scanlines, cable, style) = {
@@ -2082,6 +2180,9 @@ Details are in {}", info, crash_path.display()));
         vsync: Mutex::new(0),
         vsync_tick: Condvar::new(),
         refreshes_per_frame: AtomicU32::new(0),
+        refresh_mhz: AtomicU32::new(0),
+        screen_mhz: AtomicU32::new(0),
+        smooth_ok: std::sync::atomic::AtomicBool::new(false),
         has_audio: Default::default(),
         paused: Default::default(),
         focused: std::sync::atomic::AtomicBool::new(true),
@@ -2104,12 +2205,12 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), between_raw: Vec::new(), between_ready: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
             sched::run(machine, host);
         })
         .expect("game thread");
 
-    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), touches: Vec::new(), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), blueprint: None, cover: None, characters: None, jamie: None, mika: None, katrina: None, poster: None, metal_gear: None, told_crt_error: false };
+    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), touches: Vec::new(), pointer_active: Instant::now(), alt: false, frame: Vec::new(), animating: false, shown_count: 0, draws_since: 0, screen_asked: None, window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), blueprint: None, cover: None, characters: None, jamie: None, mika: None, katrina: None, poster: None, metal_gear: None, told_crt_error: false };
     let _ = event_loop.run_app(&mut app);
     drop(stream);
     std::process::exit(0);

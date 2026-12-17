@@ -17,6 +17,11 @@ pub struct SpritePatch {
 #[derive(Clone)]
 pub struct Vdp {
     pub sprite_patch: Option<SpritePatch>,
+    /// planes A and B's horizontal scroll, used instead of the table in VRAM: for drawing in-between frames
+    pub hscroll_override: Option<[u16; 2]>,
+    /// the colours to show, by palette index, for normal, shadow and highlight, instead of CRAM's: for drawing
+    /// in-between frames of a fade
+    pub palette_override: Option<Box<[[u32; 64]; 3]>>,
     /// diagnostics
     pub log_vsram: bool,
     pub vsram_log: Vec<(u16, u16, u16, u16)>,
@@ -59,6 +64,8 @@ impl Vdp {
     pub fn new() -> Vdp {
         Vdp {
             sprite_patch: None,
+            hscroll_override: None,
+            palette_override: None,
             log_vsram: false,
             vsram_log: Vec::new(),
             line_now: 0,

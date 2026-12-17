@@ -175,6 +175,9 @@ pub struct Settings {
     pub scanlines: u32,
     pub cable: Cable,
     pub fullscreen: bool,
+    /// the most frames a second to show, on displays faster than 60 Hz: the game runs at 60 and scrolling scenes get
+    /// in-between frames up to this. One of `FRAME_RATES`; 0 = as fast as the display goes
+    pub frame_rate: u32,
     // sound, 0 to 10
     pub master: u32,
     pub cd_music: u32,
@@ -218,6 +221,7 @@ impl Default for Settings {
             scanlines: 55,
             cable: Cable::Composite,
             fullscreen: false,
+            frame_rate: 0,
             master: 10,
             cd_music: 10,
             fm_psg: 10,
@@ -252,6 +256,13 @@ fn border_name(b: Border) -> &'static str {
         Border::Poster => "poster",
         Border::MetalGear => "metal_gear",
     }
+}
+
+/// The choices of `Settings::frame_rate`, 60 being no in-between frames.
+pub const FRAME_RATES: [u32; 5] = [60, 120, 180, 240, 0];
+
+pub fn frame_rate_name(r: u32) -> String {
+    if r == 0 { "display".into() } else { r.to_string() }
 }
 
 fn scale_name(s: Scale) -> &'static str {
@@ -356,6 +367,9 @@ impl Settings {
                     }
                 }
                 "fullscreen" => s.fullscreen = v.parse().unwrap_or(s.fullscreen),
+                "frame_rate" => {
+                    s.frame_rate = if v == "display" { 0 } else { v.parse().ok().filter(|r| FRAME_RATES.contains(r)).unwrap_or(s.frame_rate) }
+                }
                 "volume_master" => s.master = num(s.master, 0, 10),
                 "volume_cd_music" => s.cd_music = num(s.cd_music, 0, 10),
                 "volume_fm_psg" => s.fm_psg = num(s.fm_psg, 0, 10),
@@ -420,7 +434,8 @@ impl Settings {
         o += &format!("fast_forward_speed = {}\n", self.fast_forward_speed);
         o += "# Follow the display's refresh when it's a multiple of the game's 59.92 Hz, such as 60, 120 or 240 Hz.\n";
         o += &format!("follow_display = {}\n\n", self.follow_display);
-        o += &format!("scale = {}\nborder = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\n\n", scale_name(self.scale), border_name(self.border), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen);
+        o += "# frame_rate: 60, 120, 180, 240 or display. The game runs at 60; on faster displays, scrolling gets in-between frames up to this.\n";
+        o += &format!("scale = {}\nborder = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\nframe_rate = {}\n\n", scale_name(self.scale), border_name(self.border), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen, frame_rate_name(self.frame_rate));
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
         o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\nmouse_aim = {}\nrumble = {}\nsubtitles = {}\nlarge_subtitles = {}\nsubtitle_box = {}\ndim_used_commands = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble, self.subtitles, self.large_subtitles, self.subtitle_box, self.dim_used_commands);
@@ -462,12 +477,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frame_rate_takes_its_choices_only() {
+        assert_eq!(Settings::default().frame_rate, 0);
+        assert_eq!(Settings::parse("frame_rate = 120\n").frame_rate, 120);
+        assert_eq!(Settings::parse("frame_rate = 120\nframe_rate = display\n").frame_rate, 0);
+        assert_eq!(Settings::parse("frame_rate = 144\n").frame_rate, 0);
+        assert!(Settings::default().to_text().contains("frame_rate = display"));
+    }
+
+    #[test]
     fn everything_survives_a_round_trip() {
         let mut s = Settings::default();
         s.scale = Scale::Stretch;
         s.filter = Filter::Crt;
         s.brightness = 120;
         s.fullscreen = true;
+        s.frame_rate = 120;
         s.master = 7;
         s.cd_music = 0;
         s.fm_psg = 3;

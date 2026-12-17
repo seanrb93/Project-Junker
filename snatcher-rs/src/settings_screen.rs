@@ -32,6 +32,7 @@ enum Item {
     Scanlines,
     Cable,
     Fullscreen,
+    FrameRate,
     Master,
     CdMusic,
     FmPsg,
@@ -104,7 +105,7 @@ fn items(p: Page, filter: Filter, subtitles: bool) -> Vec<Item> {
                 Filter::Crt => v.push(Item::Cable),
                 _ => {}
             }
-            v.extend([Item::Brightness, Item::Fullscreen]);
+            v.extend([Item::Brightness, Item::Fullscreen, Item::FrameRate]);
         },
         Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
         Page::Game => {
@@ -388,6 +389,10 @@ impl SettingsScreen {
                 s.fullscreen = !s.fullscreen;
                 true
             }
+            Item::FrameRate => {
+                s.frame_rate = cycle(&crate::settings::FRAME_RATES, s.frame_rate, dir);
+                true
+            }
             Item::Master => step(&mut s.master),
             Item::CdMusic => step(&mut s.cd_music),
             Item::FmPsg => step(&mut s.fm_psg),
@@ -455,6 +460,7 @@ impl SettingsScreen {
                 s.scanlines = d.scanlines;
                 s.cable = d.cable;
                 s.fullscreen = d.fullscreen;
+                s.frame_rate = d.frame_rate;
             }
             Page::Sound => {
                 s.master = d.master;
@@ -546,6 +552,7 @@ impl SettingsScreen {
             }
             .to_string(),
             Item::Fullscreen => onoff(s.fullscreen),
+            Item::FrameRate => if s.frame_rate == 0 { "Display".into() } else { format!("{}", s.frame_rate) },
             Item::Master => format!("{}", s.master),
             Item::CdMusic => format!("{}", s.cd_music),
             Item::FmPsg => format!("{}", s.fm_psg),
@@ -595,6 +602,7 @@ impl SettingsScreen {
             Item::Scanlines => "Scanlines".into(),
             Item::Cable => "Cable".into(),
             Item::Fullscreen => "Fullscreen".into(),
+            Item::FrameRate => "Frame rate".into(),
             Item::Master => "Master".into(),
             Item::CdMusic => "CD music".into(),
             Item::FmPsg => "FM and PSG".into(),
