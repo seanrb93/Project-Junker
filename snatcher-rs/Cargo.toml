@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+# controllers
+sdl3-sys = { version = "0.7.3", features = ["build-from-source-static"] }
 chd = "0.4.0"
 cpal = "0.18.2"
 glow = "0.16"
@@ -12,10 +14,6 @@ glutin-winit = "0.5"
 png = "0.17"
 softbuffer = "0.4.8"
 winit = "0.30.13"
-
-# Controllers through SDL, except in the Android app, where SDL would need its own Java activity
-[target.'cfg(not(target_os = "android"))'.dependencies]
-sdl3-sys = { version = "0.7.3", features = ["build-from-source-static"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.13", features = ["android-native-activity"] }

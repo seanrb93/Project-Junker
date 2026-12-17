@@ -1,0 +1,69 @@
+package io.github.snatcherport;
+
+import android.app.NativeActivity;
+import android.os.Bundle;
+import android.view.InputDevice;
+import android.view.InputEvent;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+
+import org.libsdl.app.SDL;
+import org.libsdl.app.SDLControllerManager;
+
+/**
+ * The game's NativeActivity, plus SDL's controller support. SDL learns about controllers from Java: its Java side
+ * lists the devices, and is handed their button and stick events here. The game's library leaves pad events
+ * unhandled (see build_apk.py) so that they reach this class; everything else stays with the library.
+ */
+public class SnatcherActivity extends NativeActivity {
+    @Override
+    protected void onCreate(Bundle state) {
+        // NativeActivity opens the library itself, without the start-up SDL needs to find its Java classes; load it
+        // here first and run that (NativeActivity then gets the same copy)
+        System.loadLibrary("snatcher_android");
+        // once per process: SDL's set-up makes new locks each time, under a game thread that may still be running
+        if (!sdlReady) {
+            nativeInit();
+            SDL.setupJNI();
+            SDL.initialize();
+            sdlReady = true;
+        }
+        SDL.setContext(this);
+        super.onCreate(state);
+    }
+
+    private static boolean sdlReady;
+
+    private static native void nativeInit();
+
+    private static boolean fromPad(InputEvent e) {
+        int s = e.getSource();
+        return (s & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+            || (s & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (fromPad(e)) {
+            if (!SDLControllerManager.isDeviceSDLJoystick(e.getDeviceId())) {
+                // e.g. a pad just unplugged
+            } else if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                SDLControllerManager.onNativePadDown(e.getDeviceId(), e.getKeyCode(), e.getScanCode());
+            } else if (e.getAction() == KeyEvent.ACTION_UP) {
+                SDLControllerManager.onNativePadUp(e.getDeviceId(), e.getKeyCode(), e.getScanCode());
+            }
+            // a pad's B or Back must not close the game
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        if ((e.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+            SDLControllerManager.handleJoystickMotionEvent(e);
+            return true;
+        }
+        return super.dispatchGenericMotionEvent(e);
+    }
+}

@@ -8,7 +8,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-#[cfg(not(target_os = "android"))]
 use sdl3_sys::everything as sdl;
 use snatcher::disc::Disc;
 use snatcher::hw::Machine;
@@ -103,7 +102,6 @@ struct PadState {
 /// Button names as they are in snatcher.ini. The triggers are analogue, and count as buttons here.
 const PAD_BUTTONS: [&str; 15] = ["South", "East", "West", "North", "Back", "Guide", "Start", "LeftStick", "RightStick", "LeftShoulder", "RightShoulder", "DpadUp", "DpadDown", "DpadLeft", "DpadRight"];
 /// SDL's buttons, in the order of `PAD_BUTTONS`.
-#[cfg(not(target_os = "android"))]
 const SDL_BUTTONS: [sdl::SDL_GamepadButton; 15] = [sdl::SDL_GAMEPAD_BUTTON_SOUTH, sdl::SDL_GAMEPAD_BUTTON_EAST, sdl::SDL_GAMEPAD_BUTTON_WEST, sdl::SDL_GAMEPAD_BUTTON_NORTH, sdl::SDL_GAMEPAD_BUTTON_BACK, sdl::SDL_GAMEPAD_BUTTON_GUIDE, sdl::SDL_GAMEPAD_BUTTON_START, sdl::SDL_GAMEPAD_BUTTON_LEFT_STICK, sdl::SDL_GAMEPAD_BUTTON_RIGHT_STICK, sdl::SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, sdl::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, sdl::SDL_GAMEPAD_BUTTON_DPAD_UP, sdl::SDL_GAMEPAD_BUTTON_DPAD_DOWN, sdl::SDL_GAMEPAD_BUTTON_DPAD_LEFT, sdl::SDL_GAMEPAD_BUTTON_DPAD_RIGHT];
 const LEFT_TRIGGER: u32 = 1 << 15;
 const RIGHT_TRIGGER: u32 = 1 << 16;
@@ -160,7 +158,6 @@ fn pad_nav(st: PadState) -> u32 {
     v
 }
 
-#[cfg(not(target_os = "android"))]
 /// Controllers, through SDL: its own only subsystem here is the gamepad one, and only the game thread touches it.
 struct Pads {
     open: Vec<*mut sdl::SDL_Gamepad>,
@@ -169,7 +166,6 @@ struct Pads {
     last_used: Option<*mut sdl::SDL_Gamepad>,
 }
 
-#[cfg(not(target_os = "android"))]
 fn pad_style_of(t: sdl::SDL_GamepadType) -> PadStyle {
     match t {
         sdl::SDL_GAMEPAD_TYPE_XBOX360 => PadStyle::Xbox360,
@@ -186,12 +182,16 @@ fn pad_style_of(t: sdl::SDL_GamepadType) -> PadStyle {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 impl Pads {
     fn new() -> Option<Pads> {
         unsafe {
             // SDL normally ignores pads unless one of its windows has focus, and our window isn't one of its
             sdl::SDL_SetHint(sdl::SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, c"1".as_ptr());
+            // on Android, pads come through the system's own input (SnatcherActivity.java). SDL's direct USB access
+            // would ask the player's permission for each one; it stays off anyway, as the activity never starts
+            // its Java side (HIDDeviceManager), but this says so
+            #[cfg(target_os = "android")]
+            sdl::SDL_SetHint(sdl::SDL_HINT_JOYSTICK_HIDAPI, c"0".as_ptr());
             if !sdl::SDL_Init(sdl::SDL_INIT_GAMEPAD) {
                 return None;
             }
@@ -298,27 +298,6 @@ impl Pads {
             }
             st
         }
-    }
-}
-
-/// No SDL in an Android app (its controller support needs its own Java activity): touch, and keys, only.
-#[cfg(target_os = "android")]
-struct Pads;
-
-#[cfg(target_os = "android")]
-impl Pads {
-    fn new() -> Option<Pads> {
-        None
-    }
-    fn style(&self) -> PadStyle {
-        PadStyle::Generic
-    }
-    fn names(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn rumble(&self, _low: u16, _high: u16, _ms: u32) {}
-    fn read(&mut self) -> PadState {
-        PadState::default()
     }
 }
 
