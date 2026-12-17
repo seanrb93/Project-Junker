@@ -68,8 +68,24 @@ fn pick_a3(m: &mut Machine, r: &mut Regs, a: u32, b: u32) {
     }
 }
 
+/// For the oracle's whole-run comparisons only: when not 0, the random number $12030 and $FD8C (the scenery's
+/// animations) draw from is set to this (plus the count of draws since it was set) first, since it's also stepped every
+/// frame and so how many frames something took would otherwise change what they draw.
+pub static RNG_PIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Called on entering $12030 or $FD8C, translated or not.
+pub fn rng_pin(m: &mut Machine) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let p = RNG_PIN.load(Relaxed);
+    if p != 0 {
+        RNG_PIN.store(p + (1 << 32), Relaxed);
+        m.swl(0x786A, (p as u32).wrapping_add((p >> 32) as u32 * 0x9E37_79B9));
+    }
+}
+
 /// $12030: D2 = byte $12010[low 5 bits of the $FD96 result].
 pub fn sub_12030(m: &mut Machine, r: &mut Regs) {
+    rng_pin(m);
     call_sub(m, r, 0xFD96);
     r.dw(0, w(r, 0) & 0x1F);
     r.d[2] = 0;

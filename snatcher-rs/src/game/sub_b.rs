@@ -1710,6 +1710,7 @@ fn fd68(m: &mut Machine, r: &mut Regs) {
 
 /// $FD8C: random number in D0.w, scaled by D4.w, plus D3.w.
 pub fn fd8c(m: &mut Machine, r: &mut Regs) {
+    super::sub_e::rng_pin(m);
     fd96(m, r);
     r.d[0] = (w(r, 0) as u32).wrapping_mul(w(r, 4) as u32);
     r.d[0] = r.d[0].rotate_left(16);

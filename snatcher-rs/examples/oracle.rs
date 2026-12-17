@@ -77,11 +77,26 @@ impl MemoryAccess for MainBus<'_> {
     fn reset_instruction(&mut self) {}
 }
 
+/// WATCH_RNG=1: each place the original reads the random number ($786A-$786D), once.
+fn watch_rng(a: u32) {
+    if (0x786A..0x786E).contains(&(a & 0xFFFFFF)) && std::env::var("WATCH_RNG").is_ok() {
+        static SEEN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+        let pc = sim().sub.regs.pc.0 & 0xFFFFFF;
+        let mut v = SEEN.lock().unwrap();
+        if !v.contains(&pc) {
+            v.push(pc);
+            eprintln!("RNG READ pc {:06x} frame {}", pc, sim().frame);
+        }
+    }
+}
+
 impl MemoryAccess for SubBus<'_> {
     fn get_byte(&mut self, a: u32) -> Option<u8> {
+        watch_rng(a);
         Some(self.m.sub_read8(a))
     }
     fn get_word(&mut self, a: u32) -> Option<u16> {
+        watch_rng(a);
         Some(self.m.sub_read16(a))
     }
     fn set_byte(&mut self, a: u32, v: u8) -> Option<()> {
@@ -203,10 +218,25 @@ struct Sim {
     vs_hist: VecDeque<Vec<(u16, u16, u16, u16)>>,
     bus_cost: u32,
     flick: bool,
+    /// the pictures so far (each one that differs from the one before) and frames since the last appeared, its
+    /// hash, and the key and pad of the frame before: for PAD_LOG and PAD_REPLAY
+    pic: (u64, u32),
+    anchor: (u64, u32, u32),
+    seen: HashMap<u64, u32>,
+    pad_replay: Option<HashMap<(u64, u32, u32), u16>>,
     flicks: u32,
     fb_prev: [Vec<u32>; 2],
     monkey: Option<u64>,
     monkey_pad: u16,
+    player: Option<u64>,
+    player_q: VecDeque<u16>,
+    player_key: u64,
+    player_since: u32,
+    player_acted: bool,
+    player_target: Option<(usize, u8, u32)>,
+    player_last: Vec<u16>,
+    player_n: u32,
+    player_patched: bool,
     /// routines found to wait, though not marked `blocking`: they stop being compared
     waits: BTreeSet<(bool, u32)>,
     fuzz_fiber: fiber::Fiber,
@@ -354,7 +384,65 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
             s.vs_hist.pop_front();
         }
     }
-    if s.snap > 0 && frame % s.snap == s.snap - 1 {
+    if std::env::var("FRAME_LOG").is_ok() || std::env::var("PAD_LOG").is_ok() || s.pad_replay.is_some() {
+        // FRAME_LOG=1: each frame's picture as a hash, into frames.txt, for comparing whole runs of the originals and
+        // the translations. PAD_LOG=1: the pad each frame, into pads.txt, by the picture showing when it was set
+        // and the frames since it appeared, for PAD_REPLAY to give the other run the same input at the same moments
+        // although its timing differs a little. The picture is the last one shown 4 frames or more, by its hash and
+        // how many times it has been that before, so in-between pictures one run shows and the other doesn't, like a
+        // reveal paced by the CPU, don't shift the key.
+        use std::hash::{Hash, Hasher};
+        use std::io::Write;
+        let (w, h) = s.fb_size;
+        let mut hs = std::collections::hash_map::DefaultHasher::new();
+        for y in 0..h {
+            s.fb[y * 320..y * 320 + w].hash(&mut hs);
+        }
+        let hash = hs.finish();
+        if std::env::var("FRAME_LOG").is_ok() {
+            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(format!("{}/frames.txt", s.out)).unwrap();
+            let _ = writeln!(f, "{} {:016x}", frame + 1, hash);
+        }
+        if std::env::var("PAD_LOG").is_ok() && m.pad[0] != 0 {
+            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(format!("{}/pads.txt", s.out)).unwrap();
+            let (h, n, t) = s.anchor;
+            let _ = writeln!(f, "{:016x} {} {} {}", h, n, frame - t, m.pad[0]);
+        }
+        s.pic = if frame == 0 || hash != s.pic.0 { (hash, 0) } else { (hash, s.pic.1 + 1) };
+        if s.pic.1 == 3 {
+            let n = s.seen.entry(hash).or_insert(0);
+            *n += 1;
+            s.anchor = (hash, *n, frame - 3);
+        }
+    }
+    // EDGES=1: presses given (the pad's newly set bits) against frames the sub CPU's newly-pressed byte ($7981)
+    // shows them, to see whether any are lost on the way
+    if std::env::var("EDGES").is_ok() {
+        static E: std::sync::Mutex<(u16, u32, u32, u32)> = std::sync::Mutex::new((0, 0, 0, 0));
+        let mut e = E.lock().unwrap();
+        if m.pad[0] & !e.0 != 0 {
+            e.1 += 1;
+        }
+        if m.prg_ram[0x7981] != 0 {
+            e.2 += 1;
+        }
+        e.0 = m.pad[0];
+        e.3 += 1;
+        if frame % 1000 == 999 || s.frame + 1 >= s.frames {
+            eprintln!("EDGES frame {} presses {} seen by the sub {}", frame + 1, e.1, e.2);
+        }
+    }
+    // TRACE=from,to,addr,...: those sub CPU bytes (hex addresses) each frame in that range, with the pad
+    if let Ok(t) = std::env::var("TRACE") {
+        let v: Vec<&str> = t.split(',').collect();
+        let (lo, hi): (u32, u32) = (v[0].parse().unwrap(), v[1].parse().unwrap());
+        if (lo..=hi).contains(&frame) {
+            let b: Vec<String> = v[2..].iter().map(|a| format!("{}={:02x}", a, m.prg_ram[usize::from_str_radix(a, 16).unwrap()])).collect();
+            eprintln!("TRACE {} pad={:02x} sub_pc={:06x} {}", frame, m.pad[0], s.sub.regs.pc.0 & 0xFFFFFF, b.join(" "));
+        }
+    }
+    // SNAP_FROM=frame: no pictures before it
+    if s.snap > 0 && frame % s.snap == s.snap - 1 && frame + 1 >= std::env::var("SNAP_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0) {
         let (w, h) = s.fb_size;
         let mut ppm = format!("P6\n{} {}\n255\n", w, h).into_bytes();
         for y in 0..h {
@@ -387,6 +475,11 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
     s.frame += 1;
     if s.frame >= s.frames {
         s.done = true;
+    }
+    if let Some(r) = &s.pad_replay {
+        let (h, n, t) = s.anchor;
+        m.pad[0] = r.get(&(h, n, s.frame - t)).copied().unwrap_or(0);
+        return;
     }
     if let Some(q) = s.quick.as_mut() {
         use snatcher::quick_load::{Seen, Step};
@@ -442,6 +535,10 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
         }
         return;
     }
+    if s.player.is_some() {
+        player(m, s);
+        return;
+    }
     if let Some(seed) = s.monkey.as_mut() {
         // random play: a button every so often, longer holds on directions
         if s.frame % 12 == 0 {
@@ -471,6 +568,128 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
         let f = s.frame;
         m.pad[0] = if p.split(',').filter_map(|v| v.parse::<u32>().ok()).any(|at| f >= at && f < at + 6) { 1 << 7 } else { 0 };
     }
+}
+
+/// PLAYER: what the game waits for, from the sub CPU's memory (as the port's menu hints read it): 1 the end of a page,
+/// 2 a command menu (hash of its items), 3 a grid of keys; 0 nothing. Once one has held 30 frames, a press for it: C
+/// for a page; for a menu a random item, the cursor stepped to it a press at a time, each once the last has moved it (or
+/// after 30 frames), and chosen with C once it has sat there 8 frames, or B to back out; for a grid a random step, C or B.
+/// The same press again if it's still waiting 120 frames later, a new one every 600, and C after 900 frames of nothing waiting.
+fn player(m: &mut Machine, s: &mut Sim) {
+    use std::io::Write;
+    const UP: u16 = 1 << 0;
+    const DOWN: u16 = 1 << 1;
+    const B: u16 = 1 << 4;
+    const C: u16 = 1 << 5;
+    if snatcher::game::sub_e::RNG_PIN.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        player_pin(s);
+    }
+    // PLAYER_PATCH=addr:byte,...: sub CPU bytes (hex) set the frame after the PLAYER_DUMP choice, to find which
+    // difference between two runs matters
+    if !s.player_patched && std::env::var("PLAYER_DUMP").ok().and_then(|v| v.parse().ok()) == Some(s.player_n) {
+        s.player_patched = true;
+        for kv in std::env::var("PLAYER_PATCH").unwrap_or_default().split(',').filter(|v| !v.is_empty()) {
+            let (k, v) = kv.split_once(':').unwrap();
+            m.prg_ram[usize::from_str_radix(k, 16).unwrap()] = u8::from_str_radix(v, 16).unwrap();
+        }
+    }
+    if let Some(p) = s.player_q.pop_front() {
+        m.pad[0] = p;
+        return;
+    }
+    m.pad[0] = 0;
+    let prg = &m.prg_ram;
+    let n = prg[0x9853] as usize;
+    let mode = u16::from_be_bytes([prg[0x79FE], prg[0x79FF]]);
+    let key: u64 = if prg[0x7A25] == 0 && (2..=3).contains(&mode) && prg[0x97F1] > 0 {
+        3
+    } else if prg[0x7A25] == 0 && (1..=16).contains(&n) {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &b in [prg[0x980C], prg[0x980D]].iter().chain(&prg[0x9854..0x9854 + 2 * n]) {
+            h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+        h << 2 | 2
+    } else if prg[0x9740] == 5 {
+        1
+    } else {
+        0
+    };
+    if key != s.player_key {
+        s.player_key = key;
+        s.player_since = 0;
+        s.player_acted = false;
+        s.player_target = None;
+    }
+    if let Some((t, last, wait)) = s.player_target {
+        let cur = prg[0x9710];
+        let wait = if cur != last { 0 } else { wait + 1 };
+        s.player_target = Some((t, cur, wait));
+        if cur as usize == t {
+            if wait >= 8 {
+                s.player_last = vec![C, C, C, C, 0, 0, 0, 0];
+                s.player_q.extend(s.player_last.iter());
+                s.player_target = None;
+                s.player_since = 0;
+            }
+        } else if wait == 0 || wait >= 30 {
+            let b = if (cur as usize) < t { DOWN } else { UP };
+            s.player_q.extend([b, b, b, b, 0, 0, 0, 0]);
+            s.player_target = Some((t, cur, 1));
+        }
+        return;
+    }
+    s.player_since += 1;
+    if key != 0 && s.player_acted && s.player_since == 120 {
+        // the press may have come before the game was ready for it: the same again, not a new choice
+        s.player_q.extend(s.player_last.iter());
+        return;
+    }
+    let due = match (key, s.player_acted) {
+        (0, _) => s.player_since % 900 == 0,
+        (_, false) => s.player_since == 30,
+        (_, true) => s.player_since % 600 == 0,
+    };
+    if !due {
+        return;
+    }
+    s.player_acted = true;
+    s.player_since = 0;
+    if key != 0 {
+        s.player_n += 1;
+        player_pin(s);
+        // PLAYER_DUMP=n: the sub CPU's memory at the n-th choice, to see what two runs that part there differ in
+        if std::env::var("PLAYER_DUMP").ok().and_then(|v| v.parse().ok()) == Some(s.player_n) {
+            std::fs::write(format!("{}/player_dump.bin", s.out), &m.prg_ram).unwrap();
+        }
+    }
+    // only choices draw from the player's random numbers, so a press one run needs and the other doesn't changes none
+    let v = if key & 3 == 2 || key == 3 { rng(s.player.as_mut().unwrap()) as u64 } else { 0 };
+    let (what, presses): (String, Vec<u16>) = match key & 3 {
+        0 | 1 => (if key == 0 { "idle C".into() } else { "page C".into() }, vec![C, C, C, C, 0, 0, 0, 0]),
+        2 => {
+            let i = (v % (n as u64 + 1)) as usize;
+            if i == n {
+                (format!("menu {:x} B", key >> 2), vec![B, B, B, B, 0, 0, 0, 0])
+            } else {
+                s.player_target = Some((i, prg[0x9710], 0));
+                (format!("menu {:x} item {} of {}", key >> 2, i, n), vec![])
+            }
+        }
+        _ => {
+            let b = [UP, DOWN, 1 << 2, 1 << 3, C, C, B][(v % 7) as usize];
+            (format!("grid {:x}", b), vec![b, b, b, b, 0, 0, 0, 0])
+        }
+    };
+    s.player_q.extend(presses.iter());
+    s.player_last = presses;
+    let mut f = std::fs::OpenOptions::new().append(true).create(true).open(format!("{}/player.txt", s.out)).unwrap();
+    let _ = writeln!(f, "{} {}", s.frame, what);
+}
+
+/// What's drawn at random ($12030, $FD8C) from here on: the same in both runs, whatever their timing.
+fn player_pin(s: &Sim) {
+    let pin = (s.player_n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ s.player.unwrap();
+    snatcher::game::sub_e::RNG_PIN.store((pin >> 32) | 1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Time passes on the main CPU: finishes lines (each runs the sub CPU) and delivers due interrupts.
@@ -1029,6 +1248,20 @@ fn run_sub_until(m: &mut Machine, stop: u32, stop_sp: u32) {
             eprintln!("{}", v.join(" "));
             std::process::exit(1);
         }
+        if matches!(pc, 0xFD96 | 0xFD8C) && std::env::var("WATCH_RNG").is_ok() {
+            let sp = s.sub.regs.ssp.0 as usize & 0xFFFFF;
+            let ret = u32::from_be_bytes([m.prg_ram[sp], m.prg_ram[sp + 1], m.prg_ram[sp + 2], m.prg_ram[sp + 3]]);
+            static SEEN: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
+            let mut v = SEEN.lock().unwrap();
+            if !v.contains(&(pc, ret)) {
+                v.push((pc, ret));
+                eprintln!("RNG CALL {:06x} from {:06x} frame {}", pc, ret, s.frame);
+            }
+        }
+        if matches!(pc, 0x12030 | 0xFD8C) && s.sub_mode == 0 {
+            // the translation pins in sub_12030 and fd8c themselves
+            snatcher::game::sub_e::rng_pin(m);
+        }
         if m.sub_waiting && pc == s.sub_wait_pc {
             sub_advance(m, 40);
             continue;
@@ -1134,6 +1367,12 @@ struct FuzzJob {
 
 static mut FUZZ_JOB: *mut FuzzJob = std::ptr::null_mut();
 const FUZZ_OPS: u64 = 6_000_000;
+
+/// FUZZ_OPS=n: how long the translation may run before it counts as waiting
+fn fuzz_ops() -> u64 {
+    static N: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("FUZZ_OPS").ok().and_then(|v| v.parse().ok()).unwrap_or(FUZZ_OPS))
+}
 const FUZZ_STEPS: u64 = 1_500_000;
 /// Bus accesses between looks at the fuzz fiber's stack.
 const STACK_CHECK: u64 = 4096;
@@ -1159,12 +1398,12 @@ fn fuzz_hook(m: &mut Machine) {
     if unsafe { FUZZ_STACK_TOP }.saturating_sub(stack_here()) >= FUZZ_STACK_LIMIT {
         std::panic::resume_unwind(Box::new(StackOut));
     }
-    if m.main_ops < FUZZ_OPS && m.sub_ops < FUZZ_OPS {
+    if m.main_ops < fuzz_ops() && m.sub_ops < fuzz_ops() {
         if m.time_hook.is_some() {
-            m.main_ops_next = (m.main_ops + STACK_CHECK).min(FUZZ_OPS);
+            m.main_ops_next = (m.main_ops + STACK_CHECK).min(fuzz_ops());
         }
         if m.sub_time_hook.is_some() {
-            m.sub_ops_next = (m.sub_ops + STACK_CHECK).min(FUZZ_OPS);
+            m.sub_ops_next = (m.sub_ops + STACK_CHECK).min(fuzz_ops());
         }
         return;
     }
@@ -1252,7 +1491,9 @@ fn fuzz_orig(m: &mut Machine, r: &mut Regs, pc: u32, is_main: bool, is_int: bool
     let sp = cpu.regs.ssp.0.wrapping_add(if is_int { 6 } else { 4 });
     cpu.regs.pc = Wrapping(pc);
     unsafe { FUZZ_MIN_SP = cpu.regs.ssp.0 & 0xFFFFFF };
-    for _ in 0..FUZZ_STEPS {
+    // FUZZ_STEPS=n: how long the original may run before it counts as waiting
+    let steps = std::env::var("FUZZ_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(FUZZ_STEPS);
+    for _ in 0..steps {
         unsafe { FUZZ_MIN_SP = FUZZ_MIN_SP.min(cpu.regs.ssp.0 & 0xFFFFFF) };
         let p = cpu.regs.pc.0 & 0xFFFFFF;
         if p == magic && cpu.regs.ssp.0 == sp {
@@ -1530,6 +1771,15 @@ fn fuzz_compare(mut a: Machine, n: &'static Native, is_main: bool, start: Regs, 
     if oo == 1 || no == 1 {
         // one waits and the other doesn't: a real difference
         st.fail += 1;
+        if let (Ok(dir), Some((ram, prg))) = (std::env::var("FUZZ_DUMP"), &start_ram) {
+            let tag = format!("{}/{}_{:06x}_loop{}", dir, n.name, n.pc, st.fail);
+            let _ = std::fs::write(format!("{}_before.bin", tag), if is_main { &ram[..] } else { &prg[..] });
+            let _ = std::fs::write(format!("{}_regs.txt", tag), format!("start {:08x?}\n", start));
+            // where the original was at the end: the last few thousand steps
+            let t = &sim().trace;
+            let tail: String = t[t.len().saturating_sub(4000)..].iter().map(|p| format!("{:06x}\n", p)).collect();
+            let _ = std::fs::write(format!("{}_trace.txt", tag), format!("{} steps\n{}", t.len(), tail));
+        }
         if st.fail <= 5 {
             eprintln!("FUZZ FAIL {} ${:06x}: original {} translation {}\n  regs {:08x?} damage {}", n.name, n.pc, if oo == 1 { "loops" } else { "returns" }, if no == 1 { "loops" } else { "returns" }, start, damage);
         }
@@ -1710,10 +1960,31 @@ fn main() {
         vs_hist: Default::default(),
         bus_cost: env_u32("BUS_COST").unwrap_or(8),
         flick: std::env::var("FLICK").is_ok(),
+        pic: (0, 0),
+        anchor: (0, 0, 0),
+        seen: HashMap::new(),
+        // PAD_REPLAY=file: the pad from a PAD_LOG, by picture and frames since it appeared, instead of any other input
+        pad_replay: std::env::var("PAD_REPLAY").ok().map(|f| {
+            std::fs::read_to_string(f).unwrap().lines().filter_map(|l| {
+                let v: Vec<&str> = l.split_whitespace().collect();
+                Some(((u64::from_str_radix(v.first()?, 16).ok()?, v.get(1)?.parse().ok()?, v.get(2)?.parse().ok()?), v.get(3)?.parse().ok()?))
+            }).collect()
+        }),
         flicks: 0,
         fb_prev: [vec![0; 320 * 240], vec![0; 320 * 240]],
         monkey: env_u32("MONKEY").map(|v| v as u64 * 2 + 0x1234_5679_0001),
         monkey_pad: 0,
+        // PLAYER=seed: presses only when the game waits for one, chosen by what's waiting, not when, so runs whose
+        // timing differs a little still make the same choices; each choice goes to player.txt
+        player: env_u32("PLAYER").map(|v| v as u64 * 2 + 0x2545_F491_4F6C_DD1D),
+        player_q: Default::default(),
+        player_key: 0,
+        player_since: 0,
+        player_acted: false,
+        player_target: None,
+        player_last: Vec::new(),
+        player_n: 0,
+        player_patched: false,
         waits: Default::default(),
         fuzz_fiber: std::ptr::null_mut(),
         fuzz_stats: Default::default(),
@@ -1740,7 +2011,10 @@ fn main() {
         eprintln!("save slots (script file per slot): {:?}", snatcher::save_screen::places(&m.brm));
     }
     // SLOT=1..4, or 0 for the latest save
-    if let Some(n) = env_u32("SLOT") {
+    if env_u32("SLOT").is_some() && sim_box.pad_replay.is_some() {
+        // the load's presses come from the log; it also skips the options screen
+        m.skip_options = true;
+    } else if let Some(n) = env_u32("SLOT") {
         let slot = if n == 0 { m.brm.latest_save() } else { Some(n as usize - 1) };
         let mut q = snatcher::quick_load::QuickLoad::new(slot.expect("a save to load"));
         q.reset_done();
