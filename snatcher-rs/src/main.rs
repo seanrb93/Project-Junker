@@ -56,6 +56,13 @@ struct Video {
     /// the scroll's in-between steps on the way to `pixels`, oldest first, and when they were handed over
     between: Vec<Vec<u32>>,
     at_refresh: u64,
+    /// when the frame is due on screen: its start, plus how long frames have lately taken to make
+    due: Option<Instant>,
+    /// the frame before, kept on screen until this one is due: its pixels, size, steps and when it was due
+    prev_pixels: Vec<u32>,
+    prev_size: (usize, usize),
+    prev_between: Vec<Vec<u32>>,
+    prev_due: Option<Instant>,
     /// counts the frames handed over
     count: u64,
 }
@@ -400,6 +407,26 @@ fn refreshes_per_game_frame(shared: &Shared) -> f64 {
     if (r / r.round() - 1.0).abs() < 0.005 { r.round() } else { r }
 }
 
+/// What to draw now: whether it's the frame before, still, and which of that frame's steps (1 to its `k`, `k` being
+/// the frame itself). The new frame has `k` steps and came `since` refreshes ago; `since_due` seconds ago it was due
+/// (negative if it's early); the frame before had `k_prev` steps (0 if it can't be shown) and was due `since_prev_due`
+/// seconds ago. When a frame lasts a whole number of refreshes, one step each from its hand-over. Otherwise (144 Hz)
+/// refreshes don't line up with frames, so the step is the one for the time, the frame before staying until the new
+/// one is due, to keep motion even.
+fn step_to_show(k: usize, k_prev: usize, per_frame: f64, since: u64, since_due: f64, since_prev_due: f64) -> (bool, usize) {
+    let step = |k: usize, part: f64| ((part.max(0.0) * k as f64) as usize + 1).min(k);
+    if per_frame <= 1.0 || (k == 1 && k_prev <= 1) {
+        // nothing to step through
+        (false, k)
+    } else if per_frame.fract() == 0.0 && (per_frame as usize == k || k == 1) {
+        (false, step(k, since as f64 / per_frame))
+    } else if since_due < 0.0 && k_prev > 0 {
+        (true, step(k_prev, since_prev_due / FRAME_SECONDS))
+    } else {
+        (false, step(k, since_due / FRAME_SECONDS))
+    }
+}
+
 /// Waits accurately: a timer for most of it, then a short spin.
 fn sleep_until(t: Instant) {
     loop {
@@ -447,6 +474,8 @@ struct EmuHost {
     /// this frame's in-between frames from the game, and then as shown, with subtitles and the rest
     between_raw: Vec<Vec<u32>>,
     between_ready: Vec<Vec<u32>>,
+    /// about the longest a frame has lately taken to make, in seconds
+    making: f64,
     fast_forward: bool,
     /// the game's count of the player's shots, as last seen
     shots: u16,
@@ -1178,11 +1207,21 @@ impl EmuHost {
     fn show(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
         {
             let mut v = self.shared.video.lock().unwrap();
+            let v = &mut *v;
+            std::mem::swap(&mut v.pixels, &mut v.prev_pixels);
+            std::mem::swap(&mut v.between, &mut v.prev_between);
+            (v.prev_size, v.prev_due) = ((v.w, v.h), v.due);
             v.w = w;
             v.h = h;
             // only a game frame shown by `show_game` has these
             v.between = std::mem::take(&mut self.between_ready);
             v.at_refresh = *self.shared.vsync.lock().unwrap();
+            // `next_frame` is when this one started; it's due once the slowest of late would have been made, so frames
+            // are due evenly however long each took (the longest forgotten at 0.6 ms a second, slowly enough not to jolt)
+            // (half a frame or more isn't making but a start that's out of date, after a pause, a menu or a stall)
+            let took = Instant::now().saturating_duration_since(self.next_frame).as_secs_f64();
+            self.making = if took < FRAME_SECONDS / 2.0 { took.max(self.making - 0.00001) } else { self.making };
+            v.due = Some(self.next_frame + Duration::from_secs_f64(self.making));
             v.count += 1;
             v.pixels.clear();
             for y in 0..h {
@@ -1353,8 +1392,10 @@ impl Host for EmuHost {
         if self.fast_forward || !self.shared.smooth_ok.load(Ordering::Relaxed) || rate == 60 {
             return 0;
         }
-        // steps of a frame: one a refresh, or fewer if the chosen rate is below the display's
-        let steps = (refreshes_per_game_frame(&self.shared) - 0.01).ceil() as u32;
+        // steps of a frame: one a refresh when a frame is a whole number of them, or fewer if the chosen rate is below
+        // the display's; else (144 Hz: 2.4) twice as many as refreshes, for the window to pick the nearest by time
+        let per_frame = refreshes_per_game_frame(&self.shared);
+        let steps = if per_frame.fract() == 0.0 { per_frame as u32 } else { (2.0 * per_frame.ceil()).min(12.0) as u32 };
         if rate == 0 { steps } else { steps.min(rate / 60) }
     }
 
@@ -1840,7 +1881,6 @@ impl App {
             let v = self.shared.video.lock().unwrap();
             // the in-between steps spread over the frame's refreshes, counted from the one it came after; what's drawn
             // now shows at the next
-            let k = v.between.len() + 1;
             if v.count != self.shown_count {
                 self.shown_count = v.count;
                 self.draws_since = 0;
@@ -1849,10 +1889,15 @@ impl App {
             }
             // refreshes since: this window's draws, or the desktop's count if that's further on (a draw missed)
             let since = self.draws_since.max(self.shared.vsync.lock().unwrap().saturating_sub(v.at_refresh));
-            let j = if k > 1 && per_frame > 1.0 { ((since as f64 * k as f64 / per_frame) as usize + 1).min(k) } else { k };
-            self.animating = j < k;
+            let now = Instant::now();
+            let after = |d: Option<Instant>| d.map_or(0.0, |d| if now >= d { (now - d).as_secs_f64() } else { -(d - now).as_secs_f64() });
+            let k = v.between.len() + 1;
+            let k_prev = if v.prev_due.is_some() && v.prev_size == (v.w, v.h) { v.prev_between.len() + 1 } else { 0 };
+            let (prev, j) = step_to_show(k, k_prev, per_frame, since, after(v.due), after(v.prev_due));
+            let (pixels, between, k) = if prev { (&v.prev_pixels, &v.prev_between, k_prev) } else { (&v.pixels, &v.between, k) };
+            self.animating = j < k || prev;
             self.frame.clear();
-            self.frame.extend_from_slice(if j < k { &v.between[j - 1] } else { &v.pixels });
+            self.frame.extend_from_slice(if j < k { &between[j - 1] } else { pixels });
             (v.w, v.h)
         };
         let (scale, filter, brightness, scanlines, cable, style) = {
@@ -2205,7 +2250,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), between_raw: Vec::new(), between_ready: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), between_raw: Vec::new(), between_ready: Vec::new(), making: 0.0, stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
             sched::run(machine, host);
         })
         .expect("game thread");
@@ -2218,6 +2263,51 @@ Details are in {}", info, crash_path.display()));
 
 #[cfg(test)]
 mod tests {
+    /// How far the picture moves at each refresh, in frames, over 600 refreshes at `hz`, with frames taking 0.5-2.5
+    /// ms to make (about 1 ms, measured), picked as the window does.
+    fn moves_per_refresh(hz: f64, k: usize) -> Vec<f64> {
+        let (frame, refresh) = (super::FRAME_SECONDS, 1.0 / hz);
+        let per_frame = frame / refresh;
+        let per_frame = if (per_frame / per_frame.round() - 1.0).abs() < 0.005 { per_frame.round() } else { per_frame };
+        let (mut making, mut frames) = (0.0f64, Vec::new());
+        for n in 0..400 {
+            let start = n as f64 * frame;
+            let took = 0.0005 + 0.002 * ((n * 7919 % 13) as f64 / 12.0);
+            making = took.max(making - 0.00001);
+            // (made at, due at, the refresh it was made after)
+            frames.push((start + took, start + making, ((start + took) / refresh).floor() as u64));
+        }
+        let mut shown = Vec::new();
+        for r in 1..600u64 {
+            // drawn just after the refresh, before a frame started then is made
+            let at = r as f64 * refresh + 0.0002;
+            // the window sees the newest frame made, and the one before
+            let n = frames.iter().rposition(|f| f.0 <= at).unwrap();
+            let (_, due, after) = frames[n];
+            let prev_due = if n > 0 { frames[n - 1].1 } else { due };
+            let (prev, j) = super::step_to_show(k, if n > 0 { k } else { 0 }, per_frame, r.saturating_sub(after + 1), at - due, at - prev_due);
+            shown.push(n as f64 - 1.0 - prev as u8 as f64 + j as f64 / k as f64);
+        }
+        shown.windows(2).skip(60).map(|w| w[1] - w[0]).collect()
+    }
+
+    #[test]
+    fn in_between_steps_keep_an_even_pace() {
+        // 144 Hz: 2.4 refreshes a frame, six steps to pick from; each refresh moves 1/2.4 of a frame, give or take a
+        // step (and 165 Hz: 2.75)
+        for hz in [144.0, 165.0] {
+            let moves = moves_per_refresh(hz, 6);
+            let pace = 1.0 / (hz * super::FRAME_SECONDS);
+            assert!(moves.iter().all(|&d| (d - pace).abs() <= 1.0 / 6.0 + 1e-9), "{hz}: {moves:?}");
+        }
+        // 120 and 240 Hz, the game following the display: exactly one step a refresh
+        for k in [2, 4] {
+            for d in moves_per_refresh(k as f64 / super::FRAME_SECONDS, k) {
+                assert!((d - 1.0 / k as f64).abs() < 1e-9, "{k}: {d}");
+            }
+        }
+    }
+
     use super::*;
 
     /// A virtual gamepad through SDL: found when plugged in, every input mapped, forgotten when unplugged.
