@@ -16,6 +16,24 @@ use winit::event_loop::EventLoop;
 use winit::platform::android::EventLoopBuilderExtAndroid;
 use winit::platform::android::activity::AndroidApp;
 
+unsafe extern "C" {
+    /// SDL's library start-up: it keeps the Java VM and connects its Java classes' native methods
+    fn JNI_OnLoad(vm: *mut jni_sys::JavaVM, reserved: *mut std::ffi::c_void) -> jni_sys::jint;
+}
+
+/// Called by SnatcherActivity before anything else. SDL's start-up would normally run as the library loads, but a
+/// Rust library doesn't export C functions, so Java can't find it; this calls it instead.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeInit(env: *mut jni_sys::JNIEnv, _class: jni_sys::jclass) {
+    let mut vm = std::ptr::null_mut();
+    // SAFETY: a JNIEnv from a Java call into this library
+    unsafe {
+        if ((**env).GetJavaVM.unwrap())(env, &mut vm) == 0 {
+            JNI_OnLoad(vm, std::ptr::null_mut());
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     // the app's folder on shared storage, which can be reached over USB; its private one if there's none

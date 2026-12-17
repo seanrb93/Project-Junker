@@ -3,13 +3,15 @@ the Android SDK's own tools (no Gradle).
 
 usage: python build_apk.py [--abi arm64-v8a|x86_64]...   (both by default)
 
-Needs: Rust with the aarch64-linux-android and x86_64-linux-android targets (rustup target add ...), and the Android
-SDK with an NDK, build-tools and a platform (sdkmanager "ndk;<version>" "build-tools;<version>" "platforms;android-<n>").
+Needs: Rust with the aarch64-linux-android and x86_64-linux-android targets (rustup target add ...), the Android SDK
+with an NDK, build-tools and a platform (sdkmanager "ndk;<version>" "build-tools;<version>" "platforms;android-<n>"),
+a JDK, and CMake and Ninja for SDL (on the PATH, or sdkmanager "cmake;<version>").
 The SDK is found from ANDROID_HOME, ANDROID_SDK_ROOT, or the usual place for Android Studio's. The APK is signed with
 the standard debug key (~/.android/debug.keystore), made with the JDK's keytool if it isn't there yet.
 """
 
 import argparse
+import json
 import os
 import platform
 import shutil
@@ -59,17 +61,91 @@ def tool(build_tools, name):
     sys.exit(f"{name} not in {build_tools}")
 
 
-def build_library(ndk, abi, triple):
+def crate_dirs(names):
+    """Where cargo keeps these crates' sources, fetching them first if need be."""
+    run(["cargo", "fetch"], cwd=HERE)
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1"], cwd=HERE, check=True, capture_output=True, text=True).stdout
+    found = {p["name"]: Path(p["manifest_path"]).parent for p in json.loads(out)["packages"] if p["name"] in names}
+    missing = set(names) - set(found)
+    if missing:
+        sys.exit(f"cargo metadata has no {', '.join(missing)}")
+    return found
+
+
+# winit marks every key and motion event handled, so Android never passes a controller's on to the activity's Java
+# side, where SDL picks them up (java/.../SnatcherActivity.java). The build uses a copy that leaves those unhandled.
+WINIT_FROM = """        let mut input_status = InputStatus::Handled;
+"""
+WINIT_TO = WINIT_FROM + """        // patched by snatcher-android/build_apk.py: controllers go to SDL, in the activity
+        let source: u32 = match event {
+            InputEvent::MotionEvent(m) => m.source().into(),
+            InputEvent::KeyEvent(k) => k.source().into(),
+            _ => 0,
+        };
+        if source & 0x401 == 0x401 || source & 0x0100_0010 == 0x0100_0010 {
+            return InputStatus::Unhandled;
+        }
+"""
+
+def patched_winit(src):
+    dst = HERE / "target" / "winit-patched"
+    rel = Path("src") / "platform_impl" / "android" / "mod.rs"
+    text = (src / rel).read_text(encoding="utf8")
+    if text.count(WINIT_FROM) != 1:
+        sys.exit(f"{src / rel}: the code to patch has changed; see WINIT_FROM in build_apk.py")
+    text = text.replace(WINIT_FROM, WINIT_TO)
+    # copied fresh only when it differs, so cargo doesn't rebuild winit and everything above it every time
+    if not (dst / "Cargo.toml").exists() or (dst / rel).read_text(encoding="utf8") != text or \
+            (dst / "Cargo.toml").read_bytes() != (src / "Cargo.toml").read_bytes():
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(src, dst)
+        (dst / rel).write_text(text, encoding="utf8")
+    return dst
+
+
+def find_build_tool(sdk, name):
+    """CMake or Ninja: on the PATH, or in the SDK's own CMake."""
+    p = shutil.which(name)
+    if p:
+        return Path(p)
+    if (sdk / "cmake").is_dir():
+        p = newest(sdk / "cmake") / "bin" / (name + (".exe" if WINDOWS else ""))
+        if p.exists():
+            return p
+    sys.exit(f"{name} not found: put it on the PATH, or sdkmanager \"cmake;<version>\"")
+
+
+def cargo_target_dir():
+    """SDL's build script can't link from a folder whose path has a space, so build elsewhere if this one does."""
+    t = Path(os.environ.get("CARGO_TARGET_DIR") or HERE / "target")
+    if " " in str(t):
+        t = Path.home() / ".snatcher-android-target"
+    if " " in str(t):
+        sys.exit("the build folder's path has a space, which SDL's build can't handle: set CARGO_TARGET_DIR to one without")
+    return t
+
+
+def build_library(sdk, ndk, abi, triple, winit):
     host = {"Windows": "windows-x86_64", "Linux": "linux-x86_64", "Darwin": "darwin-x86_64"}[platform.system()]
     bin_dir = ndk / "toolchains" / "llvm" / "prebuilt" / host / "bin"
     clang = bin_dir / (f"{triple}{MIN_SDK}-clang" + (".cmd" if WINDOWS else ""))
     env = dict(os.environ)
+    # SDL is built by CMake, with the NDK's toolchain file and Ninja
+    tools = {find_build_tool(sdk, "cmake").parent, find_build_tool(sdk, "ninja").parent}
+    env["PATH"] = os.pathsep.join([str(t) for t in tools] + [env.get("PATH", "")])
+    env["CMAKE_GENERATOR"] = "Ninja"
+    env[f"CMAKE_TOOLCHAIN_FILE_{triple.replace('-', '_')}"] = str(ndk / "build" / "cmake" / "android.toolchain.cmake")
     key = triple.upper().replace("-", "_")
     env[f"CARGO_TARGET_{key}_LINKER"] = str(clang)
+    # part of SDL is C++; the NDK's C++ runtime goes into the library, as Android has none to share
+    env[f"CARGO_TARGET_{key}_RUSTFLAGS"] = "-C link-arg=-lc++_static -C link-arg=-lc++abi"
     env[f"CC_{triple.replace('-', '_')}"] = str(clang)
+    env[f"CXX_{triple.replace('-', '_')}"] = str(bin_dir / (f"{triple}{MIN_SDK}-clang++" + (".cmd" if WINDOWS else "")))
     env[f"AR_{triple.replace('-', '_')}"] = str(bin_dir / ("llvm-ar" + (".exe" if WINDOWS else "")))
-    run(["cargo", "build", "--release", "--target", triple], cwd=HERE, env=env)
-    lib = HERE / "target" / triple / "release" / LIB
+    target_dir = cargo_target_dir()
+    env["CARGO_TARGET_DIR"] = str(target_dir)
+    run(["cargo", "build", "--release", "--target", triple, "--config", f"patch.crates-io.winit.path='{winit.as_posix()}'"], cwd=HERE, env=env)
+    lib = target_dir / triple / "release" / LIB
     # the linker keeps debugging symbols; the APK doesn't need them
     stripped = HERE / "target" / "apk" / "lib" / abi / LIB
     stripped.parent.mkdir(parents=True, exist_ok=True)
@@ -101,7 +177,14 @@ def main():
     target_sdk = platform_dir.name.split("-")[1]
     print(f"SDK {sdk}\nNDK {ndk.name}, build-tools {build_tools.name}, platform {platform_dir.name}")
 
-    libs = {abi: build_library(ndk, abi, ABIS[abi]) for abi in abis}
+    crates = crate_dirs(["winit", "sdl3-src"])
+    winit = patched_winit(crates["winit"])
+    # building with the patched winit rewrites Cargo.lock's entry for it; put the file back afterwards
+    lock = (HERE / "Cargo.lock").read_bytes()
+    try:
+        libs = {abi: build_library(sdk, ndk, abi, ABIS[abi], winit) for abi in abis}
+    finally:
+        (HERE / "Cargo.lock").write_bytes(lock)
 
     work = HERE / "target" / "apk"
     res_flat = work / "res.zip"
@@ -118,6 +201,27 @@ def main():
     with zipfile.ZipFile(unaligned, "a") as z:
         for abi, lib in libs.items():
             z.write(lib, f"lib/{abi}/{LIB}", compress_type=zipfile.ZIP_DEFLATED)
+
+    # the activity and SDL's Java side, compiled for Android
+    java_home = os.environ.get("JAVA_HOME")
+    jdk_tool = lambda n: Path(java_home) / "bin" / (n + (".exe" if WINDOWS else "")) if java_home else n
+    sdl_java = crates["sdl3-src"] / "SDL" / "android-project" / "app" / "src" / "main" / "java"
+    sources = sorted((HERE / "java").rglob("*.java")) + sorted(sdl_java.rglob("*.java"))
+    classes = work / "classes"
+    shutil.rmtree(classes, ignore_errors=True)
+    run([jdk_tool("javac"), "-source", "8", "-target", "8", "-Xlint:-options", "-nowarn", "-bootclasspath", platform_dir / "android.jar",
+         "-d", classes, *sources])
+    # handed to d8 as one jar: the class files' paths together are too long for Windows' command line
+    jar = work / "classes.jar"
+    with zipfile.ZipFile(jar, "w") as z:
+        for c in sorted(classes.rglob("*.class")):
+            z.write(c, c.relative_to(classes).as_posix())
+    dex = work / "dex"
+    shutil.rmtree(dex, ignore_errors=True)
+    dex.mkdir(parents=True)
+    run([tool(build_tools, "d8"), "--release", "--min-api", MIN_SDK, "--lib", platform_dir / "android.jar", "--output", dex, jar])
+    with zipfile.ZipFile(unaligned, "a") as z:
+        z.write(dex / "classes.dex", "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
 
     aligned = work / "aligned.apk"
     run([tool(build_tools, "zipalign"), "-p", "-f", "4", unaligned, aligned])

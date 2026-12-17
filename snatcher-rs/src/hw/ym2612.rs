@@ -119,6 +119,13 @@ fn dac_bits(v: i32) -> i32 {
     v & !(DAC_STEP - 1)
 }
 
+/// A carrier added to the channel's sum, which the chip keeps in 9 bits and clips after every addition
+/// (Nuked-OPN2 ChGenerate: -256..255, here in steps of `DAC_STEP`).
+#[inline]
+fn clip_sum(sum: i32, v: i32) -> i32 {
+    (sum + v).clamp(-256 * DAC_STEP, 255 * DAC_STEP)
+}
+
 /// About 4 Hz at the FM sample rate.
 const DC_POLE: f32 = 0.9995;
 /// All six channels at rest, 4 steps above zero.
@@ -394,7 +401,6 @@ struct Chan {
     pan_r: bool,
     fnum: u32,
     block: u32,
-    latch: u8,
     kc: u32,
 }
 
@@ -412,7 +418,6 @@ impl Chan {
             pan_r: true,
             fnum: 0,
             block: 0,
-            latch: 0,
             kc: 0,
         }
     }
@@ -426,6 +431,9 @@ pub struct Ym2612 {
     sl3_block: [u32; 3],
     sl3_kc: [u32; 3],
     sl3_latch: u8,
+    /// the frequency's high byte from $A4-$A6, waiting for the low byte: one latch for every channel of both banks, as on the
+    /// chip (Nuked-OPN2 `reg_a4`), not one per channel
+    fnum_latch: u8,
     mode: u8,
     addr: [u8; 2],
     pub regs: [[u8; 256]; 2],
@@ -464,6 +472,7 @@ impl Ym2612 {
             sl3_block: [0; 3],
             sl3_kc: [0; 3],
             sl3_latch: 0,
+            fnum_latch: 0,
             mode: 0,
             addr: [0; 2],
             regs: [[0; 256]; 2],
@@ -614,12 +623,13 @@ impl Ym2612 {
             }
             0xA0 => match r & 0xFC {
                 0xA0 => {
+                    let latch = self.fnum_latch as u32;
                     let ch = &mut self.ch[c];
-                    ch.fnum = ((ch.latch as u32 & 7) << 8) | v as u32;
-                    ch.block = (ch.latch as u32 >> 3) & 7;
+                    ch.fnum = ((latch & 7) << 8) | v as u32;
+                    ch.block = (latch >> 3) & 7;
                     ch.kc = (ch.block << 2) | FK_TABLE[(ch.fnum >> 7) as usize] as u32;
                 }
-                0xA4 => self.ch[c].latch = v & 0x3F,
+                0xA4 => self.fnum_latch = v & 0x3F,
                 0xA8 => {
                     if bank == 0 {
                         self.sl3_fnum[c3] = ((self.sl3_latch as u32 & 7) << 8) | v as u32;
@@ -627,11 +637,8 @@ impl Ym2612 {
                         self.sl3_kc[c3] = (self.sl3_block[c3] << 2) | FK_TABLE[(self.sl3_fnum[c3] >> 7) as usize] as u32;
                     }
                 }
-                0xAC => {
-                    if bank == 0 {
-                        self.sl3_latch = v & 0x3F;
-                    }
-                }
+                // one latch for both banks, as $A4's is (Nuked-OPN2 reg_ac); only bank 0's $A8-$AA use it
+                0xAC => self.sl3_latch = v & 0x3F,
                 _ => {}
             },
             0xB0 => match r & 0xFC {
@@ -659,8 +666,9 @@ impl Ym2612 {
             let l = lfo_pm & 0x0F;
             if l & 8 != 0 { (l ^ 0x0F) as usize } else { l as usize }
         };
-        let fnum = fnum << 1;
+        // the vibrato's depth comes from the 11-bit number, before it's doubled (Nuked-OPN2 PhaseCalcIncrement)
         let fh = fnum >> 4;
+        let fnum = fnum << 1;
         let p = pms as usize;
         let mut fm = (fh >> PG_LFO_SH1[p][lfo_l]) + (fh >> PG_LFO_SH2[p][lfo_l]);
         if pms > 5 {
@@ -709,7 +717,7 @@ impl Ym2612 {
                 c1 += o1;
                 c2 += o1;
             }
-            _ => out += dac_bits(o1),
+            _ => out = clip_sum(out, dac_bits(o1)),
         }
         ch.op1[1] = 0;
         let e = vol(&ch.slot[0]);
@@ -723,7 +731,7 @@ impl Ym2612 {
             let v = Self::op(t, ch.slot[1].phase, e, m2);
             match ch.algo {
                 0..=4 => c2 += v,
-                _ => out += dac_bits(v),
+                _ => out = clip_sum(out, dac_bits(v)),
             }
         }
         let e = vol(&ch.slot[2]);
@@ -731,12 +739,12 @@ impl Ym2612 {
             let v = Self::op(t, ch.slot[2].phase, e, c1);
             match ch.algo {
                 0..=3 => mem += v,
-                _ => out += dac_bits(v),
+                _ => out = clip_sum(out, dac_bits(v)),
             }
         }
         let e = vol(&ch.slot[3]);
         if e < ENV_QUIET {
-            out += dac_bits(Self::op(t, ch.slot[3].phase, e, c2));
+            out = clip_sum(out, dac_bits(Self::op(t, ch.slot[3].phase, e, c2)));
         }
         ch.mem_value = mem;
         out
@@ -843,6 +851,50 @@ impl Ym2612 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Vibrato at its deepest (PMS 7) and at the LFO's peak bends F-number 1084 by about 78 cents, as on the chip
+    /// (Nuked-OPN2), not twice that.
+    #[test]
+    fn vibrato_has_the_chips_depth() {
+        let step = |lfo_pm: u32| {
+            let mut s = Slot::new();
+            s.mul = 2;
+            Ym2612::phase_step(lfo_pm, 7, 1084, 4, 0, &mut s);
+            s.phase as f64
+        };
+        let cents = 1200.0 * (step(7) / step(0)).log2();
+        assert!((cents - 78.0).abs() < 4.0, "{cents} cents");
+        // the other way at the LFO's negative half
+        assert!(step(7 | 0x10) < step(0));
+    }
+
+    /// Two carriers that overflow the channel's 9-bit sum are clipped as they're added, as on the chip.
+    #[test]
+    fn the_channel_sum_clips_at_each_addition() {
+        let big = 200 * DAC_STEP;
+        assert_eq!(clip_sum(clip_sum(0, big), big), 255 * DAC_STEP);
+        // clipped first, so a negative carrier brings it down from the limit, not from 400
+        assert_eq!(clip_sum(clip_sum(clip_sum(0, big), big), -big), 55 * DAC_STEP);
+    }
+
+    /// The frequency's high byte is one latch for all channels: written for one, it's used by the next low byte
+    /// whichever channel that is for.
+    #[test]
+    fn the_frequency_latch_is_shared() {
+        let mut y = Ym2612::new();
+        let w = |y: &mut Ym2612, r: u8, v: u8| {
+            y.write(0, r);
+            y.write(1, v);
+        };
+        w(&mut y, 0xA4, 0x22);
+        w(&mut y, 0xA1, 0x69);
+        assert_eq!((y.ch[1].block, y.ch[1].fnum), (4, 0x269));
+        // across the banks too: $A4 through port 0, then channel 4's low byte through port 1
+        w(&mut y, 0xA4, 0x1B);
+        y.write(2, 0xA0);
+        y.write(3, 0x40);
+        assert_eq!((y.ch[3].block, y.ch[3].fnum), (3, 0x340));
+    }
 
     /// One carrier at full level: a sine of the right pitch and full 14-bit amplitude.
     fn tone(tl: u8) -> Vec<i32> {
