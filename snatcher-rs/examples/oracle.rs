@@ -1225,6 +1225,11 @@ fn run_sub_until(m: &mut Machine, stop: u32, stop_sp: u32) {
             sub_advance(m, 44);
             continue;
         }
+        if pc == 0x28E32 && m.skip_options && m.prg_ram[0x7898..0x789A] == [0, 0] && m.prg_ram[0x784E..0x7850] == [0, 0] {
+            // the options screen skipped on the originals as the translation's d2_28e32 skips it: straight to its QUIT
+            s.sub.regs.pc = Wrapping(0x290CE);
+            continue;
+        }
         s.sub_cov.insert(pc);
         if s.frame == s.hot_frame {
             *s.sub_hist.entry(pc).or_default() += 1;
@@ -2019,8 +2024,12 @@ fn main() {
         let mut q = snatcher::quick_load::QuickLoad::new(slot.expect("a save to load"));
         q.reset_done();
         sim_box.quick = Some(q);
-        sim_box.native_mode = 1;
-        sim_box.sub_mode = 1;
+        // LOAD_NATIVE=1: load on the translations (faster). A translated loop entered during the load never returns,
+        // so everything after it would stay translated too: by default the load runs on the code that was asked for.
+        if env_u32("LOAD_NATIVE") == Some(1) {
+            sim_box.native_mode = 1;
+            sim_box.sub_mode = 1;
+        }
         m.skip_options = true;
     }
     unsafe { SIM = &mut *sim_box };
