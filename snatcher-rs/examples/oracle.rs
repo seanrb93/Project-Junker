@@ -1218,6 +1218,9 @@ fn rng(s: &mut u64) -> u32 {
 }
 
 /// 0 returned, 1 still running after the budget, 3 went somewhere no code is
+/// The lowest the original's stack went in its last randomized run.
+static mut FUZZ_MIN_SP: u32 = 0;
+
 fn fuzz_orig(m: &mut Machine, r: &mut Regs, pc: u32, is_main: bool, is_int: bool) -> u8 {
     let mut cpu: Cpu = M68000::new_no_reset();
     regs_to(&mut cpu, r);
@@ -1248,7 +1251,9 @@ fn fuzz_orig(m: &mut Machine, r: &mut Regs, pc: u32, is_main: bool, is_int: bool
     }
     let sp = cpu.regs.ssp.0.wrapping_add(if is_int { 6 } else { 4 });
     cpu.regs.pc = Wrapping(pc);
+    unsafe { FUZZ_MIN_SP = cpu.regs.ssp.0 & 0xFFFFFF };
     for _ in 0..FUZZ_STEPS {
+        unsafe { FUZZ_MIN_SP = FUZZ_MIN_SP.min(cpu.regs.ssp.0 & 0xFFFFFF) };
         let p = cpu.regs.pc.0 & 0xFFFFFF;
         if p == magic && cpu.regs.ssp.0 == sp {
             *r = regs_from(&cpu);
@@ -1523,15 +1528,17 @@ fn fuzz_compare(mut a: Machine, n: &'static Native, is_main: bool, start: Regs, 
         return;
     }
     if oo == 1 || no == 1 {
-        st.one_loop += 1;
-        if !n.blocking {
-            s.waits.insert((is_main, n.pc));
-        }
-        if st.reported < 3 {
-            st.reported += 1;
-            eprintln!("FUZZ LOOP {} ${:06x}: original {} translation {}\n  regs {:08x?} damage {}", n.name, n.pc, if oo == 1 { "loops" } else { "returns" }, if no == 1 { "loops" } else { "returns" }, start, damage);
+        // one waits and the other doesn't: a real difference
+        st.fail += 1;
+        if st.fail <= 5 {
+            eprintln!("FUZZ FAIL {} ${:06x}: original {} translation {}\n  regs {:08x?} damage {}", n.name, n.pc, if oo == 1 { "loops" } else { "returns" }, if no == 1 { "loops" } else { "returns" }, start, damage);
         }
         return;
+    }
+    if !is_main {
+        // the sub's stack starts at $7E000: only what the original pushed there is left out of the comparison
+        let lo = (unsafe { FUZZ_MIN_SP } as usize).clamp(0x60000, 0x7E000);
+        a.prg_ram[lo..0x7E000].copy_from_slice(&orig_m.prg_ram[lo..0x7E000]);
     }
     let mut bad = orig_m.diff(&a, start.a[7], is_main);
     for i in 0..8 {
@@ -1698,7 +1705,8 @@ fn main() {
         fuzz_at: std::env::var("FUZZ").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect(),
         fuzz_n: env_u32("FUZZ_N").unwrap_or(40),
         fuzz_only: std::env::var("FUZZ_ONLY").unwrap_or_default().split(',').filter_map(|v| u32::from_str_radix(v, 16).ok()).collect(),
-        fuzz_seed: 0x9E37_79B9_7F4A_7C15,
+        // FUZZ_SEED=n: other random trials than the usual ones
+        fuzz_seed: std::env::var("FUZZ_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x9E37_79B9_7F4A_7C15),
         vs_hist: Default::default(),
         bus_cost: env_u32("BUS_COST").unwrap_or(8),
         flick: std::env::var("FLICK").is_ok(),

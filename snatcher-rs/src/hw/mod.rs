@@ -965,8 +965,8 @@ impl Machine {
         } else {
             None
         };
-        // (the randomized check puts the sub stack at $7E000, where recursion can run deep without hitting anything)
-        let span = if floor == 0x7E000 { 0x1E000 } else { 0x800 };
+        // (the randomized check puts the sub stack at $7E000 and leaves out what the original pushed itself)
+        let span = if floor == 0x7E000 { 0 } else { 0x800 };
         let prg_skip = if is_main { None } else { Some(floor.saturating_sub(span)..floor) };
         mem("main_ram", &self.main_ram, &o.main_ram, main_skip, &mut out);
         mem("prg_ram", &self.prg_ram, &o.prg_ram, prg_skip, &mut out);
