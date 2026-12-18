@@ -434,16 +434,30 @@ impl Settings {
         o
     }
 
-    /// Reads the file, writing one with the defaults if there is none.
+    /// Reads the file, writing one with the defaults if there is none. A file with settings no longer used (an older
+    /// version's) is written again without them.
     pub fn load(path: &Path) -> Settings {
         match std::fs::read_to_string(path) {
-            Ok(t) => Settings::parse(&t),
+            Ok(t) => {
+                let s = Settings::parse(&t);
+                if !Settings::stale_keys(&t).is_empty() {
+                    s.save(path);
+                }
+                s
+            }
             Err(_) => {
                 let s = Settings::default();
                 s.save(path);
                 s
             }
         }
+    }
+
+    /// The keys in the text that this version doesn't write.
+    fn stale_keys(text: &str) -> Vec<String> {
+        let key = |l: &str| l.split_once('=').map(|(k, _)| k.trim().to_string()).filter(|_| !l.trim_start().starts_with('#'));
+        let known: Vec<String> = Settings::default().to_text().lines().filter_map(key).collect();
+        text.lines().filter_map(key).filter(|k| !known.contains(k)).collect()
     }
 
     pub fn save(&self, path: &Path) {
@@ -510,6 +524,14 @@ mod tests {
         assert_eq!(DEFAULT_PADS[Action::Log.index()], "LeftShoulder");
         assert_eq!(DEFAULT_PADS[Action::Settings.index()], "Back");
         assert_eq!(Settings::gain(10), 1.0);
+    }
+
+    #[test]
+    fn settings_no_longer_used_are_found() {
+        let current = Settings::default().to_text();
+        assert!(Settings::stale_keys(&current).is_empty());
+        let old = format!("{current}# a comment = with an equals sign\nframe_rate = display\n");
+        assert_eq!(Settings::stale_keys(&old), vec!["frame_rate".to_string()]);
     }
 
     #[test]
