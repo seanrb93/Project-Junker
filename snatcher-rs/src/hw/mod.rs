@@ -152,9 +152,6 @@ pub struct Machine {
     pub auto_save_slot: u8,
     /// the game's play clock, in seconds, at the last auto-save or the first menu since switching on
     pub auto_save_clock: Option<u32>,
-    /// the host wants an auto-save now, whenever the last one was (the app is going to the background): taken back
-    /// when it's done, so it stays set where the game can't be saved
-    pub save_now: bool,
     /// turn the pages of dialogue without a press: 0 = off, 1 = slow, 2 = normal, 3 = fast
     pub auto_advance: u8,
     /// the port's hints: HINT in Metal Gear's menu, THINK in a menu where he isn't (see `game::sub_d::hint_item`)
@@ -274,7 +271,6 @@ impl Machine {
             auto_save: false,
             auto_save_slot: 0,
             auto_save_clock: None,
-            save_now: false,
             auto_advance: 0,
             hint_menus: false,
             load_menu: false,
@@ -308,8 +304,6 @@ impl Machine {
         n.text_speed = self.text_speed;
         n.auto_save = self.auto_save;
         n.auto_save_slot = self.auto_save_slot;
-        // a reset isn't the save it's waiting for
-        n.save_now = self.save_now;
         n.auto_advance = self.auto_advance;
         n.hint_menus = self.hint_menus;
         n.load_menu = self.load_menu;

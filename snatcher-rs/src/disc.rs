@@ -51,35 +51,13 @@ struct Image {
 unsafe impl Send for Image {}
 unsafe impl Sync for Image {}
 
-#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CreateFileMappingW(file: *mut std::ffi::c_void, attrs: *mut std::ffi::c_void, protect: u32, hi: u32, lo: u32, name: *const u16) -> *mut std::ffi::c_void;
     fn MapViewOfFile(map: *mut std::ffi::c_void, access: u32, hi: u32, lo: u32, bytes: usize) -> *const u8;
 }
 
-#[cfg(unix)]
-unsafe extern "C" {
-    fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut std::ffi::c_void;
-}
-
 impl Image {
-    #[cfg(unix)]
-    fn open(path: &Path) -> io::Result<Image> {
-        use std::os::fd::AsRawFd;
-        const PROT_READ: i32 = 1;
-        const MAP_PRIVATE: i32 = 2;
-        let f = fs::File::open(path)?;
-        let len = f.metadata()?.len() as usize;
-        // the mapping outlives the file descriptor
-        let ptr = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, f.as_raw_fd(), 0) };
-        if ptr as isize == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Image { ptr: ptr as *const u8, len })
-    }
-
-    #[cfg(windows)]
     fn open(path: &Path) -> io::Result<Image> {
         use std::os::windows::io::AsRawHandle;
         const PAGE_READONLY: u32 = 2;

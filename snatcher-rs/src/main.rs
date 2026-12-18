@@ -1,4 +1,4 @@
-//! Snatcher for Windows and Linux (and, through snatcher-android, Android). usage: snatcher [path to "Snatcher (USA).cue"]
+//! Snatcher for Windows. usage: snatcher [path to "Snatcher (USA).cue"]
 //!
 //! Keys: arrows = D-pad, Z = A, X = B, C = C, Enter = Start, hold Tab = fast-forward, L = dialogue log, F1 = settings,
 //! Alt+Enter or F11 = fullscreen, Esc = leave fullscreen, or quit.
@@ -32,7 +32,6 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
-#[cfg(windows)]
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::window::{Fullscreen, Icon, Window, WindowId};
 
@@ -40,11 +39,6 @@ use winit::window::{Fullscreen, Icon, Window, WindowId};
 const QUEUE_TARGET: usize = 1800;
 /// The console's frame time: 262 lines of 3420 master clocks at 53693175 Hz.
 const FRAME_SECONDS: f64 = 262.0 * 3420.0 / 53_693_175.0;
-
-/// `Shared::background`
-const FOREGROUND: u8 = 0;
-const SAVING: u8 = 1;
-const BACKGROUND: u8 = 2;
 
 const NAV_UP: u32 = 1;
 const NAV_DOWN: u32 = 2;
@@ -68,8 +62,6 @@ struct Shared {
     mouse_at: AtomicU32,
     /// bit 0 left button, bit 1 right
     mouse_buttons: AtomicU32,
-    /// buttons pressed since the game last looked, so that a tap over between two frames still counts
-    mouse_tapped: AtomicU32,
     /// keys the settings screen always answers to, whatever is bound: see `NAV_*`
     nav_keys: AtomicU32,
     settings: Mutex<Settings>,
@@ -89,9 +81,6 @@ struct Shared {
     refreshes_per_frame: AtomicU32,
     has_audio: std::sync::atomic::AtomicBool,
     paused: std::sync::atomic::AtomicBool,
-    /// Android: `FOREGROUND`, or the app has gone to the background (`SAVING` until the game has saved, if it can, then
-    /// `BACKGROUND`, waiting): it may be ended there without another word
-    background: std::sync::atomic::AtomicU8,
     focused: std::sync::atomic::AtomicBool,
     /// the dialogue log is on screen; Esc belongs to it
     log_open: std::sync::atomic::AtomicBool,
@@ -108,9 +97,23 @@ struct PadState {
 }
 
 /// Button names as they are in snatcher.ini. The triggers are analogue, and count as buttons here.
-const PAD_BUTTONS: [&str; 15] = ["South", "East", "West", "North", "Back", "Guide", "Start", "LeftStick", "RightStick", "LeftShoulder", "RightShoulder", "DpadUp", "DpadDown", "DpadLeft", "DpadRight"];
-/// SDL's buttons, in the order of `PAD_BUTTONS`.
-const SDL_BUTTONS: [sdl::SDL_GamepadButton; 15] = [sdl::SDL_GAMEPAD_BUTTON_SOUTH, sdl::SDL_GAMEPAD_BUTTON_EAST, sdl::SDL_GAMEPAD_BUTTON_WEST, sdl::SDL_GAMEPAD_BUTTON_NORTH, sdl::SDL_GAMEPAD_BUTTON_BACK, sdl::SDL_GAMEPAD_BUTTON_GUIDE, sdl::SDL_GAMEPAD_BUTTON_START, sdl::SDL_GAMEPAD_BUTTON_LEFT_STICK, sdl::SDL_GAMEPAD_BUTTON_RIGHT_STICK, sdl::SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, sdl::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, sdl::SDL_GAMEPAD_BUTTON_DPAD_UP, sdl::SDL_GAMEPAD_BUTTON_DPAD_DOWN, sdl::SDL_GAMEPAD_BUTTON_DPAD_LEFT, sdl::SDL_GAMEPAD_BUTTON_DPAD_RIGHT];
+const PAD_BUTTONS: [(&str, sdl::SDL_GamepadButton); 15] = [
+    ("South", sdl::SDL_GAMEPAD_BUTTON_SOUTH),
+    ("East", sdl::SDL_GAMEPAD_BUTTON_EAST),
+    ("West", sdl::SDL_GAMEPAD_BUTTON_WEST),
+    ("North", sdl::SDL_GAMEPAD_BUTTON_NORTH),
+    ("Back", sdl::SDL_GAMEPAD_BUTTON_BACK),
+    ("Guide", sdl::SDL_GAMEPAD_BUTTON_GUIDE),
+    ("Start", sdl::SDL_GAMEPAD_BUTTON_START),
+    ("LeftStick", sdl::SDL_GAMEPAD_BUTTON_LEFT_STICK),
+    ("RightStick", sdl::SDL_GAMEPAD_BUTTON_RIGHT_STICK),
+    ("LeftShoulder", sdl::SDL_GAMEPAD_BUTTON_LEFT_SHOULDER),
+    ("RightShoulder", sdl::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),
+    ("DpadUp", sdl::SDL_GAMEPAD_BUTTON_DPAD_UP),
+    ("DpadDown", sdl::SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+    ("DpadLeft", sdl::SDL_GAMEPAD_BUTTON_DPAD_LEFT),
+    ("DpadRight", sdl::SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
+];
 const LEFT_TRIGGER: u32 = 1 << 15;
 const RIGHT_TRIGGER: u32 = 1 << 16;
 
@@ -118,7 +121,7 @@ fn pad_button_bit(name: &str) -> u32 {
     match name {
         "LeftTrigger" => LEFT_TRIGGER,
         "RightTrigger" => RIGHT_TRIGGER,
-        n => PAD_BUTTONS.iter().position(|&b| b == n).map(|i| 1 << i).unwrap_or(0),
+        n => PAD_BUTTONS.iter().position(|b| b.0 == n).map(|i| 1 << i).unwrap_or(0),
     }
 }
 
@@ -126,7 +129,7 @@ fn pad_button_name(bit_index: u32) -> &'static str {
     match 1u32 << bit_index {
         LEFT_TRIGGER => "LeftTrigger",
         RIGHT_TRIGGER => "RightTrigger",
-        _ => PAD_BUTTONS[bit_index as usize],
+        _ => PAD_BUTTONS[bit_index as usize].0,
     }
 }
 
@@ -195,11 +198,6 @@ impl Pads {
         unsafe {
             // SDL normally ignores pads unless one of its windows has focus, and our window isn't one of its
             sdl::SDL_SetHint(sdl::SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, c"1".as_ptr());
-            // on Android, pads come through the system's own input (SnatcherActivity.java). SDL's direct USB access
-            // would ask the player's permission for each one; it stays off anyway, as the activity never starts
-            // its Java side (HIDDeviceManager), but this says so
-            #[cfg(target_os = "android")]
-            sdl::SDL_SetHint(sdl::SDL_HINT_JOYSTICK_HIDAPI, c"0".as_ptr());
             if !sdl::SDL_Init(sdl::SDL_INIT_GAMEPAD) {
                 return None;
             }
@@ -275,8 +273,8 @@ impl Pads {
             self.countdown -= 1;
             let mut st = PadState::default();
             for &g in &self.open {
-                for (i, &b) in SDL_BUTTONS.iter().enumerate() {
-                    if sdl::SDL_GetGamepadButton(g, b) {
+                for (i, b) in PAD_BUTTONS.iter().enumerate() {
+                    if sdl::SDL_GetGamepadButton(g, b.1) {
                         st.buttons |= 1 << i;
                         self.last_used = Some(g);
                     }
@@ -316,29 +314,7 @@ fn refreshes_per_frame(refresh_seconds: f64) -> u32 {
     if n >= 1.0 && (n * refresh_seconds / FRAME_SECONDS - 1.0).abs() < 0.005 { n as u32 } else { 0 }
 }
 
-/// The icon, from the PNG built into the game.
-#[cfg(not(windows))]
-fn built_in_icon() -> Option<Icon> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../assets/snatcher_icon.png")[..])).read_info().ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let rgba: Vec<u8> = match info.color_type {
-        png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
-        png::ColorType::Rgb => buf[..info.buffer_size()].chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        _ => return None,
-    };
-    Icon::from_rgba(rgba, info.width, info.height).ok()
-}
-
-/// Elsewhere than Windows the game keeps its own pace by the clock, as it does on Windows when the display's rate
-/// doesn't suit it.
-#[cfg(not(windows))]
-fn vsync_thread(shared: Arc<Shared>, _follow_display: bool) {
-    shared.refreshes_per_frame.store(0, Ordering::Relaxed);
-}
-
 /// Counts the display's refreshes and measures its rate. Windows releases `DwmFlush` once per composed refresh.
-#[cfg(windows)]
 fn vsync_thread(shared: Arc<Shared>, follow_display: bool) {
     #[link(name = "dwmapi")]
     unsafe extern "system" {
@@ -452,8 +428,6 @@ struct EmuHost {
     load_armed: bool,
     load_prev: (u32, u32),
     load_pointer: (u8, u8),
-    /// mouse buttons pressed since the frame before (`buttons_now`)
-    taps: u32,
     /// the player's transcript for the voices, and which clip is playing
     subs: TranscriptFile,
     subs_cd: TranscriptFile<CdTranscript>,
@@ -510,9 +484,6 @@ struct EmuHost {
     metal_gear_here: bool,
     cue: PathBuf,
     grid_target: Option<GridTarget>,
-    /// frames spent trying to save for the background, and whether that save is marked to be loaded on the next start
-    background_frames: u32,
-    resume_written: bool,
 }
 
 /// A key of the game's grid the cursor's being taken to, how far off it was, and whether to enter it there.
@@ -603,7 +574,7 @@ impl EmuHost {
             // the mouse: the cursor follows it when it moves, a click is Confirm (the right button, Left)
             let at = self.shared.mouse_at.load(Ordering::Relaxed);
             let at = ((at >> 8) as u8, at as u8);
-            let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.buttons_now() } else { 0 };
+            let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.shared.mouse_buttons.load(Ordering::Relaxed) } else { 0 };
             let clicked = buttons & !self.mouse_prev;
             self.mouse_prev = buttons;
             if at != self.pointer_seen {
@@ -668,7 +639,7 @@ impl EmuHost {
     /// cursor to it and chooses it, and the other button backs out of a submenu: they become the pad presses a player
     /// would make, one state a frame, in place of the pad's.
     fn menu_clicks(&mut self) -> Option<u16> {
-        let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.buttons_now() } else { 0 };
+        let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.shared.mouse_buttons.load(Ordering::Relaxed) } else { 0 };
         let fresh = buttons & !self.mouse_prev;
         self.mouse_prev = buttons;
         let at = self.shared.mouse_at.load(Ordering::Relaxed);
@@ -772,7 +743,7 @@ impl EmuHost {
         }
         let at = self.shared.mouse_at.load(Ordering::Relaxed);
         let in_menu = self.screen.is_some() || self.shared.log_open.load(Ordering::Relaxed);
-        let buttons = if in_menu { 0 } else { self.buttons_now() };
+        let buttons = if in_menu { 0 } else { self.shared.mouse_buttons.load(Ordering::Relaxed) };
         // the buttons bound to shooting and to the blaster work too, aimed with the mouse
         let pad = self.pad as u32;
         m.gun = Some(snatcher::hw::LightGun {
@@ -783,64 +754,18 @@ impl EmuHost {
         });
     }
 
-    /// Stops the game for as long as the window's lost focus, if that's what's wanted, or the app is in the background.
+    /// Stops the game for as long as the window's lost focus, if that's what's wanted.
     fn wait_while_paused(&mut self) {
-        if self.held() {
+        if self.shared.paused.load(Ordering::Relaxed) {
             // SDL only ends a buzz while it's being polled
             if let Some(p) = &self.pads {
                 p.rumble(0, 0, 0);
             }
-            while self.held() {
+            while self.shared.paused.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(10));
             }
             self.next_frame = Instant::now();
         }
-    }
-
-    /// Whether the game is to wait: it runs on while it's saving for the background, paused or not.
-    fn held(&self) -> bool {
-        match self.shared.background.load(Ordering::Relaxed) {
-            SAVING => false,
-            BACKGROUND => true,
-            _ => self.shared.paused.load(Ordering::Relaxed),
-        }
-    }
-
-    /// A frame of going to the background (Android, which may end the app there): the game saves as its auto-save
-    /// would, if it's somewhere it could be saved, then waits. What was saved is loaded the next time the app starts,
-    /// unless it comes back to the foreground first.
-    fn background_step(&mut self, m: &mut Machine) {
-        const TRIES: u32 = 10;
-        let resume = self.save_path.with_extension("resume");
-        if self.shared.background.load(Ordering::Relaxed) != SAVING {
-            if self.background_frames > 0 {
-                self.background_frames = 0;
-                m.save_now = false;
-            }
-            if self.shared.background.load(Ordering::Relaxed) == FOREGROUND && self.resume_written {
-                self.resume_written = false;
-                let _ = std::fs::remove_file(&resume);
-            }
-            return;
-        }
-        if self.background_frames == 0 {
-            m.save_now = true;
-        }
-        self.background_frames += 1;
-        // taken back when the save is made: at a command menu that offers Metal Gear, within a frame
-        if m.save_now && self.background_frames < TRIES {
-            return;
-        }
-        // on disk now, whatever the game last saved: there may be no time later
-        self.save(&m.brm.to_bytes());
-        if !m.save_now {
-            if let Some((name, _)) = &m.brm.auto_mark {
-                self.resume_written = std::fs::write(&resume, [name[10]]).is_ok();
-            }
-        }
-        m.save_now = false;
-        self.background_frames = 0;
-        let _ = self.shared.background.compare_exchange(SAVING, BACKGROUND, Ordering::Relaxed, Ordering::Relaxed);
     }
 
     /// A frame of LOAD's slots, over the game as it runs on: Up and Down, or the pointer, move the cursor; Select or
@@ -848,7 +773,7 @@ impl EmuHost {
     /// LOAD has been let go.
     fn load_step(&mut self, actions: u32, pixels: &[u32], w: usize, h: usize, stride: usize) {
         use snatcher::load_menu::Outcome;
-        let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.buttons_now() } else { 0 };
+        let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.shared.mouse_buttons.load(Ordering::Relaxed) } else { 0 };
         let at = self.shared.mouse_at.load(Ordering::Relaxed);
         let at = ((at >> 8) as u8, at as u8);
         let (fresh, clicked) = (actions & !self.load_prev.0, buttons & !self.load_prev.1);
@@ -934,7 +859,7 @@ impl EmuHost {
             self.quick = None;
             self.clicks.clear();
             self.hold_pad = true;
-            self.mouse_prev = self.buttons_now();
+            self.mouse_prev = self.shared.mouse_buttons.load(Ordering::Relaxed);
             self.notice = Some((text, Instant::now() + Duration::from_secs(2)));
             self.next_frame = Instant::now();
             return;
@@ -948,12 +873,6 @@ impl EmuHost {
             }
         }
         self.quick_frames += 1;
-    }
-
-    /// The mouse's buttons (or a finger's) as the game sees them this frame: those held, and any pressed and let go
-    /// since the last.
-    fn buttons_now(&self) -> u32 {
-        self.shared.mouse_buttons.load(Ordering::Relaxed) | self.taps
     }
 
     fn open_settings(&mut self) {
@@ -993,7 +912,7 @@ impl EmuHost {
     /// A frame of the hint being shown: its line over the game's picture, and on to the next line once whatever asked for
     /// it has been let go and then a button or a click comes (Esc ends it). The game runs on beneath with no input.
     fn hint_step(&mut self, actions: u32, pixels: &[u32], w: usize, h: usize, stride: usize) {
-        let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.buttons_now() } else { 0 };
+        let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.shared.mouse_buttons.load(Ordering::Relaxed) } else { 0 };
         let clicked = if self.hint_mouse_prev == u32::MAX { 0 } else { buttons & !self.hint_mouse_prev };
         self.hint_mouse_prev = buttons;
         if self.shared.log_close.swap(false, Ordering::Relaxed) {
@@ -1270,10 +1189,6 @@ impl Host for EmuHost {
         let (actions, _) = self.poll_input();
         if self.quick.is_some() {
             self.quick_step(w, h);
-            // a load under way waits in the background too
-            if self.shared.background.load(Ordering::Relaxed) == BACKGROUND {
-                self.wait_while_paused();
-            }
             return;
         }
         // LOAD: Metal Gear says what it means first, then the files
@@ -1367,9 +1282,6 @@ impl Host for EmuHost {
     }
 
     fn inspect(&mut self, m: &mut Machine) {
-        self.background_step(m);
-        // presses since last frame count as held for this one
-        self.taps = self.shared.mouse_tapped.swap(0, Ordering::Relaxed);
         // LOAD in Metal Gear's menu while there's something to load
         let places = snatcher::save_screen::places(&m.brm);
         self.save_files = std::array::from_fn(|i| (m.brm.files.iter().any(|f| f.name == *format!("SNATCHER_0{}", i + 1).as_bytes()), places[i]));
@@ -1532,8 +1444,6 @@ struct App {
     cursor_shown: bool,
     /// where the pointer was last seen, and when it last did anything
     pointer_at: (f64, f64),
-    /// fingers on a touchscreen, by id: the first is the pointer and its left button, a second is the right button
-    touches: Vec<u64>,
     pointer_active: Instant,
     alt: bool,
     frame: Vec<u32>,
@@ -1564,27 +1474,18 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title("Snatcher").with_inner_size(LogicalSize::new(320 * 3, 224 * 3));
-        // Windows takes the icon from the exe's resources; elsewhere it's the picture built in
-        #[cfg(windows)]
-        let attrs = attrs.with_window_icon(Icon::from_resource(1, None).ok()).with_taskbar_icon(Icon::from_resource(1, None).ok());
-        #[cfg(not(windows))]
-        let attrs = attrs.with_window_icon(built_in_icon());
-        // Android has OpenGL ES, not the desktop OpenGL 3.3 the CRT shaders are written for: the picture is drawn
-        // without them, as it is on a computer whose OpenGL is too old
-        #[cfg(target_os = "android")]
-        let gl: Result<(Window, GlPresenter), String> = Err(String::new());
-        #[cfg(not(target_os = "android"))]
-        let gl = GlPresenter::create(el, attrs.clone());
-        let w = match gl {
+        let attrs = Window::default_attributes()
+            .with_title("Snatcher")
+            .with_inner_size(LogicalSize::new(320 * 3, 224 * 3))
+            .with_window_icon(Icon::from_resource(1, None).ok())
+            .with_taskbar_icon(Icon::from_resource(1, None).ok());
+        let w = match GlPresenter::create(el, attrs.clone()) {
             Ok((w, gl)) => {
                 self.gl = Some(gl);
                 Rc::new(w)
             }
             Err(e) => {
-                if !cfg!(target_os = "android") {
-                    self.report_gl_problem(&format!("no OpenGL 3.3: {}", e));
-                }
+                self.report_gl_problem(&format!("no OpenGL 3.3: {}", e));
                 let w = Rc::new(el.create_window(attrs).expect("window"));
                 let ctx = softbuffer::Context::new(w.clone()).expect("softbuffer");
                 self.surface = Some(softbuffer::Surface::new(&ctx, w.clone()).expect("surface"));
@@ -1594,22 +1495,6 @@ impl ApplicationHandler for App {
         self.window = Some(w);
         if self.start_fullscreen {
             self.set_fullscreen(true);
-        }
-        // back from the background (Android): the game carries on
-        if cfg!(target_os = "android") {
-            self.shared.paused.store(false, Ordering::Relaxed);
-            self.shared.background.store(FOREGROUND, Ordering::Relaxed);
-        }
-    }
-
-    /// Android takes the window's surface away while the app is in the background: the picture's ways of drawing go
-    /// with it, to be made again on `resumed`, and the game waits.
-    fn suspended(&mut self, _el: &ActiveEventLoop) {
-        if cfg!(target_os = "android") {
-            self.shared.background.store(SAVING, Ordering::Relaxed);
-            self.gl = None;
-            self.surface = None;
-            self.window = None;
         }
     }
 
@@ -1630,17 +1515,6 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
             WindowEvent::KeyboardInput { event, .. } => {
-                // Android's Back is the right button: it backs out, as Cancel does
-                #[cfg(target_os = "android")]
-                if event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack) {
-                    if event.state == ElementState::Pressed {
-                        self.shared.mouse_buttons.fetch_or(2, Ordering::Relaxed);
-                        self.shared.mouse_tapped.fetch_or(2, Ordering::Relaxed);
-                    } else {
-                        self.shared.mouse_buttons.fetch_and(!2, Ordering::Relaxed);
-                    }
-                    return;
-                }
                 if let PhysicalKey::Code(k) = event.physical_key {
                     let pressed = event.state == ElementState::Pressed && !event.repeat;
                     // the settings screen is waiting for a key to bind
@@ -1730,36 +1604,9 @@ impl ApplicationHandler for App {
                 };
                 if state == ElementState::Pressed {
                     self.shared.mouse_buttons.fetch_or(bit, Ordering::Relaxed);
-                    self.shared.mouse_tapped.fetch_or(bit, Ordering::Relaxed);
                 } else {
                     self.shared.mouse_buttons.fetch_and(!bit, Ordering::Relaxed);
                 }
-            }
-            // a finger is the mouse: where it touches is the pointer, touching is the left button, and a second finger
-            // is the right one, which backs out
-            WindowEvent::Touch(t) => {
-                use winit::event::TouchPhase;
-                match t.phase {
-                    TouchPhase::Started => self.touches.push(t.id),
-                    TouchPhase::Ended | TouchPhase::Cancelled => self.touches.retain(|&i| i != t.id),
-                    TouchPhase::Moved => {}
-                }
-                if self.touches.first() == Some(&t.id) {
-                    if let Some(win) = &self.window {
-                        let size = win.inner_size();
-                        let scale = self.shared.settings.lock().unwrap().scale;
-                        let r = picture::layout(scale, size.width as usize, size.height as usize);
-                        let (x, y) = picture::window_to_game(r, t.location.x, t.location.y);
-                        self.shared.mouse_at.store((x as u32) << 8 | y as u32, Ordering::Relaxed);
-                    }
-                }
-                let buttons = match self.touches.len() {
-                    0 => 0,
-                    1 => 1,
-                    _ => 2,
-                };
-                self.shared.mouse_buttons.store(buttons, Ordering::Relaxed);
-                self.shared.mouse_tapped.fetch_or(buttons, Ordering::Relaxed);
             }
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Focused(focused) => {
@@ -2047,24 +1894,6 @@ fn find_cue() -> Option<PathBuf> {
     dirs.iter().find_map(|d| snatcher::disc::find_image(d))
 }
 
-#[cfg(not(any(windows, target_os = "android")))]
-fn message(text: &str) {
-    eprintln!("Snatcher: {text}");
-}
-
-/// Android's log, which `adb logcat` shows.
-#[cfg(target_os = "android")]
-fn message(text: &str) {
-    #[link(name = "log")]
-    unsafe extern "C" {
-        fn __android_log_write(prio: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
-    }
-    let t = std::ffi::CString::new(text.replace(' ', " ")).unwrap_or_default();
-    // 6 = error
-    unsafe { __android_log_write(6, c"Snatcher".as_ptr(), t.as_ptr()) };
-}
-
-#[cfg(windows)]
 fn message(text: &str) {
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -2074,19 +1903,12 @@ fn message(text: &str) {
     unsafe { MessageBoxA(std::ptr::null_mut(), t.as_ptr(), b"Snatcher\0".as_ptr(), 0x10) };
 }
 
-#[allow(dead_code)]
 fn main() {
+    let t0 = Instant::now();
     let Some(cue) = find_cue() else {
         message("Put this next to \"Snatcher (USA).cue\" or \"Snatcher (USA).chd\", or give the path to the .cue or .chd file as the argument.");
         return;
     };
-    let event_loop = EventLoop::<()>::with_user_event().build().expect("event loop");
-    run(cue, event_loop);
-}
-
-/// The game from the `.cue` at `cue`, in a window of `event_loop`'s, until the window closes.
-pub fn run(cue: PathBuf, event_loop: EventLoop<()>) {
-    let t0 = Instant::now();
     let disc = match Disc::open(Path::new(&cue)) {
         Ok(d) => d,
         Err(e) => {
@@ -2125,6 +1947,7 @@ Details are in {}", info, crash_path.display()));
         machine.brm.load_bytes(&d);
     }
 
+    let event_loop = EventLoop::<()>::with_user_event().build().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = event_loop.create_proxy();
     let shared = Arc::new(Shared {
@@ -2132,7 +1955,6 @@ Details are in {}", info, crash_path.display()));
         keys: AtomicU32::new(0),
         mouse_at: AtomicU32::new(0),
         mouse_buttons: AtomicU32::new(0),
-        mouse_tapped: AtomicU32::new(0),
         nav_keys: AtomicU32::new(0),
         settings: Mutex::new(settings.clone()),
         ini_path: ini_path.clone(),
@@ -2147,7 +1969,6 @@ Details are in {}", info, crash_path.display()));
         refreshes_per_frame: AtomicU32::new(0),
         has_audio: Default::default(),
         paused: Default::default(),
-        background: Default::default(),
         focused: std::sync::atomic::AtomicBool::new(true),
         log_open: Default::default(),
         aiming: Default::default(),
@@ -2168,19 +1989,12 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host, background_frames: 0, resume_written: false });
-            let mut host = host;
-            // the app was ended in the background after saving there: that save, back as LOAD would bring it
-            let resume = host.save_path.with_extension("resume");
-            if let Some(&n @ b'1'..=b'4') = std::fs::read(&resume).ok().as_ref().and_then(|d| d.first()) {
-                host.quick = Some(snatcher::quick_load::QuickLoad::new((n - b'1') as usize));
-            }
-            let _ = std::fs::remove_file(&resume);
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
             sched::run(machine, host);
         })
         .expect("game thread");
 
-    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), touches: Vec::new(), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), blueprint: None, cover: None, characters: None, jamie: None, mika: None, katrina: None, poster: None, metal_gear: None, told_crt_error: false };
+    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), blueprint: None, cover: None, characters: None, jamie: None, mika: None, katrina: None, poster: None, metal_gear: None, told_crt_error: false };
     let _ = event_loop.run_app(&mut app);
     drop(stream);
     std::process::exit(0);
@@ -2191,7 +2005,6 @@ mod tests {
     use super::*;
 
     /// A virtual gamepad through SDL: found when plugged in, every input mapped, forgotten when unplugged.
-    #[cfg(not(target_os = "android"))]
     #[test]
     fn controller_inputs_reach_the_pad() {
         let mut pads = Pads::new().expect("SDL");
