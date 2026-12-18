@@ -41,6 +41,11 @@ const QUEUE_TARGET: usize = 1800;
 /// The console's frame time: 262 lines of 3420 master clocks at 53693175 Hz.
 const FRAME_SECONDS: f64 = 262.0 * 3420.0 / 53_693_175.0;
 
+/// `Shared::background`
+const FOREGROUND: u8 = 0;
+const SAVING: u8 = 1;
+const BACKGROUND: u8 = 2;
+
 const NAV_UP: u32 = 1;
 const NAV_DOWN: u32 = 2;
 const NAV_LEFT: u32 = 4;
@@ -84,6 +89,9 @@ struct Shared {
     refreshes_per_frame: AtomicU32,
     has_audio: std::sync::atomic::AtomicBool,
     paused: std::sync::atomic::AtomicBool,
+    /// Android: `FOREGROUND`, or the app has gone to the background (`SAVING` until the game has saved, if it can, then
+    /// `BACKGROUND`, waiting): it may be ended there without another word
+    background: std::sync::atomic::AtomicU8,
     focused: std::sync::atomic::AtomicBool,
     /// the dialogue log is on screen; Esc belongs to it
     log_open: std::sync::atomic::AtomicBool,
@@ -502,6 +510,9 @@ struct EmuHost {
     metal_gear_here: bool,
     cue: PathBuf,
     grid_target: Option<GridTarget>,
+    /// frames spent trying to save for the background, and whether that save is marked to be loaded on the next start
+    background_frames: u32,
+    resume_written: bool,
 }
 
 /// A key of the game's grid the cursor's being taken to, how far off it was, and whether to enter it there.
@@ -772,18 +783,64 @@ impl EmuHost {
         });
     }
 
-    /// Stops the game for as long as the window's lost focus, if that's what's wanted.
+    /// Stops the game for as long as the window's lost focus, if that's what's wanted, or the app is in the background.
     fn wait_while_paused(&mut self) {
-        if self.shared.paused.load(Ordering::Relaxed) {
+        if self.held() {
             // SDL only ends a buzz while it's being polled
             if let Some(p) = &self.pads {
                 p.rumble(0, 0, 0);
             }
-            while self.shared.paused.load(Ordering::Relaxed) {
+            while self.held() {
                 std::thread::sleep(Duration::from_millis(10));
             }
             self.next_frame = Instant::now();
         }
+    }
+
+    /// Whether the game is to wait: it runs on while it's saving for the background, paused or not.
+    fn held(&self) -> bool {
+        match self.shared.background.load(Ordering::Relaxed) {
+            SAVING => false,
+            BACKGROUND => true,
+            _ => self.shared.paused.load(Ordering::Relaxed),
+        }
+    }
+
+    /// A frame of going to the background (Android, which may end the app there): the game saves as its auto-save
+    /// would, if it's somewhere it could be saved, then waits. What was saved is loaded the next time the app starts,
+    /// unless it comes back to the foreground first.
+    fn background_step(&mut self, m: &mut Machine) {
+        const TRIES: u32 = 10;
+        let resume = self.save_path.with_extension("resume");
+        if self.shared.background.load(Ordering::Relaxed) != SAVING {
+            if self.background_frames > 0 {
+                self.background_frames = 0;
+                m.save_now = false;
+            }
+            if self.shared.background.load(Ordering::Relaxed) == FOREGROUND && self.resume_written {
+                self.resume_written = false;
+                let _ = std::fs::remove_file(&resume);
+            }
+            return;
+        }
+        if self.background_frames == 0 {
+            m.save_now = true;
+        }
+        self.background_frames += 1;
+        // taken back when the save is made: at a command menu that offers Metal Gear, within a frame
+        if m.save_now && self.background_frames < TRIES {
+            return;
+        }
+        // on disk now, whatever the game last saved: there may be no time later
+        self.save(&m.brm.to_bytes());
+        if !m.save_now {
+            if let Some((name, _)) = &m.brm.auto_mark {
+                self.resume_written = std::fs::write(&resume, [name[10]]).is_ok();
+            }
+        }
+        m.save_now = false;
+        self.background_frames = 0;
+        let _ = self.shared.background.compare_exchange(SAVING, BACKGROUND, Ordering::Relaxed, Ordering::Relaxed);
     }
 
     /// A frame of LOAD's slots, over the game as it runs on: Up and Down, or the pointer, move the cursor; Select or
@@ -1213,6 +1270,10 @@ impl Host for EmuHost {
         let (actions, _) = self.poll_input();
         if self.quick.is_some() {
             self.quick_step(w, h);
+            // a load under way waits in the background too
+            if self.shared.background.load(Ordering::Relaxed) == BACKGROUND {
+                self.wait_while_paused();
+            }
             return;
         }
         // LOAD: Metal Gear says what it means first, then the files
@@ -1306,6 +1367,7 @@ impl Host for EmuHost {
     }
 
     fn inspect(&mut self, m: &mut Machine) {
+        self.background_step(m);
         // presses since last frame count as held for this one
         self.taps = self.shared.mouse_tapped.swap(0, Ordering::Relaxed);
         // LOAD in Metal Gear's menu while there's something to load
@@ -1536,6 +1598,7 @@ impl ApplicationHandler for App {
         // back from the background (Android): the game carries on
         if cfg!(target_os = "android") {
             self.shared.paused.store(false, Ordering::Relaxed);
+            self.shared.background.store(FOREGROUND, Ordering::Relaxed);
         }
     }
 
@@ -1543,7 +1606,7 @@ impl ApplicationHandler for App {
     /// with it, to be made again on `resumed`, and the game waits.
     fn suspended(&mut self, _el: &ActiveEventLoop) {
         if cfg!(target_os = "android") {
-            self.shared.paused.store(true, Ordering::Relaxed);
+            self.shared.background.store(SAVING, Ordering::Relaxed);
             self.gl = None;
             self.surface = None;
             self.window = None;
@@ -2084,6 +2147,7 @@ Details are in {}", info, crash_path.display()));
         refreshes_per_frame: AtomicU32::new(0),
         has_audio: Default::default(),
         paused: Default::default(),
+        background: Default::default(),
         focused: std::sync::atomic::AtomicBool::new(true),
         log_open: Default::default(),
         aiming: Default::default(),
@@ -2104,7 +2168,14 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host, background_frames: 0, resume_written: false });
+            let mut host = host;
+            // the app was ended in the background after saving there: that save, back as LOAD would bring it
+            let resume = host.save_path.with_extension("resume");
+            if let Some(&n @ b'1'..=b'4') = std::fs::read(&resume).ok().as_ref().and_then(|d| d.first()) {
+                host.quick = Some(snatcher::quick_load::QuickLoad::new((n - b'1') as usize));
+            }
+            let _ = std::fs::remove_file(&resume);
             sched::run(machine, host);
         })
         .expect("game thread");

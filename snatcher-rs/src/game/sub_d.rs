@@ -318,9 +318,10 @@ fn auto_save(m: &mut Machine, r: &mut Regs) {
     // with a loaded save, so a game just loaded isn't saved again straight away.
     let bcd = |b: u8| (b >> 4) as u32 * 10 + (b & 0xF) as u32;
     let now = bcd(m.prg_ram[0x79EA]) * 3600 + bcd(m.prg_ram[0x79EB]) * 60 + bcd(m.prg_ram[0x79EC]);
-    if !auto_save_due(&mut m.auto_save_clock, now) {
+    if !auto_save_due(&mut m.auto_save_clock, now) && !m.save_now {
         return;
     }
+    m.auto_save_clock = Some(now);
     let Some(slot) = m.brm.auto_save_slot(m.auto_save_slot) else {
         return;
     };
@@ -331,6 +332,7 @@ fn auto_save(m: &mut Machine, r: &mut Regs) {
     // $9C00 still holds nothing if the player has never saved: the first save would make it 1
     data[0] = data[0].max(1);
     m.brm.write_auto_save(slot, data);
+    m.save_now = false;
     // what $103FC's end leaves, so that the game's own save menu shows this slot as used
     m.sset(0x78B6, (slot & 7) as u8);
     m.sww(0x79E2 + slot as u32 * 2, 1);
@@ -420,6 +422,10 @@ pub fn s_11004(m: &mut Machine, r: &mut Regs) {
             auto_save(m, r);
         }
         loop {
+            // asked for while the menu waits
+            if m.save_now && m.auto_save {
+                auto_save(m, r);
+            }
             s_11078(m, r);
             if m.srb(0xFF802F) != 0 {
                 break;
