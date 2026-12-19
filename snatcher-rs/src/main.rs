@@ -1491,6 +1491,8 @@ impl Host for EmuHost {
         self.auto_save_overwrites = m.brm.auto_save_overwrites(m.auto_save_slot);
         let muted = s.mute_in_background && !self.shared.focused.load(Ordering::Relaxed);
         m.audio.mix.master = if muted { 0.0 } else { Settings::gain(s.master) };
+        // what isn't played needn't be converted
+        m.audio.discard = self.fast_forward || self.quick.is_some();
         m.audio.mix.cd = Settings::gain(s.cd_music);
         m.audio.mix.fm_psg = Settings::gain(s.fm_psg);
         m.audio.mix.pcm = Settings::gain(s.pcm);

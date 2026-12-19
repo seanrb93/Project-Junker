@@ -15,34 +15,94 @@ const PCM_SUB: u64 = 384;
 
 const LOWPASS: f32 = 0.782;
 
-/// A source at the rate `clock / div`, converted to the output rate by averaging (down) or interpolation (up).
+/// Half the span of the resampling filter, in output samples. Every source uses the same span in time, so all of
+/// them come out this many samples late together, and the mixer keeps them in step with CD audio, which needs no
+/// filter (see `audio_line`).
+const SPAN: i64 = 24;
+/// Points per side in the filter's lookup table.
+const TABLE: usize = 4096;
+/// Kaiser window shape: about 80 dB of stopband.
+const KAISER_BETA: f64 = 8.0;
+
+/// A source at the rate `clock / div`, converted to the output rate by a windowed-sinc filter: one that passes
+/// everything below half the lower of the two rates and removes what's above, which would otherwise fold back into
+/// the audible band (from FM and PSG, sampled above the output rate) or be heard as images (from PCM, below it).
 #[derive(Clone, Default)]
 struct Rate {
-    frac: u64,
-    sum: (i64, i64),
-    n: i64,
-    last: (i32, i32),
+    /// the filter from its middle out to the edge of its span, at `TABLE` points
+    table: Vec<f32>,
+    /// input samples still within reach of the next output, oldest first
+    hist: std::collections::VecDeque<(f32, f32)>,
+    /// the next output's time, from the oldest input kept. Time is counted in units of 1 / (clock * output rate)
+    /// seconds, so that both rates' sample periods are whole numbers: `div * OUTPUT_RATE` per input sample and
+    /// `clock` per output sample.
+    next: i64,
 }
 
 impl Rate {
-    /// Takes one input sample; pushes the output samples it completes.
-    fn push(&mut self, clock: u64, div: u64, s: (i32, i32), out: &mut Vec<(i32, i32)>) {
-        self.sum.0 += s.0 as i64;
-        self.sum.1 += s.1 as i64;
-        self.n += 1;
-        self.frac += OUTPUT_RATE as u64 * div;
-        while self.frac >= clock {
-            self.frac -= clock;
-            if self.n > 0 {
-                self.last = ((self.sum.0 / self.n) as i32, (self.sum.1 / self.n) as i32);
-                self.sum = (0, 0);
-                self.n = 0;
-                out.push(self.last);
-            } else {
-                // upsampling: halfway to this sample
-                out.push(((self.last.0 + s.0) / 2, (self.last.1 + s.1) / 2));
-                self.last = s;
+    fn table(clock: u64, div: u64) -> Vec<f32> {
+        // the cutoff: half the lower rate, as a fraction of the output rate
+        let cutoff = (clock as f64 / div as f64).min(OUTPUT_RATE as f64) / 2.0 / OUTPUT_RATE as f64;
+        let i0 = |x: f64| {
+            // the modified Bessel function of the first kind, order 0, by its series
+            let (mut sum, mut term, mut k) = (1.0, 1.0, 1.0);
+            while term > sum * 1e-12 {
+                term *= (x / 2.0) * (x / 2.0) / (k * k);
+                sum += term;
+                k += 1.0;
             }
+            sum
+        };
+        (0..=TABLE)
+            .map(|i| {
+                let u = i as f64 / TABLE as f64;
+                // t in output samples from the filter's middle
+                let x = 2.0 * cutoff * u * SPAN as f64 * std::f64::consts::PI;
+                let sinc = if x == 0.0 { 1.0 } else { x.sin() / x };
+                (sinc * i0(KAISER_BETA * (1.0 - u * u).sqrt()) / i0(KAISER_BETA)) as f32
+            })
+            .collect()
+    }
+
+    /// Takes one input sample; pushes the output samples it completes. A mono source is filtered once, for both sides.
+    fn push(&mut self, clock: u64, div: u64, mono: bool, s: (i32, i32), out: &mut Vec<(i32, i32)>) {
+        if self.table.is_empty() {
+            self.table = Rate::table(clock, div);
+        }
+        let step_in = (div * OUTPUT_RATE as u64) as i64;
+        let step_out = clock as i64;
+        let reach = SPAN * step_out;
+        self.hist.push_back((s.0 as f32, s.1 as f32));
+        let newest = (self.hist.len() as i64 - 1) * step_in;
+        // an output needs every input up to the far edge of its span
+        while self.next + reach <= newest {
+            let (mut l, mut r, mut w) = (0.0f32, 0.0f32, 0.0f32);
+            let first = ((self.next - reach).div_euclid(step_in) + 1).max(0);
+            let mut t = first * step_in - self.next;
+            for &(a, b) in self.hist.iter().skip(first as usize) {
+                if t >= reach {
+                    break;
+                }
+                let x = t.unsigned_abs() as f32 * (TABLE as f32 / reach as f32);
+                let i = (x as usize).min(TABLE - 1);
+                let f = x - i as f32;
+                let k = self.table[i] + (self.table[i + 1] - self.table[i]) * f;
+                l += a * k;
+                if !mono {
+                    r += b * k;
+                }
+                w += k;
+                t += step_in;
+            }
+            // divided by the weights' sum, so that a steady level comes out unchanged whatever the phase
+            let l = (l / w).round() as i32;
+            out.push((l, if mono { l } else { (r / w).round() as i32 }));
+            self.next += step_out;
+        }
+        // inputs no output can reach any more
+        while self.hist.len() > 1 && step_in <= self.next - reach {
+            self.hist.pop_front();
+            self.next -= step_in;
         }
     }
 }
@@ -70,6 +130,8 @@ pub struct Audio {
     pub mix: Mix,
     /// finished 44100 Hz stereo samples, taken by the frontend
     pub out: Vec<(i16, i16)>,
+    /// the host throws the sound away (fast-forward, quick load): the chips run on, but nothing is converted or mixed
+    pub discard: bool,
     lp: (f32, f32),
     fm_acc: u64,
     psg_acc: u64,
@@ -86,7 +148,8 @@ pub struct Audio {
 }
 
 impl Audio {
-    /// Samples waiting per source (FM, PSG, PCM, CD) for the others to catch up. Stays small if the rates agree.
+    /// Samples waiting per source (FM, PSG, PCM, CD) for the others to catch up. Stays small if the rates agree; CD
+    /// keeps about `SPAN` more, the filter's delay on the others.
     pub fn backlog(&self) -> [usize; 4] {
         [self.fm_buf.len(), self.psg_buf.len(), self.pcm_buf.len(), self.cd_buf.len()]
     }
@@ -103,17 +166,21 @@ impl Machine {
         while a.fm_acc >= FM_MCLK {
             a.fm_acc -= FM_MCLK;
             let s = self.ym.sample();
-            a.fm_rate.push(MASTER_CLOCK, FM_MCLK, s, &mut a.fm_buf);
+            if !a.discard {
+                a.fm_rate.push(MASTER_CLOCK, FM_MCLK, false, s, &mut a.fm_buf);
+            }
         }
         a.psg_acc += LINE_MCLK;
         while a.psg_acc >= PSG_MCLK {
             a.psg_acc -= PSG_MCLK;
             let s = self.psg.step();
-            a.psg_rate.push(MASTER_CLOCK, PSG_MCLK, (s, s), &mut a.psg_buf);
+            if !a.discard {
+                a.psg_rate.push(MASTER_CLOCK, PSG_MCLK, true, (s, s), &mut a.psg_buf);
+            }
         }
         // PCM: the chip has already run for this line; its capture buffer holds the samples
-        for &(l, r) in self.pcm.out.iter() {
-            a.pcm_rate.push(SUB_CLOCK, PCM_SUB, (l as i32, r as i32), &mut a.pcm_buf);
+        for &(l, r) in self.pcm.out.iter().filter(|_| !a.discard) {
+            a.pcm_rate.push(SUB_CLOCK, PCM_SUB, false, (l as i32, r as i32), &mut a.pcm_buf);
         }
         self.pcm.out.clear();
         // CD audio: 588 stereo frames per sector, 75 sectors per second
@@ -133,6 +200,17 @@ impl Machine {
                 a.cd_frame += 1;
             }
             a.cd_buf.push(s);
+        }
+        if a.discard {
+            // started again afterwards from nothing, all four together, so they stay in step
+            for r in [&mut a.fm_rate, &mut a.psg_rate, &mut a.pcm_rate] {
+                r.hist.clear();
+                r.next = 0;
+            }
+            for b in [&mut a.fm_buf, &mut a.psg_buf, &mut a.pcm_buf, &mut a.cd_buf] {
+                b.clear();
+            }
+            return;
         }
         // mix what all four have
         let n = a.fm_buf.len().min(a.psg_buf.len()).min(a.pcm_buf.len()).min(a.cd_buf.len());
@@ -155,5 +233,86 @@ impl Machine {
         a.psg_buf.drain(..n);
         a.pcm_buf.drain(..n);
         a.cd_buf.drain(..n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second of a sine at `hz` through a source's rate conversion: the output's RMS level against the input's.
+    fn gain(clock: u64, div: u64, hz: f64) -> f64 {
+        let rate = clock as f64 / div as f64;
+        let n = rate as usize;
+        let mut r = Rate::default();
+        let mut out = Vec::new();
+        for i in 0..n {
+            let v = (10000.0 * (2.0 * std::f64::consts::PI * hz * i as f64 / rate).sin()) as i32;
+            r.push(clock, div, false, (v, v), &mut out);
+        }
+        // past the start, where the filter is still filling
+        let tail = &out[1000..];
+        let rms = (tail.iter().map(|s| (s.0 as f64).powi(2)).sum::<f64>() / tail.len() as f64).sqrt();
+        rms / (10000.0 / 2f64.sqrt())
+    }
+
+    #[test]
+    fn the_audible_band_passes_and_what_would_fold_back_doesnt() {
+        for (clock, div) in [(MASTER_CLOCK, FM_MCLK), (MASTER_CLOCK, PSG_MCLK)] {
+            for hz in [100.0, 1000.0, 10000.0, 18000.0] {
+                let g = gain(clock, div, hz);
+                assert!((g - 1.0).abs() < 0.02, "{} Hz at {} Hz: {}", hz, clock / div, g);
+            }
+            // these would come out at 44100 - f: heard, with the old averaging. (FM can't hold more than 26.6 kHz.)
+            for hz in [25000.0, 26000.0] {
+                let g = gain(clock, div, hz);
+                assert!(g < 0.001, "{} Hz at {} Hz: {}", hz, clock / div, g);
+            }
+        }
+        // PCM, below the output rate: passed up to near its own Nyquist frequency
+        for hz in [100.0, 1000.0, 10000.0] {
+            let g = gain(SUB_CLOCK, PCM_SUB, hz);
+            assert!((g - 1.0).abs() < 0.02, "PCM {} Hz: {}", hz, g);
+        }
+    }
+
+    #[test]
+    fn pcm_leaves_no_images() {
+        // an 8 kHz tone at PCM's 32552 Hz also stands for one at 24552 Hz, which would come out at 19548 Hz
+        let rate = SUB_CLOCK as f64 / PCM_SUB as f64;
+        let mut r = Rate::default();
+        let mut out = Vec::new();
+        for i in 0..rate as usize {
+            let v = (10000.0 * (2.0 * std::f64::consts::PI * 8000.0 * i as f64 / rate).sin()) as i32;
+            r.push(SUB_CLOCK, PCM_SUB, false, (v, v), &mut out);
+        }
+        let tail = &out[1000..];
+        let level = |hz: f64| {
+            let w = 2.0 * std::f64::consts::PI * hz / OUTPUT_RATE as f64;
+            let (c, s) = tail.iter().enumerate().fold((0.0, 0.0), |(c, s), (i, x)| (c + x.0 as f64 * (w * i as f64).cos(), s + x.0 as f64 * (w * i as f64).sin()));
+            2.0 * (c * c + s * s).sqrt() / tail.len() as f64 / 10000.0
+        };
+        assert!((level(8000.0) - 1.0).abs() < 0.02, "8000 Hz: {}", level(8000.0));
+        assert!(level(19548.0) < 0.001, "image: {}", level(19548.0));
+    }
+
+    #[test]
+    fn every_source_keeps_its_exact_rate() {
+        // a minute of each: exactly a minute of output, less the filter's delay, so none drifts against CD audio
+        for (clock, div) in [(MASTER_CLOCK, FM_MCLK), (MASTER_CLOCK, PSG_MCLK), (SUB_CLOCK, PCM_SUB)] {
+            let mut out = Vec::new();
+            let n = clock * 60 / div;
+            let mut total = 0;
+            let mut r = Rate::default();
+            for _ in 0..n {
+                r.push(clock, div, false, (1, 1), &mut out);
+                total += out.len();
+                out.clear();
+            }
+            let expected = (n * OUTPUT_RATE as u64 * div / clock) as i64;
+            let delay = expected - total as i64;
+            assert!((SPAN - 1..=SPAN + 1).contains(&delay), "{} Hz: {} for {}", clock / div, total, expected);
+            assert!(r.hist.len() <= 250, "{} Hz keeps {} samples", clock / div, r.hist.len());
+        }
     }
 }
