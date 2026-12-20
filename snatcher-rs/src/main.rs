@@ -487,10 +487,16 @@ struct EmuHost {
     text_waiting: bool,
     /// the game's grid of keys, when it's up (the videophone's), and a key pointed at or clicked
     grid: Option<snatcher::menu_hints::Grid>,
-    /// the script file in use, the last that's a place rather than a passing screen, and how many hints each has had shown
+    /// the script file in use, the last that's a place rather than a passing screen, and by file how far through
+    /// its steps the hints have gone, with the story as it was at the last one
     script_file: Option<u16>,
     last_place: Option<u16>,
-    hints_shown: std::collections::HashMap<u16, usize>,
+    hints_shown: std::collections::HashMap<u16, (usize, Vec<u8>)>,
+    /// the steps given, by file, with the story as it was then: in a file with `done` conditions, a step without one
+    /// is done once given and the story has moved on
+    hints_given: std::collections::HashMap<(u16, usize), Vec<u8>>,
+    /// the script's record of the story (see `hints`)
+    story_bits: Vec<u8>,
     hints_button: bool,
     /// how many hints have been asked for, to vary how they're asked
     hints_asked: usize,
@@ -971,13 +977,18 @@ impl EmuHost {
         let path = self.cue.parent().unwrap_or(std::path::Path::new(".")).join(snatcher::hints::FILE);
         let hints = std::fs::read_to_string(&path).map(|t| snatcher::hints::Hints::parse(&t)).unwrap_or_default();
         let file = self.script_file.filter(|&f| hints.for_file(f).is_some()).or(self.last_place);
-        // the next one each time, round again once they've all been given
+        // the first step not done yet; with no conditions, the next one, but only once the story has moved on since
+        // the last, so asking again and again can't run ahead of it
         let hint = file.and_then(|f| {
-            let steps = hints.for_file(f)?;
-            let given = self.hints_shown.entry(f).or_insert(0);
-            let s = steps[*given % steps.len()].clone();
-            *given += 1;
-            Some(s)
+            let asked = match self.hints_shown.get(&f) {
+                Some((i, bits)) if *bits == self.story_bits => *i,
+                Some((i, _)) => i + 1,
+                None => 0,
+            };
+            self.hints_shown.insert(f, (asked, self.story_bits.clone()));
+            let i = hints.next(f, &self.story_bits, |i| self.hints_given.get(&(f, i)).is_some_and(|b| *b != self.story_bits), asked)?;
+            self.hints_given.entry((f, i)).or_insert_with(|| self.story_bits.clone());
+            Some(hints.for_file(f)?[i].clone())
         });
         self.hints_asked += 1;
         let _ = font;
@@ -1399,6 +1410,8 @@ impl Host for EmuHost {
             self.metal_gear_here = true;
         }
         self.script_file = file;
+        self.story_bits.clear();
+        self.story_bits.extend_from_slice(&m.prg_ram[snatcher::hints::BITS_AT..][..snatcher::hints::BITS_LEN]);
         // HINT and THINK in the menus, once there are hints to give
         m.hint_menus = self.cue.parent().is_some_and(|d| d.join(snatcher::hints::FILE).exists());
         match m.hint_request.take() {
@@ -1425,6 +1438,11 @@ impl Host for EmuHost {
         }
         self.title.observe(m);
         self.in_play = u16::from_be_bytes([m.prg_ram[0x7842], m.prg_ram[0x7843]]) == 5;
+        if !self.in_play {
+            // the title screen, a load, or one of the script's overlay scenes: hints start again from the first step
+            self.hints_shown.clear();
+            self.hints_given.clear();
+        }
         self.sub_tracker.observe(&m.prg_ram);
         self.cd_pos = subtitles::cd_position(&m.cd);
         // each spoken line goes in the dialogue log as it starts, while subtitles are on
@@ -2170,7 +2188,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host, background_frames: 0, resume_written: false });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host, background_frames: 0, resume_written: false });
             let mut host = host;
             // the app was ended in the background after saving there: that save, back as LOAD would bring it
             let resume = host.save_path.with_extension("resume");
