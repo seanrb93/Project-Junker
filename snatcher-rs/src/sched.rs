@@ -1,9 +1,10 @@
 //! Runs the translated game: both CPUs, video lines, interrupts.
 //!
-//! The main CPU's code runs on the thread's own fiber and the sub CPU's on a second one. Time is measured in bus
-//! accesses (8 cycles each). Every 16 main accesses the hook finishes any complete video lines, each of which
-//! lets the sub CPU run for its share of cycles, and delivers due interrupts on top of whatever is running,
-//! exactly as the 68000s take them between instructions.
+//! The main CPU's code runs on the thread's own fiber and the sub CPU's on a second one. Time is measured in
+//! sixteenths of a cycle. About every 32 main cycles the hook adds the sub CPU's share of the time passed, finishes
+//! any complete video lines, letting the sub CPU run at the end of each (and straight away while its level 2
+//! interrupt is pending), and delivers due interrupts on top of whatever is running, exactly as the 68000s take
+//! them between instructions.
 
 use crate::cpu::Regs;
 use crate::game::{self, main_boot_init};
@@ -110,13 +111,19 @@ fn end_frame(m: &mut Machine, s: &mut Sched) {
 fn advance_main(m: &mut Machine, cycles: u32) {
     let s = sched();
     // kept in master clocks: a line is 488 4/7 main-CPU cycles
-    s.line_cyc += cycles * 7;
-    while s.line_cyc >= LINE_MCLK as u32 {
-        s.line_cyc -= LINE_MCLK as u32;
-        s.machine = m;
-        s.sub_acc += LINE_MCLK * SUB_CLOCK;
+    let mut left = cycles * 7;
+    loop {
+        let step = left.min(LINE_MCLK as u32 - s.line_cyc);
+        s.line_cyc += step;
+        left -= step;
+        s.sub_acc += step as u64 * SUB_CLOCK;
         s.sub_budget += (s.sub_acc / MASTER_CLOCK) as i64;
         s.sub_acc %= MASTER_CLOCK;
+        if s.line_cyc < LINE_MCLK as u32 {
+            break;
+        }
+        s.line_cyc = 0;
+        s.machine = m;
         if s.sub_budget > 0 {
             fiber::switch(s.sub_fiber);
         }
@@ -126,6 +133,14 @@ fn advance_main(m: &mut Machine, cycles: u32) {
             end_frame(m, s);
         }
         start_line(m, s);
+    }
+    // a pending level 2 interrupt: the sub CPU runs now, so it takes the interrupt within a hook or so when it can,
+    // not at the line's end. The game's level 2 handler picks its job from a flag the main CPU clears at the next
+    // V-INT, so a late start can pick the wrong one and leave both CPUs waiting on each other (after the intro's
+    // car scene).
+    if m.ga.ifl2 && s.sub_budget > 0 {
+        s.machine = m;
+        fiber::switch(s.sub_fiber);
     }
 }
 
