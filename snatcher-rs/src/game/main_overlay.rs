@@ -93,6 +93,12 @@ fn cart_scan(m: &mut Machine, r: &mut Regs) {
 
 /// $FFE290 (via $FFE100): overlay start-up.
 pub fn overlay_init(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("overlay_init", super::cycles::OVERLAY_INIT);
+    overlay_init_own(m, r);
+    m.main_leave("overlay_init", caller);
+}
+
+fn overlay_init_own(m: &mut Machine, r: &mut Regs) {
     cart_detect(m, r);
     cart_free_blocks(m, r);
     cart_scan(m, r);
@@ -206,6 +212,12 @@ fn slot_write(m: &mut Machine, r: &mut Regs) {
 
 /// $FFE140 (via $FFE106): one frame of the save service.
 pub fn overlay_frame(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("overlay_frame", super::cycles::OVERLAY_FRAME);
+    overlay_frame_own(m, r);
+    m.main_leave("overlay_frame", caller);
+}
+
+fn overlay_frame_own(m: &mut Machine, r: &mut Regs) {
     if m.rw(READ_STATE) == 1 {
         slot_read(m, r);
         m.ww(READ_STATE, 2);

@@ -126,6 +126,12 @@ const D0_TABLE: u32 = 0x2A85A;
 
 /// $2A828: entry of DATA_D0.
 pub fn d0_entry(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("d0_entry", super::cycles::D0_ENTRY);
+    d0_entry_own(m, r);
+    m.sub_leave("d0_entry", caller);
+}
+
+fn d0_entry_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srw(0x7896);
     r.dw(0, v);
     if v & 0x8000 != 0 {
@@ -195,6 +201,12 @@ const D1_TABLE: u32 = 0x29298;
 
 /// $29266: entry of DATA_D1.
 pub fn d1_entry(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("d1_entry", super::cycles::D1_ENTRY);
+    d1_entry_own(m, r);
+    m.sub_leave("d1_entry", caller);
+}
+
+fn d1_entry_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srw(0x7896);
     r.dw(0, v);
     if v & 0x8000 != 0 {
@@ -242,6 +254,12 @@ const Y16_TABLE: u32 = 0x290FC;
 
 /// $290D4: entry of DATA_Y16.
 pub fn y16_entry(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("y16_entry", super::cycles::Y16_ENTRY);
+    y16_entry_own(m, r);
+    m.sub_leave("y16_entry", caller);
+}
+
+fn y16_entry_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srw(0x7896);
     r.dw(0, v);
     if v & 0x8000 != 0 {
@@ -385,6 +403,12 @@ fn next_sub(m: &mut Machine) {
 
 /// $285CE: entry of DATA_D2.
 pub fn d2_entry(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("d2_entry", super::cycles::D2_ENTRY);
+    d2_entry_own(m, r);
+    m.sub_leave("d2_entry", caller);
+}
+
+fn d2_entry_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(0x28ADB);
     r.db(0, v);
     let v = m.srb(0x7981);

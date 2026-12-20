@@ -1,5 +1,6 @@
 //! Translated game code. Each function names the 68k routine it replaces.
 
+pub mod cycles;
 pub mod main_boot;
 pub mod main_boot_init;
 pub mod main_irq;
