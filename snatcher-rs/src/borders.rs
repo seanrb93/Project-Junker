@@ -11,7 +11,7 @@ use crate::picture::Rect;
 use crate::scenes;
 
 /// The blueprint's darkest ink, for the logo's outline.
-const INK: u32 = 0x0000_006D;
+const INK: u32 = crate::hw::vdp_render::cram_rgb(0x0600, 0);
 
 /// The folder next to the `.cue` the pictures are in.
 pub const FOLDER: &str = "borders";
