@@ -40,6 +40,12 @@ fn next_frame_state(m: &mut Machine, r: &mut Regs) {
 
 /// $FF09F0: run the handler for the current frame state.
 pub fn frame_state_dispatch(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("frame_state_dispatch", super::cycles::FRAME_STATE_DISPATCH);
+    frame_state_dispatch_own(m, r);
+    m.main_leave("frame_state_dispatch", caller);
+}
+
+fn frame_state_dispatch_own(m: &mut Machine, r: &mut Regs) {
     let d0 = m.rw(FRAME_STATE) << 2;
     r.dw(0, d0);
     r.a[0] = m.rl(0xFF09FC + d0 as u32);
@@ -48,6 +54,12 @@ pub fn frame_state_dispatch(m: &mut Machine, r: &mut Regs) {
 
 /// $FF0A0C: state 0, Sega screen.
 pub fn state0_sega(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("state0_sega", super::cycles::STATE0_SEGA);
+    state0_sega_own(m, r);
+    m.main_leave("state0_sega", caller);
+}
+
+fn state0_sega_own(m: &mut Machine, r: &mut Regs) {
     let v = m.rw(MODE1) & 0xFFEF;
     r.dw(7, v);
     m.ww(VDP_CTRL, v);
@@ -60,6 +72,12 @@ pub fn state0_sega(m: &mut Machine, r: &mut Regs) {
 
 /// $FF0A36: state 1, Konami screen. Falls through to the pad detection when it ends.
 pub fn state1_konami(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("state1_konami", super::cycles::STATE1_KONAMI);
+    state1_konami_own(m, r);
+    m.main_leave("state1_konami", caller);
+}
+
+fn state1_konami_own(m: &mut Machine, r: &mut Regs) {
     konami_dispatch(m, r);
     if m.rw(STATE_DONE) != 0 {
         m.ww(0xFFE048, 1);
@@ -72,6 +90,12 @@ pub fn state1_konami(m: &mut Machine, r: &mut Regs) {
 
 /// $FF0A80: state 2, wait for the sub CPU's overlay, then enter the game.
 pub fn state2_enter_game(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("state2_enter_game", super::cycles::STATE2_ENTER_GAME);
+    state2_enter_game_own(m, r);
+    m.main_leave("state2_enter_game", caller);
+}
+
+fn state2_enter_game_own(m: &mut Machine, r: &mut Regs) {
     if m.rw(0xFFE02A) == 0 {
         return;
     }
@@ -99,12 +123,24 @@ pub fn state2_enter_game(m: &mut Machine, r: &mut Regs) {
 
 /// $FF0ACC: state 3, in game.
 pub fn state3_game(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("state3_game", super::cycles::STATE3_GAME);
+    state3_game_own(m, r);
+    m.main_leave("state3_game", caller);
+}
+
+fn state3_game_own(m: &mut Machine, r: &mut Regs) {
     super::main_game::effects_frame(m, r);
     call_main(m, r, OVERLAY_FRAME);
 }
 
 /// $FF2B66: Sega screen sub-states.
 pub fn sega_dispatch(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("sega_dispatch", super::cycles::SEGA_DISPATCH);
+    sega_dispatch_own(m, r);
+    m.main_leave("sega_dispatch", caller);
+}
+
+fn sega_dispatch_own(m: &mut Machine, r: &mut Regs) {
     let d0 = m.rw(SUBSTATE) << 2;
     r.dw(0, d0);
     r.a[0] = m.rl(0xFF2B72 + d0 as u32);
@@ -112,12 +148,24 @@ pub fn sega_dispatch(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $FF2BBC
-pub fn substate_next(m: &mut Machine, _r: &mut Regs) {
+pub fn substate_next(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("substate_next", super::cycles::SUBSTATE_NEXT);
+    substate_next_own(m, r);
+    m.main_leave("substate_next", caller);
+}
+
+fn substate_next_own(m: &mut Machine, _r: &mut Regs) {
     add_w(m, SUBSTATE, 1);
 }
 
 /// $FF2B8E
 pub fn sega_setup(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("sega_setup", super::cycles::SEGA_SETUP);
+    sega_setup_own(m, r);
+    m.main_leave("sega_setup", caller);
+}
+
+fn sega_setup_own(m: &mut Machine, r: &mut Regs) {
     let v = m.rw(0xFFEF06) & 0xFFF8;
     m.ww(0xFFEF06, v);
     m.ww(VDP_CTRL, v);
@@ -132,6 +180,12 @@ pub fn sega_setup(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2BC2
 pub fn sega_load(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("sega_load", super::cycles::SEGA_LOAD);
+    sega_load_own(m, r);
+    m.main_leave("sega_load", caller);
+}
+
+fn sega_load_own(m: &mut Machine, r: &mut Regs) {
     r.a[4] = 0;
     r.a[5] = 0xFF_1B9E;
     r.a[6] = DECOMP_BUFFER;
@@ -140,7 +194,13 @@ pub fn sega_load(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $FF2BD4
-pub fn sega_done(m: &mut Machine, _r: &mut Regs) {
+pub fn sega_done(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("sega_done", super::cycles::SEGA_DONE);
+    sega_done_own(m, r);
+    m.main_leave("sega_done", caller);
+}
+
+fn sega_done_own(m: &mut Machine, _r: &mut Regs) {
     m.ww(STATE_DONE, 1);
     m.ww(SUBSTATE, 0);
     m.ww(TIMER_A, 0);
@@ -148,6 +208,12 @@ pub fn sega_done(m: &mut Machine, _r: &mut Regs) {
 
 /// $FF2BE4: Konami screen. From sub-state 2 on, START (bit 7 of the newly-pressed byte) skips it.
 pub fn konami_dispatch(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_dispatch", super::cycles::KONAMI_DISPATCH);
+    konami_dispatch_own(m, r);
+    m.main_leave("konami_dispatch", caller);
+}
+
+fn konami_dispatch_own(m: &mut Machine, r: &mut Regs) {
     // `blt`: a true signed compare
     if (m.rw(SUBSTATE) as i16) >= 2 && btst(m, 0xA12011, 7) {
         r.db(0, 0xF2);
@@ -178,6 +244,12 @@ fn konami_palette(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2C52: license text. The text is only drawn on a cold start: a signature at $FFEF10 marks a warm one.
 pub fn konami_text(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_text", super::cycles::KONAMI_TEXT);
+    konami_text_own(m, r);
+    m.main_leave("konami_text", caller);
+}
+
+fn konami_text_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0xFFEF10;
     r.a[1] = 0xFF_3084;
     r.d[0] = 3;
@@ -246,6 +318,12 @@ pub fn konami_text(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2D50: hold the license text for 3 seconds, until the sub CPU is ready too.
 pub fn konami_text_wait(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_text_wait", super::cycles::KONAMI_TEXT_WAIT);
+    konami_text_wait_own(m, r);
+    m.main_leave("konami_text_wait", caller);
+}
+
+fn konami_text_wait_own(m: &mut Machine, r: &mut Regs) {
     let t = add_w(m, TIMER_A, 1);
     if mi_w(t, 0xB4) {
         return;
@@ -259,6 +337,12 @@ pub fn konami_text_wait(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2D98
 pub fn konami_logo_load1(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_logo_load1", super::cycles::KONAMI_LOGO_LOAD1);
+    konami_logo_load1_own(m, r);
+    m.main_leave("konami_logo_load1", caller);
+}
+
+fn konami_logo_load1_own(m: &mut Machine, r: &mut Regs) {
     super::main_cpu::display_off(m, r);
     r.a[4] = 0xC000;
     r.a[5] = 0xFF_25C8;
@@ -270,6 +354,12 @@ pub fn konami_logo_load1(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2DBA
 pub fn konami_logo_load2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_logo_load2", super::cycles::KONAMI_LOGO_LOAD2);
+    konami_logo_load2_own(m, r);
+    m.main_leave("konami_logo_load2", caller);
+}
+
+fn konami_logo_load2_own(m: &mut Machine, r: &mut Regs) {
     if add_w(m, TIMER_A, 0xFFFF) != 0 {
         return;
     }
@@ -315,6 +405,12 @@ pub fn konami_logo_load2(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2E46: sweep sprite and scroll sideways. $FFE030 selects the faster speed.
 pub fn konami_sweep(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_sweep", super::cycles::KONAMI_SWEEP);
+    konami_sweep_own(m, r);
+    m.main_leave("konami_sweep", caller);
+}
+
+fn konami_sweep_own(m: &mut Machine, r: &mut Regs) {
     r.a[1] = SPRITES;
     let b = m.rb(0xFFE021);
     r.db(0, b);
@@ -338,6 +434,12 @@ pub fn konami_sweep(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2E96: fade by stepping colour entries every 8 frames.
 pub fn konami_fade1(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_fade1", super::cycles::KONAMI_FADE1);
+    konami_fade1_own(m, r);
+    m.main_leave("konami_fade1", caller);
+}
+
+fn konami_fade1_own(m: &mut Machine, r: &mut Regs) {
     let d0 = m.rw(TIMER_A);
     r.dw(0, d0);
     if (add_w(m, TIMER_A, 0xFFFF) as i16) < 0 {
@@ -364,6 +466,12 @@ pub fn konami_fade1(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2EC2: scroll up until $318, then load the logo colours and start the jingle.
 pub fn konami_scroll(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_scroll", super::cycles::KONAMI_SCROLL);
+    konami_scroll_own(m, r);
+    m.main_leave("konami_scroll", caller);
+}
+
+fn konami_scroll_own(m: &mut Machine, r: &mut Regs) {
     r.d[1] = if m.rw(0xFFE030) != 0 { 3 } else { 2 };
     let v = m.rw(VSCROLL);
     m.ww(VSCROLL, v);
@@ -402,6 +510,12 @@ fn sweep_counts(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2F0A: sweep colours into lines 1 and 2, every other frame.
 pub fn konami_sweep_colours(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_sweep_colours", super::cycles::KONAMI_SWEEP_COLOURS);
+    konami_sweep_colours_own(m, r);
+    m.main_leave("konami_sweep_colours", caller);
+}
+
+fn konami_sweep_colours_own(m: &mut Machine, r: &mut Regs) {
     if btst(m, 0xFFE021, 0) {
         return;
     }
@@ -446,6 +560,12 @@ pub fn konami_sweep_colours(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2F7E: sweep colours into line 0, every other frame.
 pub fn konami_sweep_line0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_sweep_line0", super::cycles::KONAMI_SWEEP_LINE0);
+    konami_sweep_line0_own(m, r);
+    m.main_leave("konami_sweep_line0", caller);
+}
+
+fn konami_sweep_line0_own(m: &mut Machine, r: &mut Regs) {
     if btst(m, 0xFFE021, 0) {
         return;
     }
@@ -473,6 +593,12 @@ pub fn konami_sweep_line0(m: &mut Machine, r: &mut Regs) {
 
 /// $FF2FD8: brighten the backdrop to white.
 pub fn konami_white(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_white", super::cycles::KONAMI_WHITE);
+    konami_white_own(m, r);
+    m.main_leave("konami_white", caller);
+}
+
+fn konami_white_own(m: &mut Machine, r: &mut Regs) {
     if add_w(m, TIMER_A, 0xFFFF) != 0 {
         return;
     }
@@ -488,7 +614,13 @@ pub fn konami_white(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $FF300E: hold the logo.
-pub fn konami_hold(m: &mut Machine, _r: &mut Regs) {
+pub fn konami_hold(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_hold", super::cycles::KONAMI_HOLD);
+    konami_hold_own(m, r);
+    m.main_leave("konami_hold", caller);
+}
+
+fn konami_hold_own(m: &mut Machine, _r: &mut Regs) {
     if add_w(m, TIMER_B, 0xFFFF) == 0 {
         m.ww(TIMER_B, 0x28);
         add_w(m, SUBSTATE, 1);
@@ -497,6 +629,12 @@ pub fn konami_hold(m: &mut Machine, _r: &mut Regs) {
 
 /// $FF3020: fade to black, then set up the game screen.
 pub fn konami_fade_out(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("konami_fade_out", super::cycles::KONAMI_FADE_OUT);
+    konami_fade_out_own(m, r);
+    m.main_leave("konami_fade_out", caller);
+}
+
+fn konami_fade_out_own(m: &mut Machine, r: &mut Regs) {
     let t = add_w(m, TIMER_B, 0xFFFF);
     if t == 0 {
         m.wl(HSCROLL, 0);

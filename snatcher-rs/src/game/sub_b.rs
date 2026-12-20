@@ -62,10 +62,22 @@ fn add_mw(m: &mut Machine, a: u32, v: u16) -> u16 {
 }
 
 /// The bare `rts` routines: table targets and code nothing branches to.
-pub fn rts_only(_m: &mut Machine, _r: &mut Regs) {}
+pub fn rts_only(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("rts_only", super::cycles::RTS_ONLY);
+    rts_only_own(m, r);
+    m.sub_leave("rts_only", caller);
+}
+
+fn rts_only_own(_m: &mut Machine, _r: &mut Regs) {}
 
 /// $E8C6: queues a $E322 transfer from the entry at A0, the source relative to the long at $8E38.
 pub fn e8c6(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("e8c6", super::cycles::E8C6);
+    e8c6_own(m, r);
+    m.sub_leave("e8c6", caller);
+}
+
+fn e8c6_own(m: &mut Machine, r: &mut Regs) {
     r.a[5] = 0;
     r.a[5] = sx(m.srw(at(r, 0, 6)) as u32);
     r.a[5] = r.a[5].wrapping_add(m.srl(0x8E38));
@@ -96,6 +108,12 @@ fn list_step(m: &mut Machine, r: &mut Regs) -> bool {
 
 /// $E8F2: unpacks (unless bit 7 of 0(a1)) and queues the current list entry, then steps once.
 pub fn e8f2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("e8f2", super::cycles::E8F2);
+    e8f2_own(m, r);
+    m.sub_leave("e8f2", caller);
+}
+
+fn e8f2_own(m: &mut Machine, r: &mut Regs) {
     if !list_gate(m, r) {
         return;
     }
@@ -115,6 +133,12 @@ pub fn e8f2(m: &mut Machine, r: &mut Regs) {
 
 /// $E93C: copies and queues every entry of the list.
 pub fn e93c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("e93c", super::cycles::E93C);
+    e93c_own(m, r);
+    m.sub_leave("e93c", caller);
+}
+
+fn e93c_own(m: &mut Machine, r: &mut Regs) {
     if !list_gate(m, r) {
         return;
     }
@@ -144,6 +168,12 @@ pub fn e93c(m: &mut Machine, r: &mut Regs) {
 
 /// $E986: unpacks the first entry (unless bit 7 of 0(a1)), then queues all entries, moving the pointer back 4 each.
 pub fn e986(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("e986", super::cycles::E986);
+    e986_own(m, r);
+    m.sub_leave("e986", caller);
+}
+
+fn e986_own(m: &mut Machine, r: &mut Regs) {
     if !list_gate(m, r) {
         return;
     }
@@ -199,6 +229,12 @@ fn step_count(m: &mut Machine, r: &mut Regs) {
 
 /// $E9DC: unpacks once, then per call ANDs a mask from $EA79 into every $20th byte and queues the entry.
 pub fn e9dc(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("e9dc", super::cycles::E9DC);
+    e9dc_own(m, r);
+    m.sub_leave("e9dc", caller);
+}
+
+fn e9dc_own(m: &mut Machine, r: &mut Regs) {
     if !list_gate(m, r) {
         return;
     }
@@ -232,6 +268,12 @@ pub fn e9dc(m: &mut Machine, r: &mut Regs) {
 
 /// $EA88: on step 0 clears 8 longs at the long at $8E38; ORs one pixel in and queues $20 bytes per call.
 pub fn ea88(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ea88", super::cycles::EA88);
+    ea88_own(m, r);
+    m.sub_leave("ea88", caller);
+}
+
+fn ea88_own(m: &mut Machine, r: &mut Regs) {
     if !list_gate(m, r) {
         return;
     }
@@ -272,6 +314,12 @@ pub fn ea88(m: &mut Machine, r: &mut Regs) {
 
 /// $EB28: runs the command in $78A6 (argument $78A7) once and clears it.
 pub fn eb28(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("eb28", super::cycles::EB28);
+    eb28_own(m, r);
+    m.sub_leave("eb28", caller);
+}
+
+fn eb28_own(m: &mut Machine, r: &mut Regs) {
     r.d[1] = 0;
     r.d[0] = r.d[1];
     r.db(1, m.srb(0x78A6));
@@ -291,6 +339,12 @@ pub fn eb28(m: &mut Machine, r: &mut Regs) {
 
 /// $EB5A
 pub fn eb5a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("eb5a", super::cycles::EB5A);
+    eb5a_own(m, r);
+    m.sub_leave("eb5a", caller);
+}
+
+fn eb5a_own(m: &mut Machine, r: &mut Regs) {
     if m.srb(0x9B44) != 0 {
         m.swb(0x78A6, 8);
         return;
@@ -315,6 +369,12 @@ fn ebce(m: &mut Machine, r: &mut Regs) {
 
 /// $EB96
 pub fn eb96(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("eb96", super::cycles::EB96);
+    eb96_own(m, r);
+    m.sub_leave("eb96", caller);
+}
+
+fn eb96_own(m: &mut Machine, r: &mut Regs) {
     if m.srb(0x9B44) != 0 {
         m.swb(0x78A6, 9);
         return;
@@ -334,6 +394,12 @@ pub fn eb96(m: &mut Machine, r: &mut Regs) {
 
 /// $EBE6
 pub fn ebe6(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ebe6", super::cycles::EBE6);
+    ebe6_own(m, r);
+    m.sub_leave("ebe6", caller);
+}
+
+fn ebe6_own(m: &mut Machine, r: &mut Regs) {
     if m.srb(0x9B44) != 0 {
         m.swb(0x78A6, 0xA);
         return;
@@ -346,11 +412,23 @@ pub fn ebe6(m: &mut Machine, r: &mut Regs) {
 
 /// $EC0E
 pub fn ec0e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ec0e", super::cycles::EC0E);
+    ec0e_own(m, r);
+    m.sub_leave("ec0e", caller);
+}
+
+fn ec0e_own(m: &mut Machine, r: &mut Regs) {
     call_sub(m, r, 0x13D84);
 }
 
 /// $EC12: no reference to it in the program. Sets 7 words at $B6102 and goes to $13D4E.
 pub fn ec12(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ec12", super::cycles::EC12);
+    ec12_own(m, r);
+    m.sub_leave("ec12", caller);
+}
+
+fn ec12_own(m: &mut Machine, r: &mut Regs) {
     m.sww(0xB6102, 0xEEE);
     m.sww(0xB6104, 0xEE);
     m.sww(0xB6106, 0x86E);
@@ -364,6 +442,12 @@ pub fn ec12(m: &mut Machine, r: &mut Regs) {
 
 /// $EC5A: waits for $9B44 to clear, queues a command list at $9940 and waits for it to be done.
 pub fn ec5a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ec5a", super::cycles::EC5A);
+    ec5a_own(m, r);
+    m.sub_leave("ec5a", caller);
+}
+
+fn ec5a_own(m: &mut Machine, r: &mut Regs) {
     while m.srb(0x9B44) != 0 {}
     if m.srw(0x785C) == 0 {
         m.sset(0x788A, 1);
@@ -391,6 +475,12 @@ pub fn ec5a(m: &mut Machine, r: &mut Regs) {
 /// then returns to its caller's caller, skipping the rest of the routine at $D72A. That path adds 4 to a7, see the
 /// file comment.
 pub fn ed28(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ed28", super::cycles::ED28);
+    ed28_own(m, r);
+    m.sub_leave("ed28", caller);
+}
+
+fn ed28_own(m: &mut Machine, r: &mut Regs) {
     r.a[1] = 0xB6200;
     m.swl(at(r, 1, 0), 0);
     m.swl(at(r, 1, 4), 0);
@@ -524,6 +614,12 @@ fn eda0(m: &mut Machine, r: &mut Regs) -> bool {
 
 /// $EEA0: clears the $50 bytes at A0. Registers are kept.
 pub fn eea0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("eea0", super::cycles::EEA0);
+    eea0_own(m, r);
+    m.sub_leave("eea0", caller);
+}
+
+fn eea0_own(m: &mut Machine, r: &mut Regs) {
     let mut a = r.a[0];
     for _ in 0..0x14 {
         m.swl(a, 0);
@@ -532,7 +628,13 @@ pub fn eea0(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $EEB6: clears the $1400 bytes at $7A00. Registers are kept.
-pub fn eeb6(m: &mut Machine, _r: &mut Regs) {
+pub fn eeb6(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("eeb6", super::cycles::EEB6);
+    eeb6_own(m, r);
+    m.sub_leave("eeb6", caller);
+}
+
+fn eeb6_own(m: &mut Machine, _r: &mut Regs) {
     let mut a = 0x7A00u32;
     for _ in 0..0x500 {
         m.swl(a, 0);
@@ -786,12 +888,24 @@ fn f0da(m: &mut Machine, r: &mut Regs) -> bool {
 
 /// $F326: unpacks to $B8000 and queues the transfer.
 pub fn f326(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f326", super::cycles::F326);
+    f326_own(m, r);
+    m.sub_leave("f326", caller);
+}
+
+fn f326_own(m: &mut Machine, r: &mut Regs) {
     f32c(m, r);
     call_sub(m, r, 0xE322);
 }
 
 /// $F32C: the word at A5 is the length; unpacks the rest to $B8000. D6 = 2, D7 = length, A5 = $238000.
 pub fn f32c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f32c", super::cycles::F32C);
+    f32c_own(m, r);
+    m.sub_leave("f32c", caller);
+}
+
+fn f32c_own(m: &mut Machine, r: &mut Regs) {
     let a6 = r.a[6];
     r.a[6] = 0xB8000;
     let len = get_w(m, r, 5);
@@ -804,12 +918,24 @@ pub fn f32c(m: &mut Machine, r: &mut Regs) {
 
 /// $F346: skips the word at A5 and unpacks.
 pub fn f346(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f346", super::cycles::F346);
+    f346_own(m, r);
+    m.sub_leave("f346", caller);
+}
+
+fn f346_own(m: &mut Machine, r: &mut Regs) {
     r.a[5] = r.a[5].wrapping_add(2);
     f348(m, r);
 }
 
 /// $F348: unpacks A5 to A6. The original leaves $F350 in A0 and loops by `jmp (a0)`.
 pub fn f348(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f348", super::cycles::F348);
+    f348_own(m, r);
+    m.sub_leave("f348", caller);
+}
+
+fn f348_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0xF350;
     r.d[7] = 0;
     loop {
@@ -870,6 +996,12 @@ pub fn f348(m: &mut Machine, r: &mut Regs) {
 
 /// $F3B0: clears $8F00-$8F3F and the stamp registers at $FF8026-$FF802D; $8F0C = D0.w.
 pub fn f3b0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f3b0", super::cycles::F3B0);
+    f3b0_own(m, r);
+    m.sub_leave("f3b0", caller);
+}
+
+fn f3b0_own(m: &mut Machine, r: &mut Regs) {
     r.dw(7, w(r, 0));
     r.d[1] = 0;
     r.a[0] = 0x8F00;
@@ -887,6 +1019,12 @@ pub fn f3b0(m: &mut Machine, r: &mut Regs) {
 
 /// $F3D6: writes D1 to 6 longs at $B6408, the byte of $8F0C to $B640C, and clears $8F0C.
 pub fn f3d6(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f3d6", super::cycles::F3D6);
+    f3d6_own(m, r);
+    m.sub_leave("f3d6", caller);
+}
+
+fn f3d6_own(m: &mut Machine, r: &mut Regs) {
     r.dw(7, m.srw(0x8F0C));
     r.a[0] = 0xB6408;
     r.d[0] = 5;
@@ -902,6 +1040,12 @@ pub fn f3d6(m: &mut Machine, r: &mut Regs) {
 
 /// $F3F8: takes the request in D0.b.
 pub fn f3f8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f3f8", super::cycles::F3F8);
+    f3f8_own(m, r);
+    m.sub_leave("f3f8", caller);
+}
+
+fn f3f8_own(m: &mut Machine, r: &mut Regs) {
     m.swb(0x78C7, 1);
     let v = r.d[0] as u8;
     if v == 0xFF || v == 0xFC {
@@ -925,6 +1069,12 @@ pub fn f3f8(m: &mut Machine, r: &mut Regs) {
 
 /// $F446: passes the requests kept by $F3F8 on to $B6408 and $B640C, and runs the scroll.
 pub fn f446(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f446", super::cycles::F446);
+    f446_own(m, r);
+    m.sub_leave("f446", caller);
+}
+
+fn f446_own(m: &mut Machine, r: &mut Regs) {
     if m.srw(0x8F0C) != 0 {
         f3d6(m, r);
         return;
@@ -957,6 +1107,12 @@ fn scroll_speed(m: &mut Machine, r: &mut Regs, a: u32) -> u32 {
 
 /// $F47C: adds up the four scroll values and writes them to $FF8026-$FF802C.
 pub fn f47c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f47c", super::cycles::F47C);
+    f47c_own(m, r);
+    m.sub_leave("f47c", caller);
+}
+
+fn f47c_own(m: &mut Machine, r: &mut Regs) {
     r.d[1] = m.srl(0x8F18);
     m.swl(0x8F18, 0);
     r.d[2] = m.srl(0x8F1C);
@@ -997,6 +1153,12 @@ pub fn f47c(m: &mut Machine, r: &mut Regs) {
 
 /// $F560
 pub fn f560(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f560", super::cycles::F560);
+    f560_own(m, r);
+    m.sub_leave("f560", caller);
+}
+
+fn f560_own(m: &mut Machine, r: &mut Regs) {
     m.swb(0x78C7, 1);
     if m.stst(0x788A, 0) {
         return;
@@ -1038,6 +1200,12 @@ pub fn f560(m: &mut Machine, r: &mut Regs) {
 
 /// $F5E8
 pub fn f5e8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f5e8", super::cycles::F5E8);
+    f5e8_own(m, r);
+    m.sub_leave("f5e8", caller);
+}
+
+fn f5e8_own(m: &mut Machine, r: &mut Regs) {
     if m.srb(0x788B) == 0 {
         f560(m, r);
     }
@@ -1076,12 +1244,24 @@ pub fn f5e8(m: &mut Machine, r: &mut Regs) {
 
 /// $F68E: script number D0 from the table pointed to by the long at $28004.
 pub fn f68e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f68e", super::cycles::F68E);
+    f68e_own(m, r);
+    m.sub_leave("f68e", caller);
+}
+
+fn f68e_own(m: &mut Machine, r: &mut Regs) {
     r.a[5] = m.srl(0x28004);
     f69c(m, r);
 }
 
 /// $F696: script number D0 from the table at $146CE.
 pub fn f696(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f696", super::cycles::F696);
+    f696_own(m, r);
+    m.sub_leave("f696", caller);
+}
+
+fn f696_own(m: &mut Machine, r: &mut Regs) {
     r.a[5] = 0x146CE;
     f69c(m, r);
 }
@@ -1232,6 +1412,12 @@ fn f708(m: &mut Machine, r: &mut Regs) -> bool {
 
 /// $F7F0: runs the scripts of the objects at $7A00, then applies their frames and speeds.
 pub fn f7f0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f7f0", super::cycles::F7F0);
+    f7f0_own(m, r);
+    m.sub_leave("f7f0", caller);
+}
+
+fn f7f0_own(m: &mut Machine, r: &mut Regs) {
     r.a[1] = 0x7A00;
     loop {
         let v = m.srw(0x78B2);
@@ -1710,6 +1896,12 @@ fn fd68(m: &mut Machine, r: &mut Regs) {
 
 /// $FD8C: random number in D0.w, scaled by D4.w, plus D3.w.
 pub fn fd8c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("fd8c", super::cycles::FD8C);
+    fd8c_own(m, r);
+    m.sub_leave("fd8c", caller);
+}
+
+fn fd8c_own(m: &mut Machine, r: &mut Regs) {
     fd96(m, r);
     r.d[0] = (w(r, 0) as u32).wrapping_mul(w(r, 4) as u32);
     r.d[0] = r.d[0].rotate_left(16);
@@ -1718,6 +1910,12 @@ pub fn fd8c(m: &mut Machine, r: &mut Regs) {
 
 /// $FD96: steps the random number at $786A and returns it in D0.w.
 pub fn fd96(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("fd96", super::cycles::FD96);
+    fd96_own(m, r);
+    m.sub_leave("fd96", caller);
+}
+
+fn fd96_own(m: &mut Machine, r: &mut Regs) {
     r.db(0, m.srb(0x786B));
     let v = m.srb(0x786A).wrapping_add(r.d[0] as u8);
     m.swb(0x786A, v);
@@ -1749,6 +1947,12 @@ pub fn fd96(m: &mut Machine, r: &mut Regs) {
 /// so D0 becomes $10168, the `bra $FFC4` is skipped and $9B40 isn't advanced. That path adds 4 to a7, see the file
 /// comment.
 pub fn fdd2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("fdd2", super::cycles::FDD2);
+    fdd2_own(m, r);
+    m.sub_leave("fdd2", caller);
+}
+
+fn fdd2_own(m: &mut Machine, r: &mut Regs) {
     let v = get_w(m, r, 0);
     r.dw(0, v);
     r.dw(1, m.srw(r.a[0]));
@@ -1953,6 +2157,12 @@ fn ff8a(m: &mut Machine, r: &mut Regs) {
 
 /// $FF98: reached only through the table at $FEE2, with an index nothing in this range sets.
 pub fn ff98(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ff98", super::cycles::FF98);
+    ff98_own(m, r);
+    m.sub_leave("ff98", caller);
+}
+
+fn ff98_own(m: &mut Machine, r: &mut Regs) {
     m.swb(at(r, 1, 0x25), 3);
     r.dw(1, 0xC);
     feb2(m, r);
@@ -1960,24 +2170,48 @@ pub fn ff98(m: &mut Machine, r: &mut Regs) {
 
 /// $FFA6: moves on 8 bytes in the command list and runs the next command.
 pub fn ffa6(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ffa6", super::cycles::FFA6);
+    ffa6_own(m, r);
+    m.sub_leave("ffa6", caller);
+}
+
+fn ffa6_own(m: &mut Machine, r: &mut Regs) {
     add_mw(m, 0x9B40, 8);
     call_sub(m, r, 0xFFC4);
 }
 
 /// $FFAE: 6 bytes.
 pub fn ffae(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ffae", super::cycles::FFAE);
+    ffae_own(m, r);
+    m.sub_leave("ffae", caller);
+}
+
+fn ffae_own(m: &mut Machine, r: &mut Regs) {
     add_mw(m, 0x9B40, 6);
     call_sub(m, r, 0xFFC4);
 }
 
 /// $FFB6: 4 bytes.
 pub fn ffb6(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ffb6", super::cycles::FFB6);
+    ffb6_own(m, r);
+    m.sub_leave("ffb6", caller);
+}
+
+fn ffb6_own(m: &mut Machine, r: &mut Regs) {
     add_mw(m, 0x9B40, 4);
     call_sub(m, r, 0xFFC4);
 }
 
 /// $FFBE: 2 bytes.
 pub fn ffbe(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("ffbe", super::cycles::FFBE);
+    ffbe_own(m, r);
+    m.sub_leave("ffbe", caller);
+}
+
+fn ffbe_own(m: &mut Machine, r: &mut Regs) {
     add_mw(m, 0x9B40, 2);
     call_sub(m, r, 0xFFC4);
 }

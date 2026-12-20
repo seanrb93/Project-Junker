@@ -68,6 +68,12 @@ fn inc_w(m: &mut Machine, a: u32) {
 
 /// $15F18: passes on $7F87E/$7F880 queue bytes and $7F817/$7F819 through the table at $15FBA to $FF8022-$FF8025.
 pub fn f15f18(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f15f18", super::cycles::F15F18);
+    f15f18_own(m, r);
+    m.sub_leave("f15f18", caller);
+}
+
+fn f15f18_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = 0;
     let v = m.srb(0x7F87E);
     r.db(0, v);
@@ -120,6 +126,12 @@ pub fn f15f18(m: &mut Machine, r: &mut Regs) {
 
 /// $160BA: when $FF801D differs from $7F80A, reads $FF801A-$FF801C and calls $161F4 with D1 = 2 and 3.
 pub fn f160ba(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f160ba", super::cycles::F160BA);
+    f160ba_own(m, r);
+    m.sub_leave("f160ba", caller);
+}
+
+fn f160ba_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(0xFF801D);
     r.db(0, v);
     if v == m.srb(0x7F80A) {
@@ -164,6 +176,12 @@ pub fn f160ba(m: &mut Machine, r: &mut Regs) {
 /// $16128: for entries 1..$C (except 6, 8, 9, $A) copies the bytes from the pointer at $54006+ to PCM wave RAM
 /// up to an $FF, noting the start and end positions at $7FA40.
 pub fn f16128(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16128", super::cycles::F16128);
+    f16128_own(m, r);
+    m.sub_leave("f16128", caller);
+}
+
+fn f16128_own(m: &mut Machine, r: &mut Regs) {
     let saved = (r.d[3], r.d[4], r.d[5], r.d[6], r.d[7], r.a[1], r.a[2], r.a[3], r.a[4]);
     r.a[1] = 0xFF0000;
     r.a[4] = 0x7FA40;
@@ -249,6 +267,12 @@ pub fn f16128(m: &mut Machine, r: &mut Regs) {
 /// $161F4: sets up channel D1 from table entry D0 at $54000, level scaled by D2 when it isn't 0, unless the first
 /// byte of the entry is below the channel's $14 byte.
 pub fn f161f4(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f161f4", super::cycles::F161F4);
+    f161f4_own(m, r);
+    m.sub_leave("f161f4", caller);
+}
+
+fn f161f4_own(m: &mut Machine, r: &mut Regs) {
     let n = r.d[0] as u8;
     if n == 6 || n == 8 || n == 9 || n == 0xA {
         return;
@@ -325,6 +349,12 @@ pub fn f161f4(m: &mut Machine, r: &mut Regs) {
 
 /// $162E0: commands $F8-$FF, by the pointer table at $162FC. `pea $162F6` / `jmp (a0)` is an ordinary call.
 pub fn f162e0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f162e0", super::cycles::F162E0);
+    f162e0_own(m, r);
+    m.sub_leave("f162e0", caller);
+}
+
+fn f162e0_own(m: &mut Machine, r: &mut Regs) {
     let saved_a0 = r.a[0];
     r.db(0, (r.d[0] as u8).wrapping_sub(0xF8));
     r.dw(0, (r.d[0] as u16) << 2);
@@ -359,6 +389,12 @@ fn f165ca(r: &mut Regs) {
 /// $16364: when $7F80F is set, reads the sectors requested at $7F82C (first, count) to the address at $7F828,
 /// waiting on the level 2 interrupt.
 pub fn f16364(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16364", super::cycles::F16364);
+    f16364_own(m, r);
+    m.sub_leave("f16364", caller);
+}
+
+fn f16364_own(m: &mut Machine, r: &mut Regs) {
     if m.srb(0x7F80F) == 0 {
         return;
     }
@@ -543,6 +579,12 @@ pub fn f16364(m: &mut Machine, r: &mut Regs) {
 
 /// $165DE: silences PCM and clears the work area and wave RAM.
 pub fn f165de(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f165de", super::cycles::F165DE);
+    f165de_own(m, r);
+    m.sub_leave("f165de", caller);
+}
+
+fn f165de_own(m: &mut Machine, r: &mut Regs) {
     m.swb(0x7F804, 1);
     let saved_a1 = r.a[1];
     r.a[1] = 0xFF0000;
@@ -557,7 +599,13 @@ pub fn f165de(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $1661A: clears $7F800-$7FFFF and sets the initial values. Registers are kept.
-pub fn f1661a(m: &mut Machine, _r: &mut Regs) {
+pub fn f1661a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f1661a", super::cycles::F1661A);
+    f1661a_own(m, r);
+    m.sub_leave("f1661a", caller);
+}
+
+fn f1661a_own(m: &mut Machine, _r: &mut Regs) {
     let mut a0 = 0x7F800u32;
     for _ in 0..0x200 {
         m.swl(a0, 0);
@@ -579,12 +627,24 @@ fn delay(m: &mut Machine) {
 }
 
 /// $16672 as an entry.
-pub fn f16672(m: &mut Machine, _r: &mut Regs) {
+pub fn f16672(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16672", super::cycles::F16672);
+    f16672_own(m, r);
+    m.sub_leave("f16672", caller);
+}
+
+fn f16672_own(m: &mut Machine, _r: &mut Regs) {
     delay(m);
 }
 
 /// $16682: clears the 16 banks of PCM wave RAM, with A1 = $FF0000. Registers are kept.
 pub fn f16682(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16682", super::cycles::F16682);
+    f16682_own(m, r);
+    m.sub_leave("f16682", caller);
+}
+
+fn f16682_own(m: &mut Machine, r: &mut Regs) {
     let mut d5 = 0u16;
     for _ in 0..0x10 {
         let d7 = (d5 >> 12) as u8;
@@ -602,6 +662,12 @@ pub fn f16682(m: &mut Machine, r: &mut Regs) {
 /// $166BA: the game's main loop, stepped by the state word at $9808. Returns when $FF802F becomes non-zero
 /// ($16952), after clearing $FF8030 and bit 3 of $FF8032 and writing 2 to $FF802F.
 pub fn main_loop(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("main_loop", super::cycles::MAIN_LOOP);
+    main_loop_own(m, r);
+    m.sub_leave("main_loop", caller);
+}
+
+fn main_loop_own(m: &mut Machine, r: &mut Regs) {
     let mut pc = 0x166BAu32;
     loop {
         pc = match pc {
@@ -804,6 +870,12 @@ pub fn main_loop(m: &mut Machine, r: &mut Regs) {
 
 /// $16800: `move.w #$11,(a5)+` `move.l #$1A800,(a5)+` `move.w d0,(a5)+`, and D0.w to $980C.
 pub fn f16800(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16800", super::cycles::F16800);
+    f16800_own(m, r);
+    m.sub_leave("f16800", caller);
+}
+
+fn f16800_own(m: &mut Machine, r: &mut Regs) {
     put_w(m, r, 0x11);
     put_l(m, r, 0x1A800);
     put_w(m, r, r.d[0] as u16);
@@ -812,6 +884,12 @@ pub fn f16800(m: &mut Machine, r: &mut Regs) {
 
 /// $16870: sets up the interpreter registers from $9800 and runs the opcode there.
 pub fn f16870(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16870", super::cycles::F16870);
+    f16870_own(m, r);
+    m.sub_leave("f16870", caller);
+}
+
+fn f16870_own(m: &mut Machine, r: &mut Regs) {
     m.swb(0x9805, 0);
     r.a[2] = 0x1A800;
     r.a[3] = sx(m.srw(0x9800) as u32);
@@ -822,6 +900,12 @@ pub fn f16870(m: &mut Machine, r: &mut Regs) {
 
 /// $16892: when $9802 isn't $FFFF, calls $1071E with D7.w = $9800, A0 = $98D8 and moves $9802 to $9800.
 pub fn f16892(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16892", super::cycles::F16892);
+    f16892_own(m, r);
+    m.sub_leave("f16892", caller);
+}
+
+fn f16892_own(m: &mut Machine, r: &mut Regs) {
     if m.srw(0x9802) == 0xFFFF {
         return;
     }
@@ -836,7 +920,13 @@ pub fn f16892(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $16920: `bra.b $16920`. The listing shows nothing that reaches it.
-pub fn f16920(m: &mut Machine, _r: &mut Regs) {
+pub fn f16920(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16920", super::cycles::F16920);
+    f16920_own(m, r);
+    m.sub_leave("f16920", caller);
+}
+
+fn f16920_own(m: &mut Machine, _r: &mut Regs) {
     loop {
         m.sub_delay(10);
     }
@@ -845,6 +935,12 @@ pub fn f16920(m: &mut Machine, _r: &mut Regs) {
 /// $16974: runs the opcode at (a2,a3.w) by the table at $16CDC. The handler is entered with A0 = $15400 and
 /// D0.w = the table's offset.
 pub fn f16974(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16974", super::cycles::F16974);
+    f16974_own(m, r);
+    m.sub_leave("f16974", caller);
+}
+
+fn f16974_own(m: &mut Machine, r: &mut Regs) {
     f16984(m, r);
     r.a[0] = 0x15400;
     let t = r.a[0].wrapping_add(sx(r.d[0]));
@@ -853,6 +949,12 @@ pub fn f16974(m: &mut Machine, r: &mut Regs) {
 
 /// $16984: D0.w = handler offset of the opcode at (a2,a3.w).
 pub fn f16984(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16984", super::cycles::F16984);
+    f16984_own(m, r);
+    m.sub_leave("f16984", caller);
+}
+
+fn f16984_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(ix(r, 3, 0));
     r.db(0, v);
     r.a[0] = 0x16CDC;
@@ -880,6 +982,12 @@ fn skip_operand(m: &mut Machine, r: &mut Regs, disp: u32) {
 /// $1699A: moves A4 past the expression there, recursively. With bit 3 set in the opcode's nibbles it follows the
 /// 16-bit value at 1(a2,a4.w) instead ($16A20).
 pub fn f1699a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f1699a", super::cycles::F1699A);
+    f1699a_own(m, r);
+    m.sub_leave("f1699a", caller);
+}
+
+fn f1699a_own(m: &mut Machine, r: &mut Regs) {
     loop {
         f16a64(m, r);
         if r.z {
@@ -903,6 +1011,12 @@ pub fn f1699a(m: &mut Machine, r: &mut Regs) {
 
 /// $16A30: A4 + 3 if the opcode there has bit 3 in its nibbles, + 1 if not.
 pub fn f16a30(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16a30", super::cycles::F16A30);
+    f16a30_own(m, r);
+    m.sub_leave("f16a30", caller);
+}
+
+fn f16a30_own(m: &mut Machine, r: &mut Regs) {
     f16a64(m, r);
     if !r.z {
         r.a[4] = r.a[4].wrapping_add(2);
@@ -912,6 +1026,12 @@ pub fn f16a30(m: &mut Machine, r: &mut Regs) {
 
 /// $16A3E: table entry of the opcode at (a2,a4.w): D1 = kind, D2.b = high nibble, D3.b = low nibble.
 pub fn f16a3e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16a3e", super::cycles::F16A3E);
+    f16a3e_own(m, r);
+    m.sub_leave("f16a3e", caller);
+}
+
+fn f16a3e_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(ix(r, 4, 0));
     r.db(0, v);
     r.d[1] = 0;
@@ -930,6 +1050,12 @@ pub fn f16a3e(m: &mut Machine, r: &mut Regs) {
 
 /// $16A64: $16A3E, then Z clear if either nibble has bit 3.
 pub fn f16a64(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16a64", super::cycles::F16A64);
+    f16a64_own(m, r);
+    m.sub_leave("f16a64", caller);
+}
+
+fn f16a64_own(m: &mut Machine, r: &mut Regs) {
     f16a3e(m, r);
     r.db(2, r.d[2] as u8 | r.d[3] as u8);
     r.db(2, r.d[2] as u8 & 8);
@@ -938,6 +1064,12 @@ pub fn f16a64(m: &mut Machine, r: &mut Regs) {
 
 /// $16A6E: Z clear (D0.b = $FF) if the opcode at (a2,a4.w) has the handler offset $1A12.
 pub fn f16a6e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16a6e", super::cycles::F16A6E);
+    f16a6e_own(m, r);
+    m.sub_leave("f16a6e", caller);
+}
+
+fn f16a6e_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(ix(r, 4, 0));
     r.db(0, v);
     r.a[0] = 0x16CDC;
@@ -953,6 +1085,12 @@ pub fn f16a6e(m: &mut Machine, r: &mut Regs) {
 /// $16A8E: if the opcode at A4 is of kind 4 and the opcode after it has the handler offset $1C18, D7.w = that one's
 /// 16-bit operand and D0 = -1, otherwise D0 = 0. Z from D0. A4 is kept, through the stack at A6.
 pub fn f16a8e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16a8e", super::cycles::F16A8E);
+    f16a8e_own(m, r);
+    m.sub_leave("f16a8e", caller);
+}
+
+fn f16a8e_own(m: &mut Machine, r: &mut Regs) {
     r.a[6] = r.a[6].wrapping_sub(2);
     m.sww(r.a[6], r.a[4] as u16);
     f16a3e(m, r);
@@ -980,6 +1118,12 @@ pub fn f16a8e(m: &mut Machine, r: &mut Regs) {
 
 /// $16ACA: evaluates the operand at A3 of kind D0.b into D5.w, with A4 past it.
 pub fn f16aca(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16aca", super::cycles::F16ACA);
+    f16aca_own(m, r);
+    m.sub_leave("f16aca", caller);
+}
+
+fn f16aca_own(m: &mut Machine, r: &mut Regs) {
     match r.d[0] as u8 {
         1 => {
             // $16B00
@@ -1007,6 +1151,12 @@ pub fn f16aca(m: &mut Machine, r: &mut Regs) {
 
 /// $16B14: reads the bit field selected by D0.w from the bits at $9C60 into D7.w (through the buffer at $9810).
 pub fn f16b14(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16b14", super::cycles::F16B14);
+    f16b14_own(m, r);
+    m.sub_leave("f16b14", caller);
+}
+
+fn f16b14_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x9C60;
     r.a[1] = 0x9810;
     m.swl(r.a[1], 0);
@@ -1038,6 +1188,12 @@ pub fn f16b14(m: &mut Machine, r: &mut Regs) {
 
 /// $16B80: writes D7 to the bit field selected by D0.w in the bits at $9C60.
 pub fn f16b80(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16b80", super::cycles::F16B80);
+    f16b80_own(m, r);
+    m.sub_leave("f16b80", caller);
+}
+
+fn f16b80_own(m: &mut Machine, r: &mut Regs) {
     r.dw(2, r.d[0] as u16);
     r.dw(2, r.d[2] as u16 & 0xF);
     r.dw(2, (r.d[2] as u16).wrapping_add(1));
@@ -1080,6 +1236,12 @@ pub fn f16b80(m: &mut Machine, r: &mut Regs) {
 
 /// $16BE2: counts the expressions from A4 on, into D0.b.
 pub fn f16be2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16be2", super::cycles::F16BE2);
+    f16be2_own(m, r);
+    m.sub_leave("f16be2", caller);
+}
+
+fn f16be2_own(m: &mut Machine, r: &mut Regs) {
     r.a[6] = r.a[6].wrapping_sub(2);
     m.swb(s6(r, 0), 0);
     loop {
@@ -1117,6 +1279,12 @@ pub fn f16be2(m: &mut Machine, r: &mut Regs) {
 
 /// $16C32: moves A4 forward by D0.b expressions.
 pub fn f16c32(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16c32", super::cycles::F16C32);
+    f16c32_own(m, r);
+    m.sub_leave("f16c32", caller);
+}
+
+fn f16c32_own(m: &mut Machine, r: &mut Regs) {
     r.a[6] = r.a[6].wrapping_sub(2);
     m.swb(s6(r, 0), r.d[0] as u8);
     loop {
@@ -1158,7 +1326,13 @@ pub fn f16c32(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $16C8E: `bra.b $16C8E`. The listing shows nothing that reaches it.
-pub fn f16c8e(m: &mut Machine, _r: &mut Regs) {
+pub fn f16c8e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16c8e", super::cycles::F16C8E);
+    f16c8e_own(m, r);
+    m.sub_leave("f16c8e", caller);
+}
+
+fn f16c8e_own(m: &mut Machine, _r: &mut Regs) {
     loop {
         m.sub_delay(10);
     }
@@ -1166,6 +1340,12 @@ pub fn f16c8e(m: &mut Machine, _r: &mut Regs) {
 
 /// $16C90: the test most handlers begin with. D0 = -1 (Z clear) to go ahead, 0 (Z set) not to.
 pub fn f16c90(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f16c90", super::cycles::F16C90);
+    f16c90_own(m, r);
+    m.sub_leave("f16c90", caller);
+}
+
+fn f16c90_own(m: &mut Machine, r: &mut Regs) {
     let mut go = false;
     if m.srb(0x9853) == 0 && m.srw(0x9802) == 0xFFFF {
         if m.srb(0x9805) == 0 {
@@ -1184,12 +1364,24 @@ pub fn f16c90(m: &mut Machine, r: &mut Regs) {
 
 /// $16E08: A3 + 1, then $16974.
 pub fn op_16e08(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_16e08", super::cycles::OP_16E08);
+    op_16e08_own(m, r);
+    m.sub_leave("op_16e08", caller);
+}
+
+fn op_16e08_own(m: &mut Machine, r: &mut Regs) {
     r.a[3] = r.a[3].wrapping_add(1);
     f16974(m, r);
 }
 
 /// $16E12: runs each of the expressions at A3 in turn.
 pub fn op_16e12(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_16e12", super::cycles::OP_16E12);
+    op_16e12_own(m, r);
+    m.sub_leave("op_16e12", caller);
+}
+
+fn op_16e12_own(m: &mut Machine, r: &mut Regs) {
     r.a[6] = r.a[6].wrapping_sub(4);
     r.a[4] = sx(r.a[3]);
     f16be2(m, r);
@@ -1216,6 +1408,12 @@ pub fn op_16e12(m: &mut Machine, r: &mut Regs) {
 
 /// $16E52: evaluates the operand at A3 + 1; if D5.w isn't 0, runs from where A4 ended up.
 pub fn op_16e52(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_16e52", super::cycles::OP_16E52);
+    op_16e52_own(m, r);
+    m.sub_leave("op_16e52", caller);
+}
+
+fn op_16e52_own(m: &mut Machine, r: &mut Regs) {
     r.a[4] = sx(r.a[3]);
     f16a3e(m, r);
     r.db(0, r.d[1] as u8);
@@ -1230,6 +1428,12 @@ pub fn op_16e52(m: &mut Machine, r: &mut Regs) {
 /// $16E6E: evaluates the operand at A3 + 3; runs from where A4 ended up if D5.w isn't 0, from the 16-bit
 /// value at A3 + 1 if it is.
 pub fn op_16e6e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_16e6e", super::cycles::OP_16E6E);
+    op_16e6e_own(m, r);
+    m.sub_leave("op_16e6e", caller);
+}
+
+fn op_16e6e_own(m: &mut Machine, r: &mut Regs) {
     r.a[4] = sx(r.a[3]);
     f16a3e(m, r);
     fetch(m, r, 0, 3, 1);
@@ -1248,6 +1452,12 @@ pub fn op_16e6e(m: &mut Machine, r: &mut Regs) {
 
 /// $16E96: reads bit field A3+1 and runs the expression whose selector equals it.
 pub fn op_16e96(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_16e96", super::cycles::OP_16E96);
+    op_16e96_own(m, r);
+    m.sub_leave("op_16e96", caller);
+}
+
+fn op_16e96_own(m: &mut Machine, r: &mut Regs) {
     r.a[6] = r.a[6].wrapping_sub(2);
     fetch(m, r, 0, 3, 1);
     f16b14(m, r);
@@ -1284,6 +1494,12 @@ pub fn op_16e96(m: &mut Machine, r: &mut Regs) {
 
 /// $16EF0: runs the expression chosen by bit field A3+1, then stores field + 1 back unless it reached the count.
 pub fn op_16ef0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_16ef0", super::cycles::OP_16EF0);
+    op_16ef0_own(m, r);
+    m.sub_leave("op_16ef0", caller);
+}
+
+fn op_16ef0_own(m: &mut Machine, r: &mut Regs) {
     r.a[6] = r.a[6].wrapping_sub(4);
     r.a[4] = r.a[3].wrapping_add(3);
     f16be2(m, r);
@@ -1314,6 +1530,12 @@ pub fn op_16ef0(m: &mut Machine, r: &mut Regs) {
 
 /// $16F4C: runs an expression chosen by $FD8C (D3 = 1, D4 = the count) and stores the choice in bit field A3+1.
 pub fn op_16f4c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_16f4c", super::cycles::OP_16F4C);
+    op_16f4c_own(m, r);
+    m.sub_leave("op_16f4c", caller);
+}
+
+fn op_16f4c_own(m: &mut Machine, r: &mut Regs) {
     r.a[6] = r.a[6].wrapping_sub(4);
     fetch(m, r, 0, 3, 1);
     m.sww(s6(r, 2), r.d[0] as u16);
@@ -1339,6 +1561,12 @@ pub fn op_16f4c(m: &mut Machine, r: &mut Regs) {
 
 /// $16F94
 pub fn op_16f94(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_16f94", super::cycles::OP_16F94);
+    op_16f94_own(m, r);
+    m.sub_leave("op_16f94", caller);
+}
+
+fn op_16f94_own(m: &mut Machine, r: &mut Regs) {
     if m.srw(0x9802) != 0xFFFF {
         return;
     }
@@ -1373,6 +1601,12 @@ pub fn op_16f94(m: &mut Machine, r: &mut Regs) {
 
 /// $17018
 pub fn op_17018(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17018", super::cycles::OP_17018);
+    op_17018_own(m, r);
+    m.sub_leave("op_17018", caller);
+}
+
+fn op_17018_own(m: &mut Machine, r: &mut Regs) {
     f16a3e(m, r);
     if r.d[2] as u8 != 7 {
         r.a[3] = r.a[3].wrapping_add(3);
@@ -1381,10 +1615,22 @@ pub fn op_17018(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $1702C: `rts`.
-pub fn op_1702c(_m: &mut Machine, _r: &mut Regs) {}
+pub fn op_1702c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_1702c", super::cycles::OP_1702C);
+    op_1702c_own(m, r);
+    m.sub_leave("op_1702c", caller);
+}
+
+fn op_1702c_own(_m: &mut Machine, _r: &mut Regs) {}
 
 /// $1702E
 pub fn op_1702e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_1702e", super::cycles::OP_1702E);
+    op_1702e_own(m, r);
+    m.sub_leave("op_1702e", caller);
+}
+
+fn op_1702e_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1411,6 +1657,12 @@ pub fn op_1702e(m: &mut Machine, r: &mut Regs) {
 
 /// $17078
 pub fn op_17078(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17078", super::cycles::OP_17078);
+    op_17078_own(m, r);
+    m.sub_leave("op_17078", caller);
+}
+
+fn op_17078_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1421,6 +1673,12 @@ pub fn op_17078(m: &mut Machine, r: &mut Regs) {
 
 /// $17090: bit field A3+1 = -1.
 pub fn op_17090(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17090", super::cycles::OP_17090);
+    op_17090_own(m, r);
+    m.sub_leave("op_17090", caller);
+}
+
+fn op_17090_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1432,6 +1690,12 @@ pub fn op_17090(m: &mut Machine, r: &mut Regs) {
 
 /// $170AA: bit field A3+1 = 0.
 pub fn op_170aa(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_170aa", super::cycles::OP_170AA);
+    op_170aa_own(m, r);
+    m.sub_leave("op_170aa", caller);
+}
+
+fn op_170aa_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1443,6 +1707,12 @@ pub fn op_170aa(m: &mut Machine, r: &mut Regs) {
 
 /// $170C4: bit field A3+1 + 1, unless it has all its bits set.
 pub fn op_170c4(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_170c4", super::cycles::OP_170C4);
+    op_170c4_own(m, r);
+    m.sub_leave("op_170c4", caller);
+}
+
+fn op_170c4_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1465,6 +1735,12 @@ pub fn op_170c4(m: &mut Machine, r: &mut Regs) {
 
 /// $170FA
 pub fn op_170fa(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_170fa", super::cycles::OP_170FA);
+    op_170fa_own(m, r);
+    m.sub_leave("op_170fa", caller);
+}
+
+fn op_170fa_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1489,6 +1765,12 @@ pub fn op_170fa(m: &mut Machine, r: &mut Regs) {
 
 /// $17150
 pub fn op_17150(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17150", super::cycles::OP_17150);
+    op_17150_own(m, r);
+    m.sub_leave("op_17150", caller);
+}
+
+fn op_17150_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1524,6 +1806,12 @@ pub fn op_17150(m: &mut Machine, r: &mut Regs) {
 
 /// $171D2
 pub fn op_171d2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_171d2", super::cycles::OP_171D2);
+    op_171d2_own(m, r);
+    m.sub_leave("op_171d2", caller);
+}
+
+fn op_171d2_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x98B2;
     call_sub(m, r, 0x10816);
     m.sww(0x9802, r.d[7] as u16);
@@ -1539,6 +1827,12 @@ pub fn op_171d2(m: &mut Machine, r: &mut Regs) {
 
 /// $1720C
 pub fn op_1720c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_1720c", super::cycles::OP_1720C);
+    op_1720c_own(m, r);
+    m.sub_leave("op_1720c", caller);
+}
+
+fn op_1720c_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srw(0x9800);
     r.dw(7, v);
     r.a[0] = 0x98E0;
@@ -1554,6 +1848,12 @@ pub fn op_1720c(m: &mut Machine, r: &mut Regs) {
 
 /// $17248
 pub fn op_17248(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17248", super::cycles::OP_17248);
+    op_17248_own(m, r);
+    m.sub_leave("op_17248", caller);
+}
+
+fn op_17248_own(m: &mut Machine, r: &mut Regs) {
     fetch(m, r, 0, 3, 1);
     r.a[0] = 0x98D8;
     call_sub(m, r, 0x107F4);
@@ -1565,6 +1865,12 @@ pub fn op_17248(m: &mut Machine, r: &mut Regs) {
 
 /// $17266
 pub fn op_17266(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17266", super::cycles::OP_17266);
+    op_17266_own(m, r);
+    m.sub_leave("op_17266", caller);
+}
+
+fn op_17266_own(m: &mut Machine, r: &mut Regs) {
     r.a[4] = sx(r.a[3]);
     f16a3e(m, r);
     if r.d[1] as u8 == 5 {
@@ -1594,6 +1900,12 @@ pub fn op_17266(m: &mut Machine, r: &mut Regs) {
 
 /// $172C0: output word 8.
 pub fn op_172c0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_172c0", super::cycles::OP_172C0);
+    op_172c0_own(m, r);
+    m.sub_leave("op_172c0", caller);
+}
+
+fn op_172c0_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1616,6 +1928,12 @@ pub fn op_172c0(m: &mut Machine, r: &mut Regs) {
 
 /// $17300
 pub fn op_17300(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17300", super::cycles::OP_17300);
+    op_17300_own(m, r);
+    m.sub_leave("op_17300", caller);
+}
+
+fn op_17300_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1632,6 +1950,12 @@ pub fn op_17300(m: &mut Machine, r: &mut Regs) {
 
 /// $17330: output word 9 and two operands.
 pub fn op_17330(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17330", super::cycles::OP_17330);
+    op_17330_own(m, r);
+    m.sub_leave("op_17330", caller);
+}
+
+fn op_17330_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1645,6 +1969,12 @@ pub fn op_17330(m: &mut Machine, r: &mut Regs) {
 
 /// $17358: output words 9, 3 and the operand.
 pub fn op_17358(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17358", super::cycles::OP_17358);
+    op_17358_own(m, r);
+    m.sub_leave("op_17358", caller);
+}
+
+fn op_17358_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1657,6 +1987,12 @@ pub fn op_17358(m: &mut Machine, r: &mut Regs) {
 
 /// $17378: output word $1C and the operand.
 pub fn op_17378(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17378", super::cycles::OP_17378);
+    op_17378_own(m, r);
+    m.sub_leave("op_17378", caller);
+}
+
+fn op_17378_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1688,43 +2024,103 @@ fn cmd_word(m: &mut Machine, r: &mut Regs, cmd: u16) {
 
 /// $17394
 pub fn op_17394(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17394", super::cycles::OP_17394);
+    op_17394_own(m, r);
+    m.sub_leave("op_17394", caller);
+}
+
+fn op_17394_own(m: &mut Machine, r: &mut Regs) {
     cmd_plain(m, r, 0x19);
 }
 /// $173A4
 pub fn op_173a4(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_173a4", super::cycles::OP_173A4);
+    op_173a4_own(m, r);
+    m.sub_leave("op_173a4", caller);
+}
+
+fn op_173a4_own(m: &mut Machine, r: &mut Regs) {
     cmd_word(m, r, 0xD);
 }
 /// $173C0
 pub fn op_173c0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_173c0", super::cycles::OP_173C0);
+    op_173c0_own(m, r);
+    m.sub_leave("op_173c0", caller);
+}
+
+fn op_173c0_own(m: &mut Machine, r: &mut Regs) {
     cmd_word(m, r, 0xC);
 }
 /// $173DC
 pub fn op_173dc(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_173dc", super::cycles::OP_173DC);
+    op_173dc_own(m, r);
+    m.sub_leave("op_173dc", caller);
+}
+
+fn op_173dc_own(m: &mut Machine, r: &mut Regs) {
     cmd_plain(m, r, 0xA);
 }
 /// $173EC
 pub fn op_173ec(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_173ec", super::cycles::OP_173EC);
+    op_173ec_own(m, r);
+    m.sub_leave("op_173ec", caller);
+}
+
+fn op_173ec_own(m: &mut Machine, r: &mut Regs) {
     cmd_word(m, r, 7);
 }
 /// $17408
 pub fn op_17408(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17408", super::cycles::OP_17408);
+    op_17408_own(m, r);
+    m.sub_leave("op_17408", caller);
+}
+
+fn op_17408_own(m: &mut Machine, r: &mut Regs) {
     cmd_plain(m, r, 0x13);
 }
 /// $17418
 pub fn op_17418(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17418", super::cycles::OP_17418);
+    op_17418_own(m, r);
+    m.sub_leave("op_17418", caller);
+}
+
+fn op_17418_own(m: &mut Machine, r: &mut Regs) {
     cmd_word(m, r, 0xE);
 }
 /// $17434
 pub fn op_17434(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17434", super::cycles::OP_17434);
+    op_17434_own(m, r);
+    m.sub_leave("op_17434", caller);
+}
+
+fn op_17434_own(m: &mut Machine, r: &mut Regs) {
     cmd_plain(m, r, 0xB);
 }
 /// $17444
 pub fn op_17444(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17444", super::cycles::OP_17444);
+    op_17444_own(m, r);
+    m.sub_leave("op_17444", caller);
+}
+
+fn op_17444_own(m: &mut Machine, r: &mut Regs) {
     cmd_word(m, r, 0x10);
 }
 
 /// $17460: sub-commands, by the jump table at $17492.
 pub fn op_17460(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_17460", super::cycles::OP_17460);
+    op_17460_own(m, r);
+    m.sub_leave("op_17460", caller);
+}
+
+fn op_17460_own(m: &mut Machine, r: &mut Regs) {
     f16c90(m, r);
     if r.z {
         return;
@@ -1851,6 +2247,12 @@ pub fn op_17460(m: &mut Machine, r: &mut Regs) {
 
 /// $1761C: output words chosen by D0.w's high byte against $980A.b.
 pub fn f1761c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("f1761c", super::cycles::F1761C);
+    f1761c_own(m, r);
+    m.sub_leave("f1761c", caller);
+}
+
+fn f1761c_own(m: &mut Machine, r: &mut Regs) {
     r.dw(0, r.d[0] as u16 >> 8);
     if r.d[0] as u8 == m.srb(0x980A) {
         // $17638

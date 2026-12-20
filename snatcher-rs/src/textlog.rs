@@ -21,7 +21,7 @@ const LEFT: i32 = 4;
 // the game's text colours, as they appear on screen: text, speakers, key words
 const WHITE: u32 = 0x00FF_FFFF;
 const YELLOW: u32 = 0x00FF_FF00;
-const PINK: u32 = 0x00FF_6D91;
+const PINK: u32 = crate::hw::vdp_render::cram_rgb(0x086E, 0);
 const GREY: u32 = 0x0088_8888;
 /// lines that were spoken rather than printed, from the subtitles
 const SPOKEN: u32 = 0x0080_C8FF;

@@ -38,12 +38,24 @@ fn copy_longs(m: &mut Machine, r: &mut Regs, src: u32, dst: u32, count_m1: u16) 
 
 /// $FF3124: pass the 448-byte save buffer to the sub CPU.
 pub fn save_buffer_to_mailbox(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("save_buffer_to_mailbox", super::cycles::SAVE_BUFFER_TO_MAILBOX);
+    save_buffer_to_mailbox_own(m, r);
+    m.main_leave("save_buffer_to_mailbox", caller);
+}
+
+fn save_buffer_to_mailbox_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = 0x6F;
     copy_longs(m, r, SAVE_BUFFER, 0x236540, 0x6F);
 }
 
 /// $FF313A: publish cartridge save information to the sub CPU.
 pub fn save_info_to_mailbox(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("save_info_to_mailbox", super::cycles::SAVE_INFO_TO_MAILBOX);
+    save_info_to_mailbox_own(m, r);
+    m.main_leave("save_info_to_mailbox", caller);
+}
+
+fn save_info_to_mailbox_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = 3;
     copy_longs(m, r, 0xFFFF_7010, 0x236500, 3);
     let v = m.rb(r.a[0]);
@@ -54,6 +66,12 @@ pub fn save_info_to_mailbox(m: &mut Machine, r: &mut Regs) {
 
 /// $FF3100: per-frame exchange with the sub CPU through the mailbox.
 pub fn mailbox_frame(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("mailbox_frame", super::cycles::MAILBOX_FRAME);
+    mailbox_frame_own(m, r);
+    m.main_leave("mailbox_frame", caller);
+}
+
+fn mailbox_frame_own(m: &mut Machine, r: &mut Regs) {
     let state = m.rw(SAVE_STATE);
     if state == 0xFF {
         if m.rw(0x236514) == 1 {
@@ -229,6 +247,12 @@ pub fn effects_reset_full(m: &mut Machine, r: &mut Regs) {
 
 /// $FF332C: pick up effect requests, then run the current effects.
 pub fn effects_frame(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("effects_frame", super::cycles::EFFECTS_FRAME);
+    effects_frame_own(m, r);
+    m.main_leave("effects_frame", caller);
+}
+
+fn effects_frame_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = m.rb(EFFECT_REQ) as u32;
     r.d[1] = 0;
     let d0 = r.d[0] as u8;
@@ -289,6 +313,12 @@ pub fn effects_frame(m: &mut Machine, r: &mut Regs) {
 
 /// $FF345A: run the active fade and raster effect handlers through the table at $FF348E.
 pub fn effects_run(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("effects_run", super::cycles::EFFECTS_RUN);
+    effects_run_own(m, r);
+    m.main_leave("effects_run", caller);
+}
+
+fn effects_run_own(m: &mut Machine, r: &mut Regs) {
     let d0 = m.rw(0xFFE078);
     r.dw(0, d0);
     let mut fade_active = false;
@@ -383,6 +413,12 @@ fn hscroll_upload(m: &mut Machine, r: &mut Regs) {
 
 /// $FF3CAA: scroll registers for this frame. While a fade runs ($FFE078) VSRAM is left alone.
 pub fn scroll_upload(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("scroll_upload", super::cycles::SCROLL_UPLOAD);
+    scroll_upload_own(m, r);
+    m.main_leave("scroll_upload", caller);
+}
+
+fn scroll_upload_own(m: &mut Machine, r: &mut Regs) {
     r.a[1] = VDP_CTRL;
     let d0 = m.rw(REG_SHADOW6);
     r.dw(0, d0);

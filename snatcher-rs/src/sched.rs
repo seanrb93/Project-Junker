@@ -136,24 +136,23 @@ fn main_interrupt(m: &mut Machine, level: u8) {
     let saved_next = m.main_ops_next;
     let saved_mask = m.main_int_mask;
     m.main_int_mask = level;
-    m.main_ops_seen = m.main_ops;
-    m.main_ops_next = m.main_ops + 16;
+    m.main_ops_next = m.main_ops + 16 * 128;
     let mut r = Regs::default();
     r.a[7] = 0xFFFD00;
     game::call_main(m, &mut r, pc);
     m.main_int_mask = saved_mask;
     let _ = saved_next;
-    // back to a lower mask: whatever else is pending comes now
-    m.main_ops_seen = m.main_ops;
+    // back to a lower mask: whatever else is pending comes now, and the handler's time since the last hook counts
     m.main_ops_next = m.main_ops;
 }
 
 fn main_hook(m: &mut Machine) {
     let s = sched();
-    let done = m.main_ops - m.main_ops_seen;
-    m.main_ops_seen = m.main_ops;
-    m.main_ops_next = m.main_ops + 4;
-    advance_main(m, (done * 8) as u32);
+    // in sixteenths of a cycle: the part of a cycle left over counts next time
+    let done = (m.main_ops - m.main_ops_seen) / 16;
+    m.main_ops_seen += done * 16;
+    m.main_ops_next = m.main_ops + 4 * 128;
+    advance_main(m, done as u32);
     let mask = m.main_int_mask;
     if s.hint_pending && m.vdp.hint_enabled() && mask < 4 {
         s.hint_pending = false;
@@ -191,8 +190,7 @@ fn sub_interrupt(m: &mut Machine, level: u8) {
     let saved_next = m.sub_ops_next;
     let saved_mask = m.sub_int_mask;
     m.sub_int_mask = level;
-    m.sub_ops_seen = m.sub_ops;
-    m.sub_ops_next = m.sub_ops + 8;
+    m.sub_ops_next = m.sub_ops + 8 * 128;
     let mut r = Regs::default();
     r.a[7] = 0x5E00;
     if level == 2 {
@@ -205,16 +203,15 @@ fn sub_interrupt(m: &mut Machine, level: u8) {
     }
     m.sub_int_mask = saved_mask;
     let _ = saved_next;
-    m.sub_ops_seen = m.sub_ops;
     m.sub_ops_next = m.sub_ops;
 }
 
 fn sub_hook(m: &mut Machine) {
     let s = sched();
-    let done = m.sub_ops - m.sub_ops_seen;
-    m.sub_ops_seen = m.sub_ops;
-    m.sub_ops_next = m.sub_ops + 4;
-    sub_advance(m, (done * 8) as u32);
+    let done = (m.sub_ops - m.sub_ops_seen) / 16;
+    m.sub_ops_seen += done * 16;
+    m.sub_ops_next = m.sub_ops + 4 * 128;
+    sub_advance(m, done as u32);
     let mask = m.sub_int_mask;
     if s.timer_due && mask < 3 {
         s.timer_due = false;
@@ -280,9 +277,9 @@ extern "system" fn main_fiber_main(_: *mut std::ffi::c_void) {
     m.time_hook = Some(main_hook);
     m.sub_time_hook = Some(sub_hook);
     m.bios_reset = Some(bios_reset);
-    m.main_ops_next = m.main_ops + 16;
+    m.main_ops_next = m.main_ops + 16 * 128;
     m.main_ops_seen = m.main_ops;
-    m.sub_ops_next = m.sub_ops + 8;
+    m.sub_ops_next = m.sub_ops + 8 * 128;
     m.sub_ops_seen = m.sub_ops;
     start_line(m, s);
     let mut r = Regs::default();

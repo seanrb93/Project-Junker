@@ -43,6 +43,12 @@ fn next_state(m: &mut Machine) {
 
 /// $135B2: one step of the state machine with its state in $9740. Does nothing while $9720 is set.
 pub fn state_tick(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("state_tick", super::cycles::STATE_TICK);
+    state_tick_own(m, r);
+    m.sub_leave("state_tick", caller);
+}
+
+fn state_tick_own(m: &mut Machine, r: &mut Regs) {
     if m.srb(0x9727) != 0 {
         m.swb(0x9722, 0);
     }
@@ -347,6 +353,12 @@ fn sub_1395a(m: &mut Machine, r: &mut Regs) {
 
 /// $1398E: queues command $22 with the pointer $139D0 and waits for $9B44 to be cleared.
 pub fn sub_1398e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1398e", super::cycles::SUB_1398E);
+    sub_1398e_own(m, r);
+    m.sub_leave("sub_1398e", caller);
+}
+
+fn sub_1398e_own(m: &mut Machine, r: &mut Regs) {
     clear_7b90(m, r);
     let v = m.srw(0x9B40);
     r.dw(0, v);
@@ -511,11 +523,23 @@ fn sub_13ac0(m: &mut Machine, r: &mut Regs) {
 
 /// $13BC8: the text printer's tick, following the byte stream at the pointer in $9730.
 pub fn text_tick(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("text_tick", super::cycles::TEXT_TICK);
+    text_tick_own(m, r);
+    m.sub_leave("text_tick", caller);
+}
+
+fn text_tick_own(m: &mut Machine, r: &mut Regs) {
     text_run(m, r, 0x13BC8);
 }
 
 /// $13CD8: nothing in the program reaches this code; it is part of the printer's loop.
 pub fn text_13cd8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("text_13cd8", super::cycles::TEXT_13CD8);
+    text_13cd8_own(m, r);
+    m.sub_leave("text_13cd8", caller);
+}
+
+fn text_13cd8_own(m: &mut Machine, r: &mut Regs) {
     text_run(m, r, 0x13CD8);
 }
 
@@ -671,6 +695,12 @@ fn text_run(m: &mut Machine, r: &mut Regs, mut pc: u32) {
 
 /// $13D1C: queues command $16 and waits for $9B44 to be cleared.
 pub fn sub_13d1c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_13d1c", super::cycles::SUB_13D1C);
+    sub_13d1c_own(m, r);
+    m.sub_leave("sub_13d1c", caller);
+}
+
+fn sub_13d1c_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srw(0x9B40);
     r.dw(0, v);
     r.a[1] = 0x9940;
@@ -686,6 +716,12 @@ pub fn sub_13d1c(m: &mut Machine, r: &mut Regs) {
 
 /// $13D4E: fills the table at $BD000 and the area at $BE000, passing both to $E322.
 pub fn text_clear(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("text_clear", super::cycles::TEXT_CLEAR);
+    text_clear_own(m, r);
+    m.sub_leave("text_clear", caller);
+}
+
+fn text_clear_own(m: &mut Machine, r: &mut Regs) {
     m.auto_glyphs = 0;
     if m.text_capture {
         m.text_events.push(TextEvent::Clear);
@@ -715,6 +751,12 @@ pub fn text_clear(m: &mut Machine, r: &mut Regs) {
 
 /// $13D84: entered from $EC0E as well.
 pub fn text_clear_area(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("text_clear_area", super::cycles::TEXT_CLEAR_AREA);
+    text_clear_area_own(m, r);
+    m.sub_leave("text_clear_area", caller);
+}
+
+fn text_clear_area_own(m: &mut Machine, r: &mut Regs) {
     m.swb(0x9720, 0);
     r.a[6] = 0xBE000;
     r.dw(2, 0x7F7);
@@ -748,6 +790,12 @@ pub fn text_clear_area(m: &mut Machine, r: &mut Regs) {
 
 /// $13DD0: starts the printer on the text at A0.
 pub fn text_start(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("text_start", super::cycles::TEXT_START);
+    text_start_own(m, r);
+    m.sub_leave("text_start", caller);
+}
+
+fn text_start_own(m: &mut Machine, r: &mut Regs) {
     if m.text_capture {
         m.text_events.push(TextEvent::Start(r.a[0]));
     }
@@ -759,6 +807,12 @@ pub fn text_start(m: &mut Machine, r: &mut Regs) {
 
 /// $13DEC: queues command 5 with the pointer in A0.
 pub fn sub_13dec(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_13dec", super::cycles::SUB_13DEC);
+    sub_13dec_own(m, r);
+    m.sub_leave("sub_13dec", caller);
+}
+
+fn sub_13dec_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srw(0x9B40);
     r.dw(0, v);
     r.a[1] = 0x9940;
@@ -773,6 +827,12 @@ pub fn sub_13dec(m: &mut Machine, r: &mut Regs) {
 
 /// $13E0A: queues command $1C with the word in D0 and waits for $9B44 to be cleared. D1 and A1 are saved.
 pub fn sub_13e0a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_13e0a", super::cycles::SUB_13E0A);
+    sub_13e0a_own(m, r);
+    m.sub_leave("sub_13e0a", caller);
+}
+
+fn sub_13e0a_own(m: &mut Machine, r: &mut Regs) {
     let (d1, a1) = (r.d[1], r.a[1]);
     let v = m.srw(0x9B40);
     r.dw(1, v);
@@ -945,6 +1005,12 @@ fn glyph_advance(m: &mut Machine, r: &mut Regs) {
 
 /// $13FAA: D0.w = byte number D0.w of the table at $13FEC; unless it is $FF, sets $7891 to 1.
 pub fn sub_13faa(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_13faa", super::cycles::SUB_13FAA);
+    sub_13faa_own(m, r);
+    m.sub_leave("sub_13faa", caller);
+}
+
+fn sub_13faa_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x13FEC;
     let v = m.srb(r.a[0].wrapping_add(sx(r.d[0])));
     r.db(0, v);
@@ -956,6 +1022,12 @@ pub fn sub_13faa(m: &mut Machine, r: &mut Regs) {
 
 /// $13FC6: D0.w = byte number D0.w of the table at $13FEC; unless it is $FF, calls $F68E with $78BC set.
 pub fn sub_13fc6(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_13fc6", super::cycles::SUB_13FC6);
+    sub_13fc6_own(m, r);
+    m.sub_leave("sub_13fc6", caller);
+}
+
+fn sub_13fc6_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x13FEC;
     let v = m.srb(r.a[0].wrapping_add(sx(r.d[0])));
     r.db(0, v);
@@ -970,6 +1042,12 @@ pub fn sub_13fc6(m: &mut Machine, r: &mut Regs) {
 /// $1449A: calls $F696 with the word at A0, then sets two words at $7A50 from the table at $144C6, indexed by
 /// the word at A0 + 2.
 pub fn sub_1449a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1449a", super::cycles::SUB_1449A);
+    sub_1449a_own(m, r);
+    m.sub_leave("sub_1449a", caller);
+}
+
+fn sub_1449a_own(m: &mut Machine, r: &mut Regs) {
     let a0 = r.a[0];
     let v = m.srw(r.a[0]);
     r.dw(0, v);

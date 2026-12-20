@@ -45,6 +45,12 @@ fn d0_from_a0(m: &mut Machine, r: &mut Regs) {
 
 /// $FFC4: runs the command at $9940 + ($9B40). D0 is left with the offset read from the jump table.
 pub fn list_step(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_step", super::cycles::LIST_STEP);
+    list_step_own(m, r);
+    m.sub_leave("list_step", caller);
+}
+
+fn list_step_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = 0;
     r.a[0] = 0x9940;
     let v = m.srw(0x9B40);
@@ -100,6 +106,12 @@ pub fn list_step(m: &mut Machine, r: &mut Regs) {
 
 /// $1002A: clears the list at $9940 and the variables that go with it.
 pub fn clear_list(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("clear_list", super::cycles::CLEAR_LIST);
+    clear_list_own(m, r);
+    m.sub_leave("clear_list", caller);
+}
+
+fn clear_list_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x9940;
     r.dw(7, 0x7F);
     r.d[0] = 0;
@@ -727,7 +739,13 @@ fn fail_105bc(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $105D0: nothing in the program jumps here. Ends in `bra.b` to itself.
-pub fn hang_105d0(m: &mut Machine, _r: &mut Regs) {
+pub fn hang_105d0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("hang_105d0", super::cycles::HANG_105D0);
+    hang_105d0_own(m, r);
+    m.sub_leave("hang_105d0", caller);
+}
+
+fn hang_105d0_own(m: &mut Machine, _r: &mut Regs) {
     let v = m.srb(0x9C01);
     m.swb(0x9C00, v);
     loop {
@@ -785,6 +803,12 @@ fn cmd_10618(m: &mut Machine, r: &mut Regs) {
 
 /// $1062E: state machine on ($9820), jump table at $1063E. Nothing in the program refers to it.
 pub fn routine_1062e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("routine_1062e", super::cycles::ROUTINE_1062E);
+    routine_1062e_own(m, r);
+    m.sub_leave("routine_1062e", caller);
+}
+
+fn routine_1062e_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srw(0x9820);
     r.dw(0, v);
     r.dw(0, (r.d[0] as u16).wrapping_add(r.d[0] as u16));
@@ -889,6 +913,12 @@ fn hex_digit(m: &mut Machine, r: &mut Regs) {
 
 /// $1071E: appends D7.w; a full list first loses its first word.
 pub fn list_push_drop(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_push_drop", super::cycles::LIST_PUSH_DROP);
+    list_push_drop_own(m, r);
+    m.sub_leave("list_push_drop", caller);
+}
+
+fn list_push_drop_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(r.a[0].wrapping_add(1));
     r.db(0, v);
     if (r.d[0] as u8) >= m.srb(r.a[0]) {
@@ -900,6 +930,12 @@ pub fn list_push_drop(m: &mut Machine, r: &mut Regs) {
 
 /// $10732: as $10806 with the same comparison.
 pub fn list_push_10732(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_push_10732", super::cycles::LIST_PUSH_10732);
+    list_push_10732_own(m, r);
+    m.sub_leave("list_push_10732", caller);
+}
+
+fn list_push_10732_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(r.a[0].wrapping_add(1));
     r.db(0, v);
     if (r.d[0] as u8) >= m.srb(r.a[0]) {
@@ -949,6 +985,12 @@ fn list_remove(m: &mut Machine, r: &mut Regs) {
 
 /// $10778: drops the last word if there is one.
 pub fn list_pop_10778(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_pop_10778", super::cycles::LIST_POP_10778);
+    list_pop_10778_own(m, r);
+    m.sub_leave("list_pop_10778", caller);
+}
+
+fn list_pop_10778_own(m: &mut Machine, r: &mut Regs) {
     let a = r.a[0].wrapping_add(1);
     let v = m.srb(a);
     if v == 0 {
@@ -965,6 +1007,12 @@ pub fn list_pop_10778(m: &mut Machine, r: &mut Regs) {
 
 /// $10788: searches for the word D7.w from the start. Found: D1 = -1, Z clear. D0 = index reached.
 pub fn list_find_w(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_find_w", super::cycles::LIST_FIND_W);
+    list_find_w_own(m, r);
+    m.sub_leave("list_find_w", caller);
+}
+
+fn list_find_w_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(r.a[0].wrapping_add(1));
     r.db(6, v);
     if v != 0 {
@@ -992,6 +1040,12 @@ pub fn list_find_w(m: &mut Machine, r: &mut Regs) {
 
 /// $107A6: searches backwards, comparing D7.b with the high bytes of the words. Nothing in the program calls it.
 pub fn list_find_b(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_find_b", super::cycles::LIST_FIND_B);
+    list_find_b_own(m, r);
+    m.sub_leave("list_find_b", caller);
+}
+
+fn list_find_b_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = 0;
     let v = m.srb(r.a[0].wrapping_add(1));
     r.db(0, v);
@@ -1032,6 +1086,12 @@ fn list_store(m: &mut Machine, r: &mut Regs) {
 
 /// $107DC: D7.w = word at index D0.b if it is below the count. Z set if not.
 pub fn list_get(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_get", super::cycles::LIST_GET);
+    list_get_own(m, r);
+    m.sub_leave("list_get", caller);
+}
+
+fn list_get_own(m: &mut Machine, r: &mut Regs) {
     if (r.d[0] as u8) >= m.srb(r.a[0].wrapping_add(1)) {
         moveq(r, 1, 0);
         return;
@@ -1046,6 +1106,12 @@ pub fn list_get(m: &mut Machine, r: &mut Regs) {
 
 /// $107F4: as $107DC with the index D0.b = count - D0.b.
 pub fn list_get_from_end(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_get_from_end", super::cycles::LIST_GET_FROM_END);
+    list_get_from_end_own(m, r);
+    m.sub_leave("list_get_from_end", caller);
+}
+
+fn list_get_from_end_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(r.a[0].wrapping_add(1));
     r.db(1, v);
     r.db(0, (r.d[0] as u8).wrapping_sub(r.d[1] as u8));
@@ -1055,6 +1121,12 @@ pub fn list_get_from_end(m: &mut Machine, r: &mut Regs) {
 
 /// $107FE: as $107DC for the last word.
 pub fn list_get_last(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_get_last", super::cycles::LIST_GET_LAST);
+    list_get_last_own(m, r);
+    m.sub_leave("list_get_last", caller);
+}
+
+fn list_get_last_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(r.a[0].wrapping_add(1));
     r.db(0, v);
     r.db(0, (r.d[0] as u8).wrapping_sub(1));
@@ -1063,6 +1135,12 @@ pub fn list_get_last(m: &mut Machine, r: &mut Regs) {
 
 /// $10806: appends D7.w if the count is below the capacity. Z set if not.
 pub fn list_push(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_push", super::cycles::LIST_PUSH);
+    list_push_own(m, r);
+    m.sub_leave("list_push", caller);
+}
+
+fn list_push_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(r.a[0].wrapping_add(1));
     r.db(0, v);
     if (r.d[0] as u8) >= m.srb(r.a[0]) {
@@ -1074,6 +1152,12 @@ pub fn list_push(m: &mut Machine, r: &mut Regs) {
 
 /// $10816: pops the last word to D7.w. Z set if the list was empty.
 pub fn list_pop(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_pop", super::cycles::LIST_POP);
+    list_pop_own(m, r);
+    m.sub_leave("list_pop", caller);
+}
+
+fn list_pop_own(m: &mut Machine, r: &mut Regs) {
     if m.srb(r.a[0].wrapping_add(1)) == 0 {
         moveq(r, 1, 0);
         return;
@@ -1087,6 +1171,12 @@ pub fn list_pop(m: &mut Machine, r: &mut Regs) {
 
 /// $1082C: lowers the count to D0.b if it is above it. Z set if not.
 pub fn list_truncate(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_truncate", super::cycles::LIST_TRUNCATE);
+    list_truncate_own(m, r);
+    m.sub_leave("list_truncate", caller);
+}
+
+fn list_truncate_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(r.a[0].wrapping_add(1));
     r.db(1, v);
     if (r.d[1] as u8) <= (r.d[0] as u8) {
@@ -1099,11 +1189,23 @@ pub fn list_truncate(m: &mut Machine, r: &mut Regs) {
 
 /// $10840: count = 0.
 pub fn list_clear(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("list_clear", super::cycles::LIST_CLEAR);
+    list_clear_own(m, r);
+    m.sub_leave("list_clear", caller);
+}
+
+fn list_clear_own(m: &mut Machine, r: &mut Regs) {
     m.swb(r.a[0].wrapping_add(1), 0);
 }
 
 /// $10846
 pub fn routine_10846(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("routine_10846", super::cycles::ROUTINE_10846);
+    routine_10846_own(m, r);
+    m.sub_leave("routine_10846", caller);
+}
+
+fn routine_10846_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(0x9893);
     r.db(0, v);
     if r.d[0] as u8 != 0 {
@@ -1204,6 +1306,12 @@ fn range_10962(r: &mut Regs) {
 
 /// $10990
 pub fn routine_10990(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("routine_10990", super::cycles::ROUTINE_10990);
+    routine_10990_own(m, r);
+    m.sub_leave("routine_10990", caller);
+}
+
+fn routine_10990_own(m: &mut Machine, r: &mut Regs) {
     if m.srw(0x79FE) != 1 {
         return;
     }

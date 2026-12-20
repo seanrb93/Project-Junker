@@ -1474,6 +1474,12 @@ fn sfx_channels(m: &mut Machine, r: &mut Regs) {
 
 /// $FF408A: one frame of the driver.
 pub fn driver_frame(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("driver_frame", super::cycles::DRIVER_FRAME);
+    driver_frame_own(m, r);
+    m.main_leave("driver_frame", caller);
+}
+
+fn driver_frame_own(m: &mut Machine, r: &mut Regs) {
     if btst(m, 0xFF7F72, 7) || btst(m, BUSY2E, 0) || btst(m, BUSY2E, 1) {
         return;
     }
@@ -1553,6 +1559,12 @@ pub fn driver_frame(m: &mut Machine, r: &mut Regs) {
 
 /// $FF4F96: V-INT picks up the sound command from the sub CPU.
 pub fn command_poll(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("command_poll", super::cycles::COMMAND_POLL);
+    command_poll_own(m, r);
+    m.main_leave("command_poll", caller);
+}
+
+fn command_poll_own(m: &mut Machine, r: &mut Regs) {
     let saved = *r;
     let seq = m.rb(0xA12025);
     r.db(1, seq);
@@ -1629,6 +1641,12 @@ fn immediate_command(m: &mut Machine, r: &mut Regs) {
 
 /// $FF5058: sound command D0: driver commands run now, sounds are queued for V-INT.
 pub fn sound_command(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("sound_command", super::cycles::SOUND_COMMAND);
+    sound_command_own(m, r);
+    m.main_leave("sound_command", caller);
+}
+
+fn sound_command_own(m: &mut Machine, r: &mut Regs) {
     bset(m, BUSY2E, 0);
     r.d[0] &= 0xFF;
     if r.d[0] != 0 {
@@ -1914,6 +1932,12 @@ fn sound_start(m: &mut Machine, r: &mut Regs) {
 
 /// $FF5106: V-INT starts the next queued sound.
 pub fn queue_service(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("queue_service", super::cycles::QUEUE_SERVICE);
+    queue_service_own(m, r);
+    m.main_leave("queue_service", caller);
+}
+
+fn queue_service_own(m: &mut Machine, r: &mut Regs) {
     bset(m, BUSY2E, 0);
     let saved = *r;
     if btst(m, 0xFF7F72, 7) {
@@ -1954,6 +1978,12 @@ pub fn queue_service(m: &mut Machine, r: &mut Regs) {
 
 /// $FF56AE: fetch the sound data from Word RAM: patches to Z80 RAM, the table to $FF9000.
 pub fn load_sound_data(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("load_sound_data", super::cycles::LOAD_SOUND_DATA);
+    load_sound_data_own(m, r);
+    m.main_leave("load_sound_data", caller);
+}
+
+fn load_sound_data_own(m: &mut Machine, r: &mut Regs) {
     let saved = *r;
     r.a[5] = 0x200000;
     r.a[6] = 0xA00000;

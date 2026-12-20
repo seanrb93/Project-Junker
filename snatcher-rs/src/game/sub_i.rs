@@ -56,6 +56,12 @@ fn two_operands(m: &mut Machine, r: &mut Regs) {
 
 /// $1763E: D0.b goes out as command $12.
 pub fn cmd_12(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("cmd_12", super::cycles::CMD_12);
+    cmd_12_own(m, r);
+    m.sub_leave("cmd_12", caller);
+}
+
+fn cmd_12_own(m: &mut Machine, r: &mut Regs) {
     r.dw(0, r.d[0] as u16 & 0xFF);
     put(m, r, 0x12);
     put(m, r, r.d[0] as u16);
@@ -63,6 +69,12 @@ pub fn cmd_12(m: &mut Machine, r: &mut Regs) {
 
 /// $1764A: D5.w = sum of the two operands.
 pub fn op_add(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_add", super::cycles::OP_ADD);
+    op_add_own(m, r);
+    m.sub_leave("op_add", caller);
+}
+
+fn op_add_own(m: &mut Machine, r: &mut Regs) {
     two_operands(m, r);
     let v = pop(m, r);
     r.dw(5, (r.d[5] as u16).wrapping_add(v));
@@ -70,6 +82,12 @@ pub fn op_add(m: &mut Machine, r: &mut Regs) {
 
 /// $1766A: D5.w = AND of the two operands.
 pub fn op_and(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_and", super::cycles::OP_AND);
+    op_and_own(m, r);
+    m.sub_leave("op_and", caller);
+}
+
+fn op_and_own(m: &mut Machine, r: &mut Regs) {
     two_operands(m, r);
     let v = pop(m, r);
     r.dw(5, r.d[5] as u16 & v);
@@ -77,6 +95,12 @@ pub fn op_and(m: &mut Machine, r: &mut Regs) {
 
 /// $1768A: D5.w = OR of the two operands.
 pub fn op_or(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_or", super::cycles::OP_OR);
+    op_or_own(m, r);
+    m.sub_leave("op_or", caller);
+}
+
+fn op_or_own(m: &mut Machine, r: &mut Regs) {
     two_operands(m, r);
     let v = pop(m, r);
     r.dw(5, r.d[5] as u16 | v);
@@ -84,6 +108,12 @@ pub fn op_or(m: &mut Machine, r: &mut Regs) {
 
 /// $176AA: D5.w = $FFFF if the one operand is zero, else 0.
 pub fn op_is_zero(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_is_zero", super::cycles::OP_IS_ZERO);
+    op_is_zero_own(m, r);
+    m.sub_leave("op_is_zero", caller);
+}
+
+fn op_is_zero_own(m: &mut Machine, r: &mut Regs) {
     r.a[4] = sext(r.a[3]);
     call_sub(m, r, 0x16A3E);
     r.dw(0, r.d[1] as u16);
@@ -95,6 +125,12 @@ pub fn op_is_zero(m: &mut Machine, r: &mut Regs) {
 
 /// $176C2: `cmp.w (a6)+,d5` `seq`.
 pub fn op_eq(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_eq", super::cycles::OP_EQ);
+    op_eq_own(m, r);
+    m.sub_leave("op_eq", caller);
+}
+
+fn op_eq_own(m: &mut Machine, r: &mut Regs) {
     two_operands(m, r);
     let v = pop(m, r);
     let c = r.d[5] as u16 == v;
@@ -103,6 +139,12 @@ pub fn op_eq(m: &mut Machine, r: &mut Regs) {
 
 /// $176E6: `cmp.w (a6)+,d5` `scc`.
 pub fn op_cc(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_cc", super::cycles::OP_CC);
+    op_cc_own(m, r);
+    m.sub_leave("op_cc", caller);
+}
+
+fn op_cc_own(m: &mut Machine, r: &mut Regs) {
     two_operands(m, r);
     let v = pop(m, r);
     let c = r.d[5] as u16 >= v;
@@ -111,6 +153,12 @@ pub fn op_cc(m: &mut Machine, r: &mut Regs) {
 
 /// $1770A: `cmp.w (a6)+,d5` `shi`.
 pub fn op_hi(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_hi", super::cycles::OP_HI);
+    op_hi_own(m, r);
+    m.sub_leave("op_hi", caller);
+}
+
+fn op_hi_own(m: &mut Machine, r: &mut Regs) {
     two_operands(m, r);
     let v = pop(m, r);
     let c = r.d[5] as u16 > v;
@@ -119,6 +167,12 @@ pub fn op_hi(m: &mut Machine, r: &mut Regs) {
 
 /// $1772E: `cmp.w (a6)+,d5` `sls`.
 pub fn op_ls(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_ls", super::cycles::OP_LS);
+    op_ls_own(m, r);
+    m.sub_leave("op_ls", caller);
+}
+
+fn op_ls_own(m: &mut Machine, r: &mut Regs) {
     two_operands(m, r);
     let v = pop(m, r);
     let c = r.d[5] as u16 <= v;
@@ -127,6 +181,12 @@ pub fn op_ls(m: &mut Machine, r: &mut Regs) {
 
 /// $17752: `cmp.w (a6)+,d5` `scs`.
 pub fn op_cs(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_cs", super::cycles::OP_CS);
+    op_cs_own(m, r);
+    m.sub_leave("op_cs", caller);
+}
+
+fn op_cs_own(m: &mut Machine, r: &mut Regs) {
     two_operands(m, r);
     let v = pop(m, r);
     let c = (r.d[5] as u16) < v;
@@ -136,6 +196,12 @@ pub fn op_cs(m: &mut Machine, r: &mut Regs) {
 /// $17776: does nothing unless $16C90 returns non-zero. Then evaluates an operand into D7 and hands D0.w, the word
 /// at script offset 1 and 2, to $16B80.
 pub fn op_store(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("op_store", super::cycles::OP_STORE);
+    op_store_own(m, r);
+    m.sub_leave("op_store", caller);
+}
+
+fn op_store_own(m: &mut Machine, r: &mut Regs) {
     call_sub(m, r, 0x16C90);
     if r.z {
         return;
