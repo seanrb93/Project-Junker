@@ -5,19 +5,18 @@ use super::vdp::Vdp;
 pub const MAX_W: usize = 320;
 pub const MAX_H: usize = 240;
 
+/// The VDP's output for each of a channel's 8 steps, as measured on hardware: not evenly spaced, but lighter than a
+/// straight line in the dark steps and a little darker in the bright ones. Rows: normal, shadow, highlight.
+const LEVELS: [[u8; 8]; 3] = [
+    [0, 52, 87, 116, 144, 172, 206, 255],
+    [0, 29, 52, 70, 87, 101, 116, 130],
+    [130, 144, 158, 172, 187, 206, 228, 255],
+];
+
 /// Converts a CRAM entry (0000BBB0GGG0RRR0) to 0x00RRGGBB.
 /// `mode`: 0 = normal, 1 = shadow, 2 = highlight.
 pub fn cram_rgb(c: u16, mode: u8) -> u32 {
-    let ch = |v: u16| -> u32 {
-        let v = (v & 7) as u32;
-        let mut x = v * 255 / 7;
-        match mode {
-            1 => x /= 2,
-            2 => x = 127 + x / 2,
-            _ => {}
-        }
-        x
-    };
+    let ch = |v: u16| -> u32 { LEVELS[mode as usize][(v & 7) as usize] as u32 };
     (ch(c >> 1) << 16) | (ch(c >> 5) << 8) | ch(c >> 9)
 }
 
@@ -328,5 +327,25 @@ impl Vdp {
             out[y * w..(y + 1) * w].copy_from_slice(&line);
         }
         (w, h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_take_the_measured_levels() {
+        // white, black, and a grey on the middle step (145 on a straight line)
+        assert_eq!(cram_rgb(0x0EEE, 0), 0xFFFFFF);
+        assert_eq!(cram_rgb(0x0000, 0), 0x000000);
+        assert_eq!(cram_rgb(0x0888, 0), 0x909090);
+        // red, green and blue each from its own bits
+        assert_eq!(cram_rgb(0x0002, 0), 0x340000); // 36 on a straight line
+        assert_eq!(cram_rgb(0x0020, 0), 0x003400);
+        assert_eq!(cram_rgb(0x0200, 0), 0x000034);
+        // shadow tops out where highlight starts
+        assert_eq!(cram_rgb(0x0EEE, 1), 0x828282);
+        assert_eq!(cram_rgb(0x0000, 2), 0x828282);
     }
 }
