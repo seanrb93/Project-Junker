@@ -588,12 +588,13 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
             }
         }
     }
-    // TRACE=from,to,addr,...: those sub CPU bytes (hex addresses) each frame in that range, with the pad
+    // TRACE=from,to,addr,...: those sub CPU bytes (hex addresses; main CPU work RAM with an m in front) each frame in
+    // that range, with the pad
     if let Ok(t) = std::env::var("TRACE") {
         let v: Vec<&str> = t.split(',').collect();
         let (lo, hi): (u32, u32) = (v[0].parse().unwrap(), v[1].parse().unwrap());
         if (lo..=hi).contains(&frame) {
-            let b: Vec<String> = v[2..].iter().map(|a| format!("{}={:02x}", a, m.prg_ram[usize::from_str_radix(a, 16).unwrap()])).collect();
+            let b: Vec<String> = v[2..].iter().map(|a| format!("{}={:02x}", a, a.strip_prefix('m').map_or_else(|| m.prg_ram[usize::from_str_radix(a, 16).unwrap()], |a| m.main_ram[usize::from_str_radix(a, 16).unwrap()]))).collect();
             eprintln!("TRACE {} pad={:02x} sub_pc={:06x} {}", frame, m.pad[0], s.sub.regs.pc.0 & 0xFFFFFF, b.join(" "));
         }
     }
@@ -746,10 +747,11 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
         let f = s.frame;
         m.pad[0] = if f >= first && (f - first) % period < 6 { 1 << 7 } else { 0 };
     }
-    // PRESSES=frame,frame: Start held 6 frames at each
+    // PRESSES=frame,frame: Start held 6 frames at each, or PRESS_PAD's buttons (a pad mask) for PRESS_LEN frames
     if let Ok(p) = std::env::var("PRESSES") {
         let f = s.frame;
-        m.pad[0] = if p.split(',').filter_map(|v| v.parse::<u32>().ok()).any(|at| f >= at && f < at + 6) { 1 << 7 } else { 0 };
+        let len = std::env::var("PRESS_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+        m.pad[0] = if p.split(',').filter_map(|v| v.parse::<u32>().ok()).any(|at| f >= at && f < at + len) { std::env::var("PRESS_PAD").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 7) } else { 0 };
     }
 }
 
@@ -893,14 +895,59 @@ fn player(m: &mut Machine, s: &mut Sim) {
     let _ = writeln!(f, "{} {}", s.frame, what);
 }
 
-/// What's drawn at random ($12030, $FD8C) from here on: the same in both runs, whatever their timing.
+/// What's drawn at random ($12030, $FD8C) from here on: the same in both runs, whatever their timing. PIN_SALT=n gives
+/// other draws (PLAYER's seed alone hardly changes them).
 fn player_pin(s: &Sim) {
+    let salt = std::env::var("PIN_SALT").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0).wrapping_mul(0x85EB_CA6B);
     let pin = (s.player_n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ s.player.unwrap();
-    snatcher::game::sub_e::rng_pin_set(pin >> 32);
+    snatcher::game::sub_e::rng_pin_set(pin >> 32 ^ salt);
+}
+
+/// SND_LOG=1: the sub CPU's sound requests (its number at $FF8024, its count at $FF8025) and the ones the main CPU's
+/// $FF4F96 (which counts at $FF7F26, once a V-INT) missed: the next came first, or its number (written before the count)
+/// had. "SND" lines; GAP: main CPU time between those two writes, when the number changes.
+fn snd_log(m: &Machine) {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("SND_LOG").is_ok()) {
+        return;
+    }
+    // count, number and whether it's been seen, of the last request; the main CPU's count; requests with a number so far
+    static LAST: [AtomicU32; 7] = [const { AtomicU32::new(0) }; 7];
+    let [seq, id, seen, ack, total, raw, raw_at] = &LAST;
+    let t = sim().line_cyc / 7 + m.vdp.line_now as u32 * 488;
+    if m.ga.stat[4] as u32 != raw.swap(m.ga.stat[4] as u32, Relaxed) {
+        raw_at.store(t, Relaxed);
+    }
+    let (now_seq, now_id, now_ack) = (m.ga.stat[5] as u32, m.ga.stat[4] as u32, m.main_ram[0x7F26] as u32);
+    if now_ack != ack.swap(now_ack, Relaxed) {
+        // caught up to the last request, or to one before it
+        if now_ack == seq.load(Relaxed) {
+            seen.store(1, Relaxed);
+            if now_id != id.load(Relaxed) {
+                eprintln!("SND LOST f{} {:02x} (read as {:02x})", sim().frame, id.load(Relaxed), now_id);
+            }
+        }
+    }
+    if now_seq != seq.load(Relaxed) {
+        if id.load(Relaxed) != 0 && seen.load(Relaxed) == 0 {
+            eprintln!("SND LOST f{} {:02x}", sim().frame, id.load(Relaxed));
+        }
+        if now_id != id.load(Relaxed) {
+            eprintln!("SND GAP {}", t.wrapping_sub(raw_at.load(Relaxed)) as i32);
+        }
+        seq.store(now_seq, Relaxed);
+        id.store(now_id, Relaxed);
+        seen.store(0, Relaxed);
+        if now_id != 0 {
+            eprintln!("SND f{} {:02x} request {}", sim().frame, now_id, total.fetch_add(1, Relaxed) + 1);
+        }
+    }
 }
 
 /// Time passes on the main CPU: finishes lines (each runs the sub CPU) and delivers due interrupts.
 fn advance_main(m: &mut Machine, cycles: u32) {
+    snd_log(m);
     let s = sim();
     // kept in master clocks: a line is 488 4/7 main-CPU cycles. The sub CPU's time accrues as the main CPU's passes.
     let mut left = cycles * 7;
