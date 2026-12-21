@@ -66,6 +66,12 @@ pub fn transfer_entry(m: &mut Machine, r: &mut Regs) {
 
 /// $FF1806: run the transfer list from A6 up to A3, clearing every entry.
 pub fn transfer_list(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("transfer_list", super::cycles::TRANSFER_LIST);
+    transfer_list_own(m, r);
+    m.main_leave("transfer_list", caller);
+}
+
+fn transfer_list_own(m: &mut Machine, r: &mut Regs) {
     loop {
         let cmd = m.rw(r.a[6]);
         r.dw(0, cmd);
@@ -86,6 +92,12 @@ pub fn transfer_list(m: &mut Machine, r: &mut Regs) {
 
 /// $FF17C4: run the sub CPU's transfer list in Word RAM ($236000): 16 entries, or 3 with flag bit 3.
 pub fn transfer_word_ram(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("transfer_word_ram", super::cycles::TRANSFER_WORD_RAM);
+    transfer_word_ram_own(m, r);
+    m.main_leave("transfer_word_ram", caller);
+}
+
+fn transfer_word_ram_own(m: &mut Machine, r: &mut Regs) {
     r.a[5] = VDP_CTRL;
     r.d[7] = 0x0F;
     if m.rw(0xFFE048) != 0 {
@@ -100,6 +112,12 @@ pub fn transfer_word_ram(m: &mut Machine, r: &mut Regs) {
 
 /// $FF17F2: run the main CPU's own transfer list ($FFBA00) and reset the decompression pointer.
 pub fn transfer_ram(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("transfer_ram", super::cycles::TRANSFER_RAM);
+    transfer_ram_own(m, r);
+    m.main_leave("transfer_ram", caller);
+}
+
+fn transfer_ram_own(m: &mut Machine, r: &mut Regs) {
     r.a[6] = 0xFFFF_BA00;
     r.a[3] = 0xFFFF_BAB4;
     transfer_list(m, r);
@@ -108,6 +126,12 @@ pub fn transfer_ram(m: &mut Machine, r: &mut Regs) {
 
 /// $FF1902: decompress (A5) to A6 and DMA it to VRAM address A4. The first source word is the size.
 pub fn decompress_to_vram(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("decompress_to_vram", super::cycles::DECOMPRESS_TO_VRAM);
+    decompress_to_vram_own(m, r);
+    m.main_leave("decompress_to_vram", caller);
+}
+
+fn decompress_to_vram_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = m.rw(r.a[5]) as u32;
     r.a[5] = r.a[5].wrapping_add(2);
     let (size, dest, buffer) = (r.d[0], r.a[4], r.a[6]);
@@ -151,7 +175,13 @@ pub fn decompress_to_vram(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $FF1A10: rebuild the palette buffer from the four line numbers at $FFE0E4 (table $FF1ABE).
-pub fn palette_apply(m: &mut Machine, _r: &mut Regs) {
+pub fn palette_apply(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("palette_apply", super::cycles::PALETTE_APPLY);
+    palette_apply_own(m, r);
+    m.main_leave("palette_apply", caller);
+}
+
+fn palette_apply_own(m: &mut Machine, _r: &mut Regs) {
     bset(m, DIRTY, 0);
     let mut dst = 0xFFFF_EB80u32;
     for i in 0..4u32 {
@@ -167,6 +197,12 @@ pub fn palette_apply(m: &mut Machine, _r: &mut Regs) {
 
 /// $FF19F2: select four palette lines (one byte each in D0) and rebuild the buffer.
 pub fn palette_select(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("palette_select", super::cycles::PALETTE_SELECT);
+    palette_select_own(m, r);
+    m.main_leave("palette_select", caller);
+}
+
+fn palette_select_own(m: &mut Machine, r: &mut Regs) {
     m.wl(0xFFE000, r.d[0]);
     for i in 0..4u32 {
         let v = m.rb(0xFFE000 + i) as u16;
@@ -177,6 +213,12 @@ pub fn palette_select(m: &mut Machine, r: &mut Regs) {
 
 /// $FF1A44: DMA the palette buffer to CRAM when it changed. $FFE058 selects the alternate buffer.
 pub fn palette_upload(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("palette_upload", super::cycles::PALETTE_UPLOAD);
+    palette_upload_own(m, r);
+    m.main_leave("palette_upload", caller);
+}
+
+fn palette_upload_own(m: &mut Machine, r: &mut Regs) {
     let forced = m.rw(0xFFE036) != 0 || m.rw(0xFFE058) != 0;
     if !forced && !bclr(m, DIRTY, 0) {
         return;
@@ -202,6 +244,12 @@ pub fn palette_upload(m: &mut Machine, r: &mut Regs) {
 
 /// $FF1750: DMA the sprite table: from Word RAM to $FE00 in game mode ($FFE048), else from RAM to $BE00.
 pub fn sprites_upload(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("sprites_upload", super::cycles::SPRITES_UPLOAD);
+    sprites_upload_own(m, r);
+    m.main_leave("sprites_upload", caller);
+}
+
+fn sprites_upload_own(m: &mut Machine, r: &mut Regs) {
     r.a[4] = VDP_CTRL;
     let d = m.rw(MODE2) | 0x10;
     r.dw(4, d);
@@ -257,6 +305,12 @@ fn screen_reset_tail(m: &mut Machine, r: &mut Regs) {
 
 /// $FF15B0: wait for vblank with the display off, clear 32-wide planes, patterns and sprites.
 pub fn screen_reset_game(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("screen_reset_game", super::cycles::SCREEN_RESET_GAME);
+    screen_reset_game_own(m, r);
+    m.main_leave("screen_reset_game", caller);
+}
+
+fn screen_reset_game_own(m: &mut Machine, r: &mut Regs) {
     loop {
         super::main_cpu::display_off(m, r);
         let s = m.rw(VDP_CTRL);
@@ -275,6 +329,12 @@ pub fn screen_reset_game(m: &mut Machine, r: &mut Regs) {
 
 /// $FF15D2: as $FF15B0 for the boot screens' larger planes and the sprite table at $B800.
 pub fn screen_reset_boot(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("screen_reset_boot", super::cycles::SCREEN_RESET_BOOT);
+    screen_reset_boot_own(m, r);
+    m.main_leave("screen_reset_boot", caller);
+}
+
+fn screen_reset_boot_own(m: &mut Machine, r: &mut Regs) {
     loop {
         super::main_cpu::display_off(m, r);
         let s = m.rw(VDP_CTRL);
@@ -293,6 +353,12 @@ pub fn screen_reset_boot(m: &mut Machine, r: &mut Regs) {
 
 /// $FF1528: boot screen setup (tables at $FF1588/$FF158E).
 pub fn screen_setup_boot(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("screen_setup_boot", super::cycles::SCREEN_SETUP_BOOT);
+    screen_setup_boot_own(m, r);
+    m.main_leave("screen_setup_boot", caller);
+}
+
+fn screen_setup_boot_own(m: &mut Machine, r: &mut Regs) {
     screen_reset_boot(m, r);
     r.a[0] = 0xFF_1588;
     r.dw(0, m.rw(r.a[0]));
@@ -302,6 +368,12 @@ pub fn screen_setup_boot(m: &mut Machine, r: &mut Regs) {
 
 /// $FF1538: game screen setup, width from $FF15A2.
 pub fn screen_setup_a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("screen_setup_a", super::cycles::SCREEN_SETUP_A);
+    screen_setup_a_own(m, r);
+    m.main_leave("screen_setup_a", caller);
+}
+
+fn screen_setup_a_own(m: &mut Machine, r: &mut Regs) {
     screen_reset_game(m, r);
     r.a[0] = 0xFF_15A2;
     r.dw(0, m.rw(r.a[0]));
@@ -311,6 +383,12 @@ pub fn screen_setup_a(m: &mut Machine, r: &mut Regs) {
 
 /// $FF1540: game screen setup, width from $FF15A4.
 pub fn screen_setup_b(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("screen_setup_b", super::cycles::SCREEN_SETUP_B);
+    screen_setup_b_own(m, r);
+    m.main_leave("screen_setup_b", caller);
+}
+
+fn screen_setup_b_own(m: &mut Machine, r: &mut Regs) {
     screen_reset_game(m, r);
     r.a[0] = 0xFF_15A4;
     r.dw(0, m.rw(r.a[0]));
@@ -319,16 +397,34 @@ pub fn screen_setup_b(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $FF1570: plane B base at $C000.
-pub fn plane_b_c000(m: &mut Machine, _r: &mut Regs) {
+pub fn plane_b_c000(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("plane_b_c000", super::cycles::PLANE_B_C000);
+    plane_b_c000_own(m, r);
+    m.main_leave("plane_b_c000", caller);
+}
+
+fn plane_b_c000_own(m: &mut Machine, _r: &mut Regs) {
     m.ww(VDP_CTRL, 0x8406);
 }
 /// $FF157A: plane B base at $E000.
-pub fn plane_b_e000(m: &mut Machine, _r: &mut Regs) {
+pub fn plane_b_e000(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("plane_b_e000", super::cycles::PLANE_B_E000);
+    plane_b_e000_own(m, r);
+    m.main_leave("plane_b_e000", caller);
+}
+
+fn plane_b_e000_own(m: &mut Machine, _r: &mut Regs) {
     m.ww(VDP_CTRL, 0x8407);
 }
 
 /// $FF138E: all-white alternate palette, point the $FFFD14 vector, clear bit 1 of the mode 1 shadow.
 pub fn white_palette(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("white_palette", super::cycles::WHITE_PALETTE);
+    white_palette_own(m, r);
+    m.main_leave("white_palette", caller);
+}
+
+fn white_palette_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0xFFFF_EC80;
     r.dw(0, 0x3F);
     loop {
@@ -388,13 +484,25 @@ fn port2_read_body(m: &mut Machine, r: &mut Regs) {
 
 /// $FF13E2: port 2 read with the "busy" flag up.
 pub fn port2_read(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("port2_read", super::cycles::PORT2_READ);
+    port2_read_own(m, r);
+    m.main_leave("port2_read", caller);
+}
+
+fn port2_read_own(m: &mut Machine, r: &mut Regs) {
     bset(m, 0xA1200E, 6);
     port2_read_body(m, r);
     bclr(m, 0xA1200E, 6);
 }
 
 /// $FF1478: pulse port 2's TR line.
-pub fn port2_pulse(m: &mut Machine, _r: &mut Regs) {
+pub fn port2_pulse(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("port2_pulse", super::cycles::PORT2_PULSE);
+    port2_pulse_own(m, r);
+    m.main_leave("port2_pulse", caller);
+}
+
+fn port2_pulse_own(m: &mut Machine, _r: &mut Regs) {
     m.wb(0xA10005, 0x10);
     m.wb(0xA10005, 0);
 }
@@ -420,6 +528,12 @@ fn port2_position_body(m: &mut Machine, r: &mut Regs) {
 
 /// $FF14CC: position publish with the "busy" flag up.
 pub fn port2_position(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("port2_position", super::cycles::PORT2_POSITION);
+    port2_position_own(m, r);
+    m.main_leave("port2_position", caller);
+}
+
+fn port2_position_own(m: &mut Machine, r: &mut Regs) {
     bset(m, 0xA1200E, 6);
     port2_position_body(m, r);
     bclr(m, 0xA1200E, 6);

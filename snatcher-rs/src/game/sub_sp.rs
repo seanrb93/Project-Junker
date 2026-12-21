@@ -797,6 +797,12 @@ fn fs_list(m: &mut Machine, r: &mut Regs) {
 
 /// $6910: the file driver's entry. A6 = work area, D0.w = operation, result in C.
 pub fn fs_call(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("fs_call", super::cycles::FS_CALL);
+    fs_call_own(m, r);
+    m.sub_leave("fs_call", caller);
+}
+
+fn fs_call_own(m: &mut Machine, r: &mut Regs) {
     let saved_a5 = r.a[5];
     r.a[5] = r.a[6];
     let a5 = r.a[5];
@@ -866,6 +872,12 @@ fn pcm_clear(m: &mut Machine, r: &mut Regs) {
 
 /// $70BA: stops PCM and clears the sound driver's work area.
 pub fn sound_init(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sound_init", super::cycles::SOUND_INIT);
+    sound_init_own(m, r);
+    m.sub_leave("sound_init", caller);
+}
+
+fn sound_init_own(m: &mut Machine, r: &mut Regs) {
     let (a0, a1) = (r.a[0], r.a[1]);
     r.a[1] = 0xFF0000;
     m.swb(r.a[1] + 0xF, 0x80);
@@ -889,6 +901,12 @@ pub fn sound_init(m: &mut Machine, r: &mut Regs) {
 
 /// $602E: SP_init. Waits for the main CPU to hand over the Word RAM and answer the flag.
 pub fn sp_init(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sp_init", super::cycles::SP_INIT);
+    sp_init_own(m, r);
+    m.sub_leave("sp_init", caller);
+}
+
+fn sp_init_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0xFF8020;
     for _ in 0..8 {
         m.sww(r.a[0], 0);
@@ -921,6 +939,12 @@ pub fn sp_init(m: &mut Machine, r: &mut Regs) {
 
 /// $60A8: SP_main. The game's main loop starts once the boot sequence has reached state 6.
 pub fn sp_main(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sp_main", super::cycles::SP_MAIN);
+    sp_main_own(m, r);
+    m.sub_leave("sp_main", caller);
+}
+
+fn sp_main_own(m: &mut Machine, r: &mut Regs) {
     loop {
         if m.srb(0xFF802F) != 0 {
             continue;
@@ -934,6 +958,12 @@ pub fn sp_main(m: &mut Machine, r: &mut Regs) {
 
 /// $60BE: the level 2 interrupt (the main CPU's V-INT), by way of the BIOS.
 pub fn sp_int2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sp_int2", super::cycles::SP_INT2);
+    sp_int2_own(m, r);
+    m.sub_leave("sp_int2", caller);
+}
+
+fn sp_int2_own(m: &mut Machine, r: &mut Regs) {
     if !m.stst(0xFF800E, 1) {
         m.sww(0x7864, 1);
         if m.srb(0x78C2) == 0 {
@@ -1011,6 +1041,12 @@ fn boot_next(m: &mut Machine, r: &mut Regs) {
 
 /// $6156: one step of the boot sequence, once per level 2 interrupt.
 pub fn boot_state(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("boot_state", super::cycles::BOOT_STATE);
+    boot_state_own(m, r);
+    m.sub_leave("boot_state", caller);
+}
+
+fn boot_state_own(m: &mut Machine, r: &mut Regs) {
     let n = m.srw(0x7840) << 2;
     r.dw(0, n);
     r.a[0] = m.srl(0x6162u32.wrapping_add(n as i16 as i32 as u32));

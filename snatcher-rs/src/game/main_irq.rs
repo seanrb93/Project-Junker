@@ -47,6 +47,8 @@ fn mode2_write(m: &mut Machine) {
 
 /// $FF0C6C: in the last lines, stream the alternate palette to CRAM between scanlines.
 fn hint_cram_stream(m: &mut Machine) {
+    // timed against the scanlines, so it's charged apart from the rest of the handler
+    let caller = m.main_enter("hint_cram_stream", super::cycles::HINT_CRAM_STREAM);
     m.ww(VDP_CTRL, 0x8AFF);
     m.ww(VDP_CTRL, 0x8F02);
     m.main_delay(220);
@@ -68,10 +70,17 @@ fn hint_cram_stream(m: &mut Machine) {
         m.main_delay(310);
     }
     h_int_off(m);
+    m.main_leave("hint_cram_stream", caller);
 }
 
 /// $FF0C4A: H-INT handler: palette split at line $88.
-pub fn hint_palette_split(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_palette_split(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_palette_split", super::cycles::HINT_PALETTE_SPLIT);
+    hint_palette_split_own(m, r);
+    m.main_leave("hint_palette_split", caller);
+}
+
+fn hint_palette_split_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     if m.rw(LINE) == 0x88 {
         hint_cram_stream(m);
@@ -81,7 +90,13 @@ pub fn hint_palette_split(m: &mut Machine, _r: &mut Regs) {
 }
 
 /// $FF0CCE: H-INT handler: horizontal band wobble while $FFE064 counts.
-pub fn hint_cce(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_cce(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_cce", super::cycles::HINT_CCE);
+    hint_cce_own(m, r);
+    m.main_leave("hint_cce", caller);
+}
+
+fn hint_cce_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     let line = m.rw(LINE);
     let value = m.rw(VALUE) as i16;
@@ -148,7 +163,13 @@ fn strip_end(m: &mut Machine) {
 }
 
 /// $FF0D6E: H-INT handler: strips. $FFE06C picks the line triplet through the table at $FF0D94.
-pub fn hint_strips(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_strips(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_strips", super::cycles::HINT_STRIPS);
+    hint_strips_own(m, r);
+    m.main_leave("hint_strips", caller);
+}
+
+fn hint_strips_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     let line = m.rw(LINE);
     let v = m.rw(0xFFE06C);
@@ -198,7 +219,13 @@ fn split_at(m: &mut Machine, src: u32) {
 }
 
 /// $FF0EA8: at line $FFE064, scroll by $FFE066.
-pub fn hint_split_var(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_split_var(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_split_var", super::cycles::HINT_SPLIT_VAR);
+    hint_split_var_own(m, r);
+    m.main_leave("hint_split_var", caller);
+}
+
+fn hint_split_var_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     if m.rw(LINE) == m.rw(VALUE) {
         split_at(m, VALUE2);
@@ -207,7 +234,13 @@ pub fn hint_split_var(m: &mut Machine, _r: &mut Regs) {
 }
 
 /// $FF0EFA: at line $11, scroll by $FFE064.
-pub fn hint_split_11(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_split_11(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_split_11", super::cycles::HINT_SPLIT_11);
+    hint_split_11_own(m, r);
+    m.main_leave("hint_split_11", caller);
+}
+
+fn hint_split_11_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     if m.rw(LINE) == 0x11 {
         split_at(m, VALUE);
@@ -216,7 +249,13 @@ pub fn hint_split_11(m: &mut Machine, _r: &mut Regs) {
 }
 
 /// $FF0F4C
-pub fn hint_f4c(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_f4c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_f4c", super::cycles::HINT_F4C);
+    hint_f4c_own(m, r);
+    m.main_leave("hint_f4c", caller);
+}
+
+fn hint_f4c_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     let line = m.rw(LINE);
     if line == 0x63 {
@@ -232,7 +271,13 @@ pub fn hint_f4c(m: &mut Machine, _r: &mut Regs) {
 }
 
 /// $FF0FA2
-pub fn hint_fa2(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_fa2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_fa2", super::cycles::HINT_FA2);
+    hint_fa2_own(m, r);
+    m.main_leave("hint_fa2", caller);
+}
+
+fn hint_fa2_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     match m.rw(LINE) {
         0x63 => {
@@ -257,7 +302,13 @@ pub fn hint_fa2(m: &mut Machine, _r: &mut Regs) {
 }
 
 /// $FF1016
-pub fn hint_1016(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_1016(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_1016", super::cycles::HINT_1016);
+    hint_1016_own(m, r);
+    m.main_leave("hint_1016", caller);
+}
+
+fn hint_1016_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     let line = m.rw(LINE);
     if line == 0x63 {
@@ -278,7 +329,13 @@ pub fn hint_1016(m: &mut Machine, _r: &mut Regs) {
 }
 
 /// $FF1092
-pub fn hint_1092(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_1092(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_1092", super::cycles::HINT_1092);
+    hint_1092_own(m, r);
+    m.main_leave("hint_1092", caller);
+}
+
+fn hint_1092_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     if m.rw(LINE) == 0x8F {
         let hi = m.rw(VALUE);
@@ -302,15 +359,33 @@ fn hint_word_at(m: &mut Machine, at: u16) {
     line_next(m);
 }
 /// $FF10D4
-pub fn hint_10d4(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_10d4(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_10d4", super::cycles::HINT_10D4);
+    hint_10d4_own(m, r);
+    m.main_leave("hint_10d4", caller);
+}
+
+fn hint_10d4_own(m: &mut Machine, _r: &mut Regs) {
     hint_word_at(m, 0x13);
 }
 /// $FF1114
-pub fn hint_1114(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_1114(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_1114", super::cycles::HINT_1114);
+    hint_1114_own(m, r);
+    m.main_leave("hint_1114", caller);
+}
+
+fn hint_1114_own(m: &mut Machine, _r: &mut Regs) {
     hint_word_at(m, 0x08);
 }
 /// $FF1154
-pub fn hint_1154(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_1154(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_1154", super::cycles::HINT_1154);
+    hint_1154_own(m, r);
+    m.main_leave("hint_1154", caller);
+}
+
+fn hint_1154_own(m: &mut Machine, _r: &mut Regs) {
     hint_word_at(m, 0x14);
 }
 
@@ -320,7 +395,13 @@ fn neg_scroll(m: &mut Machine, src: u32) -> u32 {
 }
 
 /// $FF1194
-pub fn hint_1194(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_1194(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_1194", super::cycles::HINT_1194);
+    hint_1194_own(m, r);
+    m.main_leave("hint_1194", caller);
+}
+
+fn hint_1194_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     match m.rw(LINE) {
         9 => {
@@ -340,7 +421,13 @@ pub fn hint_1194(m: &mut Machine, _r: &mut Regs) {
 }
 
 /// $FF11F4
-pub fn hint_11f4(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_11f4(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_11f4", super::cycles::HINT_11F4);
+    hint_11f4_own(m, r);
+    m.main_leave("hint_11f4", caller);
+}
+
+fn hint_11f4_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     if m.rw(LINE) == 9 {
         let v = neg_scroll(m, VALUE);
@@ -352,7 +439,13 @@ pub fn hint_11f4(m: &mut Machine, _r: &mut Regs) {
 }
 
 /// $FF123A: like $FF0C4A with an extra scroll split at line $48.
-pub fn hint_123a(m: &mut Machine, _r: &mut Regs) {
+pub fn hint_123a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("hint_123a", super::cycles::HINT_123A);
+    hint_123a_own(m, r);
+    m.main_leave("hint_123a", caller);
+}
+
+fn hint_123a_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     let line = m.rw(LINE);
     if line == 0x88 {
@@ -379,6 +472,12 @@ fn hint_arm(m: &mut Machine, r: &mut Regs, reg10: u16) {
 
 /// $FF0AD4: set up this frame's raster effect, chosen by $FFE06C through the table at $FF0AF8.
 pub fn raster_setup(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("raster_setup", super::cycles::RASTER_SETUP);
+    raster_setup_own(m, r);
+    m.main_leave("raster_setup", caller);
+}
+
+fn raster_setup_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = VDP_CTRL;
     m.ww(LINE, 0);
     m.ww(VDP_CTRL, 0x8F02);
@@ -460,6 +559,12 @@ fn raster_palette(m: &mut Machine, r: &mut Regs) {
 
 /// $FF08E4: H-INT off for now; re-armed if a raster effect is active.
 pub fn raster_frame_start(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("raster_frame_start", super::cycles::RASTER_FRAME_START);
+    raster_frame_start_own(m, r);
+    m.main_leave("raster_frame_start", caller);
+}
+
+fn raster_frame_start_own(m: &mut Machine, r: &mut Regs) {
     h_int_off(m);
     if m.rw(0xFFE06C) != 0 || m.rw(0xFFE036) != 0 {
         raster_setup(m, r);
@@ -563,6 +668,12 @@ fn vint_reentered(m: &mut Machine, r: &mut Regs) {
 
 /// $FF06C8: V-INT.
 pub fn vint(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("vint", super::cycles::VINT);
+    vint_own(m, r);
+    m.main_leave("vint", caller);
+}
+
+fn vint_own(m: &mut Machine, r: &mut Regs) {
     let saved = *r;
     vint_body(m, r);
     *r = saved;

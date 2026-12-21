@@ -1,9 +1,10 @@
 //! Runs the translated game: both CPUs, video lines, interrupts.
 //!
-//! The main CPU's code runs on the thread's own fiber and the sub CPU's on a second one. Time is measured in bus
-//! accesses (8 cycles each). Every 16 main accesses the hook finishes any complete video lines, each of which
-//! lets the sub CPU run for its share of cycles, and delivers due interrupts on top of whatever is running,
-//! exactly as the 68000s take them between instructions.
+//! The main CPU's code runs on the thread's own fiber and the sub CPU's on a second one. Time is measured in
+//! sixteenths of a cycle. About every 32 main cycles the hook adds the sub CPU's share of the time passed, finishes
+//! any complete video lines, lets the sub CPU run once it is more than a few microseconds behind (and straight away
+//! when its level 2 interrupt is pending and it can take it), and delivers due interrupts on top of whatever is
+//! running, exactly as the 68000s take them between instructions.
 
 use crate::cpu::Regs;
 use crate::game::{self, main_boot_init};
@@ -40,6 +41,8 @@ struct Sched {
     timer_acc: u32,
     timer_due: bool,
     sub_budget: i64,
+    /// a pending level 2 interrupt the sub CPU can't take yet (masked), as its hook last saw
+    l2_blocked: bool,
     fb: Vec<u32>,
     line_buf: Vec<u32>,
     fb_size: (usize, usize),
@@ -107,16 +110,25 @@ fn end_frame(m: &mut Machine, s: &mut Sched) {
     }
 }
 
+/// Sub CPU cycles it may fall behind the main CPU before it runs (about 8us).
+const SUB_QUANTUM: i64 = 96;
+
 fn advance_main(m: &mut Machine, cycles: u32) {
     let s = sched();
     // kept in master clocks: a line is 488 4/7 main-CPU cycles
-    s.line_cyc += cycles * 7;
-    while s.line_cyc >= LINE_MCLK as u32 {
-        s.line_cyc -= LINE_MCLK as u32;
-        s.machine = m;
-        s.sub_acc += LINE_MCLK * SUB_CLOCK;
+    let mut left = cycles * 7;
+    loop {
+        let step = left.min(LINE_MCLK as u32 - s.line_cyc);
+        s.line_cyc += step;
+        left -= step;
+        s.sub_acc += step as u64 * SUB_CLOCK;
         s.sub_budget += (s.sub_acc / MASTER_CLOCK) as i64;
         s.sub_acc %= MASTER_CLOCK;
+        if s.line_cyc < LINE_MCLK as u32 {
+            break;
+        }
+        s.line_cyc = 0;
+        s.machine = m;
         if s.sub_budget > 0 {
             fiber::switch(s.sub_fiber);
         }
@@ -127,6 +139,14 @@ fn advance_main(m: &mut Machine, cycles: u32) {
         }
         start_line(m, s);
     }
+    // The sub CPU keeps within a few microseconds of the main CPU, not a line, and a level 2 interrupt it can take
+    // runs it at once. The game's level 2 handler picks its job from a flag the main CPU clears at the next V-INT,
+    // so a late start can pick the wrong one and leave both CPUs waiting on each other (after the intro's car scene).
+    // Once taken, sp_int2 reads that flag with its first access, before any hook can stop it.
+    if s.sub_budget >= SUB_QUANTUM || m.ga.ifl2 && !s.l2_blocked && s.sub_budget > 0 {
+        s.machine = m;
+        fiber::switch(s.sub_fiber);
+    }
 }
 
 /// The main CPU takes an interrupt: level 6 goes through the BIOS's vector to the address at $FFFD08, level 4
@@ -136,24 +156,23 @@ fn main_interrupt(m: &mut Machine, level: u8) {
     let saved_next = m.main_ops_next;
     let saved_mask = m.main_int_mask;
     m.main_int_mask = level;
-    m.main_ops_seen = m.main_ops;
-    m.main_ops_next = m.main_ops + 16;
+    m.main_ops_next = m.main_ops + 16 * 128;
     let mut r = Regs::default();
     r.a[7] = 0xFFFD00;
     game::call_main(m, &mut r, pc);
     m.main_int_mask = saved_mask;
     let _ = saved_next;
-    // back to a lower mask: whatever else is pending comes now
-    m.main_ops_seen = m.main_ops;
+    // back to a lower mask: whatever else is pending comes now, and the handler's time since the last hook counts
     m.main_ops_next = m.main_ops;
 }
 
 fn main_hook(m: &mut Machine) {
     let s = sched();
-    let done = m.main_ops - m.main_ops_seen;
-    m.main_ops_seen = m.main_ops;
-    m.main_ops_next = m.main_ops + 4;
-    advance_main(m, (done * 8) as u32);
+    // in sixteenths of a cycle: the part of a cycle left over counts next time
+    let done = (m.main_ops - m.main_ops_seen) / 16;
+    m.main_ops_seen += done * 16;
+    m.main_ops_next = m.main_ops + 4 * 128;
+    advance_main(m, done as u32);
     let mask = m.main_int_mask;
     if s.hint_pending && m.vdp.hint_enabled() && mask < 4 {
         s.hint_pending = false;
@@ -191,8 +210,7 @@ fn sub_interrupt(m: &mut Machine, level: u8) {
     let saved_next = m.sub_ops_next;
     let saved_mask = m.sub_int_mask;
     m.sub_int_mask = level;
-    m.sub_ops_seen = m.sub_ops;
-    m.sub_ops_next = m.sub_ops + 8;
+    m.sub_ops_next = m.sub_ops + 8 * 128;
     let mut r = Regs::default();
     r.a[7] = 0x5E00;
     if level == 2 {
@@ -205,21 +223,24 @@ fn sub_interrupt(m: &mut Machine, level: u8) {
     }
     m.sub_int_mask = saved_mask;
     let _ = saved_next;
-    m.sub_ops_seen = m.sub_ops;
     m.sub_ops_next = m.sub_ops;
 }
 
 fn sub_hook(m: &mut Machine) {
     let s = sched();
-    let done = m.sub_ops - m.sub_ops_seen;
-    m.sub_ops_seen = m.sub_ops;
-    m.sub_ops_next = m.sub_ops + 4;
-    sub_advance(m, (done * 8) as u32);
+    let done = (m.sub_ops - m.sub_ops_seen) / 16;
+    m.sub_ops_seen += done * 16;
+    m.sub_ops_next = m.sub_ops + 4 * 128;
+    // as it stands before the sub CPU may stop for the main one, so the main CPU sees its current mask
+    s.l2_blocked = m.ga.ifl2 && (m.ga.sub_int_mask & 0x04 == 0 || m.sub_int_mask >= 2);
+    sub_advance(m, done as u32);
     let mask = m.sub_int_mask;
+    s.l2_blocked = m.ga.ifl2 && (m.ga.sub_int_mask & 0x04 == 0 || mask >= 2);
     if s.timer_due && mask < 3 {
         s.timer_due = false;
         sub_interrupt(m, 3);
     } else if m.ga.ifl2 && m.ga.sub_int_mask & 0x04 != 0 && mask < 2 {
+        s.l2_blocked = false;
         m.ga.ifl2 = false;
         m.sub_waiting = false;
         sub_interrupt(m, 2);
@@ -267,6 +288,7 @@ fn bios_reset(m: &mut Machine) {
     s.timer_acc = 0;
     s.timer_due = false;
     s.sub_budget = 0;
+    s.l2_blocked = false;
     s.machine = m;
     s.sub_fiber = fiber::create(16 << 20, sub_fiber_main);
     s.main_fiber = fiber::create(16 << 20, main_fiber_main);
@@ -280,9 +302,9 @@ extern "system" fn main_fiber_main(_: *mut std::ffi::c_void) {
     m.time_hook = Some(main_hook);
     m.sub_time_hook = Some(sub_hook);
     m.bios_reset = Some(bios_reset);
-    m.main_ops_next = m.main_ops + 16;
+    m.main_ops_next = m.main_ops + 16 * 128;
     m.main_ops_seen = m.main_ops;
-    m.sub_ops_next = m.sub_ops + 8;
+    m.sub_ops_next = m.sub_ops + 8 * 128;
     m.sub_ops_seen = m.sub_ops;
     start_line(m, s);
     let mut r = Regs::default();
@@ -316,6 +338,7 @@ pub fn run(mut m: Machine, host: Box<dyn Host>) -> ! {
         timer_acc: 0,
         timer_due: false,
         sub_budget: 0,
+        l2_blocked: false,
         fb: vec![0; 320 * 240],
         line_buf: vec![0; 320],
         fb_size: (320, 224),

@@ -4,6 +4,13 @@
 //! `metal` (the hint as Metal Gear tells Gillian) and `gillian` (as Gillian thinks it to himself); a file's hints in the
 //! order they're needed. A single `hint` column does for both. Other columns are ignored.
 //!
+//! An optional `done` column says when a step has been done, from the script's own record of the story: the bits at
+//! `$9C60`, counted from the top bit of its first byte. `606` is done once bit 606 is set; `716-719>=3` once bits 716 to
+//! 719, read as a number (716 the top bit), reach 3; `=` and `!=` work the same way, and `&` joins conditions that must
+//! all hold. A hint then always gives the first step not yet done, so asking again doesn't give away what comes later.
+//! A step with no `done` in such a file counts as done once it's been given and the story has moved on since. A file
+//! with no `done` at all gives its steps one after another, round again once they've all been given.
+//!
 //! Where you are is the script file in use, `$980C` (SP00 is file `$39`). Some files are only passed through, such as
 //! the turbocycle's and the videophone's; with no hints of their own, the last place's stay up.
 
@@ -17,7 +24,66 @@ pub const FILE: &str = "hints.tsv";
 pub struct Hint {
     pub metal: String,
     pub gillian: String,
+    pub done: Vec<Cond>,
 }
+
+/// One condition of a `done`: the script bits `first..=last`, read as a number, against `value`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cond {
+    first: u16,
+    last: u16,
+    op: Op,
+    value: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    Eq,
+    Ne,
+    AtLeast,
+}
+
+impl Cond {
+    /// `606`, `716-719>=3`, `498-499=2`, `501!=0`
+    fn parse(s: &str) -> Option<Cond> {
+        let s = s.trim();
+        let (bits, op, value) = if let Some((b, v)) = s.split_once(">=") {
+            (b, Op::AtLeast, v.trim().parse().ok()?)
+        } else if let Some((b, v)) = s.split_once("!=") {
+            (b, Op::Ne, v.trim().parse().ok()?)
+        } else if let Some((b, v)) = s.split_once('=') {
+            (b, Op::Eq, v.trim().parse().ok()?)
+        } else {
+            (s, Op::Ne, 0)
+        };
+        let (first, last) = match bits.split_once('-') {
+            Some((a, b)) => (a.trim().parse().ok()?, b.trim().parse().ok()?),
+            None => {
+                let b = bits.trim().parse().ok()?;
+                (b, b)
+            }
+        };
+        (first <= last && last - first < 32).then_some(Cond { first, last, op, value })
+    }
+
+    /// Whether it holds for the script bits `bits` (from `$9C60`).
+    pub fn holds(&self, bits: &[u8]) -> bool {
+        let v = (self.first..=self.last).fold(0u32, |v, b| {
+            let byte = bits.get(b as usize / 8).copied().unwrap_or(0);
+            v << 1 | (byte >> (7 - b % 8) & 1) as u32
+        });
+        match self.op {
+            Op::Eq => v == self.value,
+            Op::Ne => v != self.value,
+            Op::AtLeast => v >= self.value,
+        }
+    }
+}
+
+/// Where the script's bits are in the sub CPU's memory, and how many bytes of them: up to `$9DBF`, where the game's
+/// saves stop.
+pub const BITS_AT: usize = 0x9C60;
+pub const BITS_LEN: usize = 0x160;
 
 #[derive(Default)]
 pub struct Hints {
@@ -31,6 +97,7 @@ impl Hints {
         let col = |name: &str| head.iter().position(|h| h.eq_ignore_ascii_case(name));
         let Some(fc) = col("file") else { return Hints::default() };
         let (mc, gc) = (col("metal").or(col("hint")), col("gillian").or(col("hint")));
+        let dc = col("done");
         if mc.is_none() && gc.is_none() {
             return Hints::default();
         }
@@ -42,8 +109,10 @@ impl Hints {
             if metal.is_empty() && gillian.is_empty() {
                 continue;
             }
+            // a condition that can't be read is left out rather than leaving the step never done
+            let done = cell(dc).split('&').filter(|c| !c.trim().is_empty()).filter_map(Cond::parse).collect();
             // either one does for both, when the other's missing
-            let hint = Hint { metal: if metal.is_empty() { gillian.clone() } else { metal.clone() }, gillian: if gillian.is_empty() { metal } else { gillian } };
+            let hint = Hint { metal: if metal.is_empty() { gillian.clone() } else { metal.clone() }, gillian: if gillian.is_empty() { metal } else { gillian }, done };
             let f = cell(Some(fc));
             let f = f.trim_start_matches(|c: char| c.eq_ignore_ascii_case(&'s') || c.eq_ignore_ascii_case(&'p'));
             if let Ok(f) = f.parse::<u16>() {
@@ -55,6 +124,21 @@ impl Hints {
 
     pub fn for_file(&self, sp: u16) -> Option<&[Hint]> {
         self.by_file.get(&sp).map(|v| &v[..])
+    }
+
+    /// Which of file `sp`'s steps to give (an index into `for_file`), with the script bits `bits` and `given(i)` saying
+    /// whether step `i` has been given before; `asked` is how many times hints have been asked for in this file.
+    pub fn next(&self, sp: u16, bits: &[u8], given: impl Fn(usize) -> bool, asked: usize) -> Option<usize> {
+        let steps = self.for_file(sp)?;
+        if steps.iter().all(|h| h.done.is_empty()) {
+            return Some(asked % steps.len());
+        }
+        let done = |i: usize| {
+            let h = &steps[i];
+            if h.done.is_empty() { given(i) } else { h.done.iter().all(|c| c.holds(bits)) }
+        };
+        // all done: the last step, the way on
+        Some((0..steps.len()).find(|&i| !done(i)).unwrap_or(steps.len() - 1))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -211,7 +295,32 @@ mod tests {
         assert!(Hints::parse("no header here\n6\tx").is_empty());
         // one hint column does for both
         let one = Hints::parse("file\thint\n6\tGo.\n");
-        assert_eq!(one.for_file(6).unwrap()[0], Hint { metal: "Go.".into(), gillian: "Go.".into() });
+        assert_eq!(one.for_file(6).unwrap()[0], Hint { metal: "Go.".into(), gillian: "Go.".into(), done: vec![] });
+    }
+
+    #[test]
+    fn the_first_step_not_done_is_given() {
+        let h = Hints::parse("file\thint\tdone\n6\tA\t3\n6\tB\t\n6\tC\t8-11>=2 & 12=0\n6\tD\t8-11>=5\n7\tX\t\n7\tY\t\n");
+        let mut bits = vec![0u8; BITS_LEN];
+        let nothing = |_: usize| false;
+        // asking again doesn't move on: nothing's been done
+        assert_eq!(h.next(6, &bits, nothing, 0), Some(0));
+        assert_eq!(h.next(6, &bits, nothing, 5), Some(0));
+        bits[0] = 0x10; // bit 3
+        assert_eq!(h.next(6, &bits, nothing, 1), Some(1));
+        // a step with no condition is done once given (and the story has moved on)
+        assert_eq!(h.next(6, &bits, |i| i == 1, 2), Some(2));
+        bits[1] = 0x20; // bits 8-11 = 2
+        assert_eq!(h.next(6, &bits, |i| i == 1, 3), Some(3));
+        bits[1] = 0x28; // and bit 12 set: C isn't done after all
+        assert_eq!(h.next(6, &bits, |i| i == 1, 3), Some(2));
+        bits[1] = 0x50; // 5, bit 12 clear: all done, the last stays
+        assert_eq!(h.next(6, &bits, |i| i == 1, 4), Some(3));
+        // a file with no conditions goes round
+        assert_eq!(h.next(7, &bits, nothing, 3), Some(1));
+        assert_eq!(h.next(9, &bits, nothing, 0), None);
+        assert_eq!(Cond::parse("4-3"), None);
+        assert_eq!(Cond::parse("x"), None);
     }
 
     #[test]
@@ -225,7 +334,7 @@ mod tests {
 
     #[test]
     fn gillian_asks_metal_gear_or_thinks_it_over() {
-        let h = Hint { metal: "Let's go, Gillian.".into(), gillian: "I should go.".into() };
+        let h = Hint { metal: "Let's go, Gillian.".into(), gillian: "I should go.".into(), done: vec![] };
         let talk = conversation(METAL_GEAR, 0, Some(&h));
         assert_eq!(talk.len(), 2);
         assert_eq!(talk[0], ("Gillian", ASKS[0].to_string()));

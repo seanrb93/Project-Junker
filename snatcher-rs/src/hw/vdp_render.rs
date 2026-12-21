@@ -15,9 +15,9 @@ const LEVELS: [[u8; 8]; 3] = [
 
 /// Converts a CRAM entry (0000BBB0GGG0RRR0) to 0x00RRGGBB.
 /// `mode`: 0 = normal, 1 = shadow, 2 = highlight.
-pub fn cram_rgb(c: u16, mode: u8) -> u32 {
-    let ch = |v: u16| -> u32 { LEVELS[mode as usize][(v & 7) as usize] as u32 };
-    (ch(c >> 1) << 16) | (ch(c >> 5) << 8) | ch(c >> 9)
+pub const fn cram_rgb(c: u16, mode: u8) -> u32 {
+    let l = &LEVELS[mode as usize];
+    ((l[((c >> 1) & 7) as usize] as u32) << 16) | ((l[((c >> 5) & 7) as usize] as u32) << 8) | l[((c >> 9) & 7) as usize] as u32
 }
 
 #[derive(Clone, Copy, Default)]

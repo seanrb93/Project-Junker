@@ -622,6 +622,12 @@ fn effect29(m: &mut Machine, r: &mut Regs) {
 
 /// $FF3484: run effect D0 with its step in D1.
 pub fn effect_run(m: &mut Machine, r: &mut Regs) {
+    let caller = m.main_enter("effect_run", super::cycles::EFFECT_RUN);
+    effect_run_own(m, r);
+    m.main_leave("effect_run", caller);
+}
+
+fn effect_run_own(m: &mut Machine, r: &mut Regs) {
     let i = (r.d[0] as u16).wrapping_add(r.d[0] as u16);
     let off = m.rw(0xFF348E + i as u32);
     r.dw(0, off);

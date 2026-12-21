@@ -6,6 +6,7 @@
 //! label itself: its pixels are the same in all four slots, 32 rows apart. The panel opens and closes by growing and
 //! shrinking from the top, so each slot is matched on its own, row by row, and only the rows showing are changed.
 
+use crate::hw::vdp_render::cram_rgb;
 use crate::hw::brm::BrmStore;
 use crate::textlog::Font;
 
@@ -15,13 +16,13 @@ const LABEL_LEFT: usize = 140;
 const SLOT_PITCH: usize = 32;
 /// The label's pixels in the game's label blue, a row of bits per screen row from one above its top.
 const LABEL: [u32; 13] = [0x0, 0x17777, 0x15252, 0x17252, 0x15252, 0x75272, 0x0, 0x7757_7000, 0x1155_1000, 0x7757_7000, 0x4155_4000, 0x7725_7000, 0x0];
-const LABEL_BLUE: u32 = 0x0000_91DA;
+const LABEL_BLUE: u32 = cram_rgb(0x0C80, 0);
 /// The slot's background, and the stretch of it the label and count take, with what's free left of them after the
 /// play time (which ends by x 125).
-const SLOT_GREEN: u32 = 0x0000_4800;
+const SLOT_GREEN: u32 = cram_rgb(0x0040, 0);
 const FREE_LEFT: usize = 128;
 const FREE_RIGHT: usize = 198;
-const WHITE: u32 = 0x00FF_FFFF;
+const WHITE: u32 = cram_rgb(0x0EEE, 0);
 
 /// Each script file's place, by its number (SPnn), as the game's own text names them; a shorter form where the longer
 /// doesn't fit the slot.
@@ -88,7 +89,7 @@ const FRAME_LEFT: usize = 56;
 const FRAME_RIGHT: usize = 200;
 const FRAME_TOP: usize = 59;
 const FRAME_H: usize = 28;
-const CURSOR_YELLOW: u32 = 0x00FF_FF6D;
+const CURSOR_YELLOW: u32 = cram_rgb(0x06EE, 0);
 
 /// The slot the game's cursor is on, by its yellow frame.
 pub fn cursor(frame: &[u32], w: usize) -> Option<usize> {

@@ -101,6 +101,12 @@ fn d3_from_d1(r: &mut Regs) {
 
 /// $14A52: state routine, jump table on $7844.w.
 pub fn s14a52(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s14a52", super::cycles::S14A52);
+    s14a52_own(m, r);
+    m.sub_leave("s14a52", caller);
+}
+
+fn s14a52_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srw(0x7844);
     r.dw(0, v);
     r.dw(0, w(r, 0).wrapping_add(w(r, 0)));
@@ -201,6 +207,12 @@ pub fn s14a52(m: &mut Machine, r: &mut Regs) {
 
 /// $14F12: copies state to $9C02.., then goes on into $14F70.
 pub fn s14f12(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s14f12", super::cycles::S14F12);
+    s14f12_own(m, r);
+    m.sub_leave("s14f12", caller);
+}
+
+fn s14f12_own(m: &mut Machine, r: &mut Regs) {
     r.a[1] = 0x9C02;
     let v = m.srl(0x79EA);
     put_l(m, r, 1, v);
@@ -240,6 +252,12 @@ pub fn s14f12(m: &mut Machine, r: &mut Regs) {
 
 /// $14F70: copies state to $9C18.. and a status byte per $7A00 entry to $9C20...
 pub fn s14f70(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s14f70", super::cycles::S14F70);
+    s14f70_own(m, r);
+    m.sub_leave("s14f70", caller);
+}
+
+fn s14f70_own(m: &mut Machine, r: &mut Regs) {
     r.a[1] = 0x9C18;
     let v = m.srw(0x980A);
     put_w(m, r, 1, v);
@@ -298,6 +316,12 @@ pub fn s14f70(m: &mut Machine, r: &mut Regs) {
 
 /// $1500E: reads back the $9C18 block, appending words to the list at A5.
 pub fn s1500e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s1500e", super::cycles::S1500E);
+    s1500e_own(m, r);
+    m.sub_leave("s1500e", caller);
+}
+
+fn s1500e_own(m: &mut Machine, r: &mut Regs) {
     r.a[1] = 0x9C18;
     let v = get_w(m, r, 1);
     r.dw(7, v);
@@ -341,6 +365,12 @@ pub fn s1500e(m: &mut Machine, r: &mut Regs) {
 
 /// $1507A: applies the bytes at $9C20.. to the $7A00 entries.
 pub fn s1507a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s1507a", super::cycles::S1507A);
+    s1507a_own(m, r);
+    m.sub_leave("s1507a", caller);
+}
+
+fn s1507a_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x7A00;
     r.a[1] = 0x9C20;
     r.d[7] = 0x3F;
@@ -385,14 +415,32 @@ pub fn s1507a(m: &mut Machine, r: &mut Regs) {
 
 /// $150E8: slot, `jmp $165DE`.
 pub fn s150e8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s150e8", super::cycles::S150E8);
+    s150e8_own(m, r);
+    m.sub_leave("s150e8", caller);
+}
+
+fn s150e8_own(m: &mut Machine, r: &mut Regs) {
     call_sub(m, r, 0x165DE);
 }
 
 /// $1512E: `rts`.
-pub fn s1512e(_m: &mut Machine, _r: &mut Regs) {}
+pub fn s1512e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s1512e", super::cycles::S1512E);
+    s1512e_own(m, r);
+    m.sub_leave("s1512e", caller);
+}
+
+fn s1512e_own(_m: &mut Machine, _r: &mut Regs) {}
 
 /// $15130: calls $16364 keeping d0-d3/a0-a1.
 pub fn s15130(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15130", super::cycles::S15130);
+    s15130_own(m, r);
+    m.sub_leave("s15130", caller);
+}
+
+fn s15130_own(m: &mut Machine, r: &mut Regs) {
     let (d0, d1, d2, d3, a0, a1) = (r.d[0], r.d[1], r.d[2], r.d[3], r.a[0], r.a[1]);
     call_sub(m, r, 0x16364);
     r.d[0] = d0;
@@ -404,10 +452,22 @@ pub fn s15130(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $1513E: `rts`.
-pub fn s1513e(_m: &mut Machine, _r: &mut Regs) {}
+pub fn s1513e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s1513e", super::cycles::S1513E);
+    s1513e_own(m, r);
+    m.sub_leave("s1513e", caller);
+}
+
+fn s1513e_own(_m: &mut Machine, _r: &mut Regs) {}
 
 /// $15140: the tick, from the level 3 interrupt. Skipped while $7F80D or $7F805 is set; keeps d0-d7/a0-a5.
 pub fn s15140(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15140", super::cycles::S15140);
+    s15140_own(m, r);
+    m.sub_leave("s15140", caller);
+}
+
+fn s15140_own(m: &mut Machine, r: &mut Regs) {
     if m.srb(0x7F80D) != 0 {
         return;
     }
@@ -432,6 +492,12 @@ pub fn s15140(m: &mut Machine, r: &mut Regs) {
 
 /// $1518A: stores D6 - $65000 in the word ring at $7F860, index $7F87A, with $FFFF after it.
 pub fn s1518a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s1518a", super::cycles::S1518A);
+    s1518a_own(m, r);
+    m.sub_leave("s1518a", caller);
+}
+
+fn s1518a_own(m: &mut Machine, r: &mut Regs) {
     r.d[6] = r.d[6].wrapping_sub(0x65000);
     r.a[3] = 0x7F860;
     let v = m.srw(0x7F87A);
@@ -447,6 +513,12 @@ pub fn s1518a(m: &mut Machine, r: &mut Regs) {
 
 /// $151B8: clears the ring at $7F860 to $FFFF, 13 words.
 pub fn s151b8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s151b8", super::cycles::S151B8);
+    s151b8_own(m, r);
+    m.sub_leave("s151b8", caller);
+}
+
+fn s151b8_own(m: &mut Machine, r: &mut Regs) {
     m.sww(0x7F87A, 0);
     r.a[3] = 0x7F860;
     r.dw(0, 0xC);
@@ -460,6 +532,12 @@ pub fn s151b8(m: &mut Machine, r: &mut Regs) {
 
 /// $151D4: channels 1, 0: when bit 2 of the channel byte is set, calls $15BB8 for it.
 pub fn s151d4(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s151d4", super::cycles::S151D4);
+    s151d4_own(m, r);
+    m.sub_leave("s151d4", caller);
+}
+
+fn s151d4_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x7F900;
     r.a[1] = 0xFF0000;
     r.d[1] = 1;
@@ -484,7 +562,13 @@ pub fn s151d4(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $15228: updates the bytes at $7F813-$7F819.
-pub fn s15228(m: &mut Machine, _r: &mut Regs) {
+pub fn s15228(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15228", super::cycles::S15228);
+    s15228_own(m, r);
+    m.sub_leave("s15228", caller);
+}
+
+fn s15228_own(m: &mut Machine, _r: &mut Regs) {
     if m.srb(0x1512A) != 0 {
         m.swb(0x7F819, 0x70);
     } else {
@@ -534,6 +618,12 @@ pub fn s15228(m: &mut Machine, _r: &mut Regs) {
 
 /// $1530E: slot $150EE, D0.b = number. 0 does nothing, >= $F8 goes to $162E0, else $1535E if below $54000.b.
 pub fn s1530e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s1530e", super::cycles::S1530E);
+    s1530e_own(m, r);
+    m.sub_leave("s1530e", caller);
+}
+
+fn s1530e_own(m: &mut Machine, r: &mut Regs) {
     if b(r, 0) == 0 {
         return;
     }
@@ -556,6 +646,12 @@ pub fn s1530e(m: &mut Machine, r: &mut Regs) {
 
 /// $1535E: starts sound D0.b from the table at $54000 on channel D1.b ($FF: channel from the table), keeps d0-d7/a0-a3.
 pub fn s1535e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s1535e", super::cycles::S1535E);
+    s1535e_own(m, r);
+    m.sub_leave("s1535e", caller);
+}
+
+fn s1535e_own(m: &mut Machine, r: &mut Regs) {
     let d = r.d;
     let a = [r.a[0], r.a[1], r.a[2], r.a[3]];
     s1535e_body(m, r);
@@ -629,6 +725,12 @@ fn s1535e_body(m: &mut Machine, r: &mut Regs) {
 
 /// $15420: programs the two PCM channels of D1, loads the first wave data, clears their bits in $7F802.
 pub fn s15420(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15420", super::cycles::S15420);
+    s15420_own(m, r);
+    m.sub_leave("s15420", caller);
+}
+
+fn s15420_own(m: &mut Machine, r: &mut Regs) {
     r.d[4] = r.d[1];
     r.dw(4, w(r, 4).wrapping_add(w(r, 4)));
     r.db(7, b(r, 4));
@@ -651,6 +753,12 @@ pub fn s15420(m: &mut Machine, r: &mut Regs) {
 
 /// $15458: PCM control register = $C0 + D7.b.
 pub fn s15458(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15458", super::cycles::S15458);
+    s15458_own(m, r);
+    m.sub_leave("s15458", caller);
+}
+
+fn s15458_own(m: &mut Machine, r: &mut Regs) {
     r.db(7, b(r, 7).wrapping_add(0xC0));
     m.swb(r.a[1].wrapping_add(0xF), b(r, 7));
     delay(m, r);
@@ -658,6 +766,12 @@ pub fn s15458(m: &mut Machine, r: &mut Regs) {
 
 /// $15466: writes volume, pan, loop and start registers of the PCM channel selected, from the channel block.
 pub fn s15466(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15466", super::cycles::S15466);
+    s15466_own(m, r);
+    m.sub_leave("s15466", caller);
+}
+
+fn s15466_own(m: &mut Machine, r: &mut Regs) {
     r.d[7] = 0;
     let v = rd_ch_b(m, r, 0x17);
     r.db(7, v);
@@ -722,6 +836,12 @@ fn hang(m: &mut Machine) -> ! {
 
 /// $154F8: slot $150F4, D0.w = number in the table at $50000; keeps d0-d7/a0-a3.
 pub fn s154f8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s154f8", super::cycles::S154F8);
+    s154f8_own(m, r);
+    m.sub_leave("s154f8", caller);
+}
+
+fn s154f8_own(m: &mut Machine, r: &mut Regs) {
     let d = r.d;
     let a = [r.a[0], r.a[1], r.a[2], r.a[3]];
     r.d[0] &= 0xFFFF;
@@ -820,6 +940,12 @@ pub fn s154f8(m: &mut Machine, r: &mut Regs) {
 
 /// $15674: once $7F80F is clear and bit 0 of $1511E set, starts the stream on channel 0.
 pub fn s15674(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15674", super::cycles::S15674);
+    s15674_own(m, r);
+    m.sub_leave("s15674", caller);
+}
+
+fn s15674_own(m: &mut Machine, r: &mut Regs) {
     if m.srb(0x7F80F) != 0 {
         return;
     }
@@ -848,6 +974,12 @@ pub fn s15674(m: &mut Machine, r: &mut Regs) {
 
 /// $156E6: programs PCM channels 0-3, loads the first wave data, starts the ring at $7F860.
 pub fn s156e6(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s156e6", super::cycles::S156E6);
+    s156e6_own(m, r);
+    m.sub_leave("s156e6", caller);
+}
+
+fn s156e6_own(m: &mut Machine, r: &mut Regs) {
     for ch in 0..4 {
         r.d[7] = ch;
         s15458(m, r);
@@ -872,6 +1004,12 @@ fn ring_next(m: &mut Machine, r: &mut Regs) -> bool {
 
 /// $1573C: when the stream is running, walks the ring at $7F860 and requests the next part. Keeps a0.
 pub fn s1573c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s1573c", super::cycles::S1573C);
+    s1573c_own(m, r);
+    m.sub_leave("s1573c", caller);
+}
+
+fn s1573c_own(m: &mut Machine, r: &mut Regs) {
     if !m.stst(0x1511E, 1) {
         return;
     }
@@ -983,12 +1121,24 @@ fn s1573c_body(m: &mut Machine, r: &mut Regs) {
 
 /// $15898: a0 = $65000, then $158A6.
 pub fn s15898(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15898", super::cycles::S15898);
+    s15898_own(m, r);
+    m.sub_leave("s15898", caller);
+}
+
+fn s15898_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x65000;
     s158a6(m, r);
 }
 
 /// $158A0: a0 = $6D000, then $158A6.
 pub fn s158a0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s158a0", super::cycles::S158A0);
+    s158a0_own(m, r);
+    m.sub_leave("s158a0", caller);
+}
+
+fn s158a0_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x6D000;
     s158a6(m, r);
 }
@@ -1018,6 +1168,12 @@ fn s158a6(m: &mut Machine, r: &mut Regs) {
 
 /// $158FE: per tick; $159DE when $7F811 is 2 or $82, otherwise $15922 for channels 1, 0.
 pub fn s158fe(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s158fe", super::cycles::S158FE);
+    s158fe_own(m, r);
+    m.sub_leave("s158fe", caller);
+}
+
+fn s158fe_own(m: &mut Machine, r: &mut Regs) {
     if m.srb(0x7F811) == 2 || m.srb(0x7F811) == 0x82 {
         s159de(m, r);
         return;
@@ -1033,6 +1189,12 @@ pub fn s158fe(m: &mut Machine, r: &mut Regs) {
 
 /// $15922: follows the play position of channel D1 from the PCM chip.
 pub fn s15922(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15922", super::cycles::S15922);
+    s15922_own(m, r);
+    m.sub_leave("s15922", caller);
+}
+
+fn s15922_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x7F900;
     r.a[1] = 0xFF0000;
     d3_from_d1(r);
@@ -1093,6 +1255,12 @@ pub fn s15922(m: &mut Machine, r: &mut Regs) {
 
 /// $159DE: as $15922 for channel 0 while $7F811 is 2 or $82.
 pub fn s159de(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s159de", super::cycles::S159DE);
+    s159de_own(m, r);
+    m.sub_leave("s159de", caller);
+}
+
+fn s159de_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x7F900;
     r.a[1] = 0xFF0000;
     r.d[1] = 0;
@@ -1219,6 +1387,12 @@ fn s15ad6(m: &mut Machine, r: &mut Regs) {
 
 /// $15BA6: PCM register $D = high byte of $7F800.w.
 pub fn s15ba6(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15ba6", super::cycles::S15BA6);
+    s15ba6_own(m, r);
+    m.sub_leave("s15ba6", caller);
+}
+
+fn s15ba6_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srw(0x7F800);
     r.dw(7, v);
     r.dw(7, w(r, 7) >> 8);
@@ -1229,6 +1403,12 @@ pub fn s15ba6(m: &mut Machine, r: &mut Regs) {
 /// $15BB8: copies wave data at A2 to PCM wave RAM from D5.w; $15CB8 when $7F811 is 2 or $82, $15BE2 otherwise.
 /// Nothing when D3.b is $80 or $C0.
 pub fn s15bb8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15bb8", super::cycles::S15BB8);
+    s15bb8_own(m, r);
+    m.sub_leave("s15bb8", caller);
+}
+
+fn s15bb8_own(m: &mut Machine, r: &mut Regs) {
     if b(r, 3) == 0x80 || b(r, 3) == 0xC0 {
         return;
     }
@@ -1413,6 +1593,12 @@ fn loop_regs(m: &mut Machine, r: &mut Regs) {
 /// $15D8A: writes D6.w to PCM registers $B/$9 of the channels of D1, also 2 and 3 for channel 0 if $7F812 & 3 is 2.
 /// Keeps d5-d7.
 pub fn s15d8a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15d8a", super::cycles::S15D8A);
+    s15d8a_own(m, r);
+    m.sub_leave("s15d8a", caller);
+}
+
+fn s15d8a_own(m: &mut Machine, r: &mut Regs) {
     let (d5, d6, d7) = (r.d[5], r.d[6], r.d[7]);
     r.d[5] = r.d[1];
     r.dw(5, w(r, 5).wrapping_add(w(r, 5)));
@@ -1440,6 +1626,12 @@ pub fn s15d8a(m: &mut Machine, r: &mut Regs) {
 
 /// $15E24: clears the channel's $14 and bit 0, sets its two bits in $7F802, then $15E90. Keeps d7.
 pub fn s15e24(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15e24", super::cycles::S15E24);
+    s15e24_own(m, r);
+    m.sub_leave("s15e24", caller);
+}
+
+fn s15e24_own(m: &mut Machine, r: &mut Regs) {
     let d7 = r.d[7];
     wr_ch_b(m, r, 0x14, 0);
     m.sclr(ix(r.a[0], 0, r.d[3]), 0);
@@ -1454,6 +1646,12 @@ pub fn s15e24(m: &mut Machine, r: &mut Regs) {
 
 /// $15E50: as $15E24, with bits 2 and 3 of $7F802 too for channel 0. Keeps d7.
 pub fn s15e50(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15e50", super::cycles::S15E50);
+    s15e50_own(m, r);
+    m.sub_leave("s15e50", caller);
+}
+
+fn s15e50_own(m: &mut Machine, r: &mut Regs) {
     let d7 = r.d[7];
     wr_ch_b(m, r, 0x14, 0);
     m.sclr(ix(r.a[0], 0, r.d[3]), 0);
@@ -1472,6 +1670,12 @@ pub fn s15e50(m: &mut Machine, r: &mut Regs) {
 
 /// $15E90: PCM register $11 = $7F802 when it differs from $7F803.
 pub fn s15e90(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15e90", super::cycles::S15E90);
+    s15e90_own(m, r);
+    m.sub_leave("s15e90", caller);
+}
+
+fn s15e90_own(m: &mut Machine, r: &mut Regs) {
     let v = m.srb(0x7F802);
     r.db(7, v);
     if b(r, 7) == m.srb(0x7F803) {
@@ -1485,6 +1689,12 @@ pub fn s15e90(m: &mut Machine, r: &mut Regs) {
 
 /// $15EB4: slot $150FA, D0.b = number, appended to the queue at $7F880 (index $7F87F). $FF sets $7F815 instead.
 pub fn s15eb4(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("s15eb4", super::cycles::S15EB4);
+    s15eb4_own(m, r);
+    m.sub_leave("s15eb4", caller);
+}
+
+fn s15eb4_own(m: &mut Machine, r: &mut Regs) {
     if b(r, 0) == 0 {
         return;
     }

@@ -97,6 +97,16 @@ impl GateArray {
     }
 }
 
+/// What a translated routine's time is charged at, in sixteenths of a cycle: per bus access, and once per call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cost {
+    pub access: u32,
+    pub call: u32,
+}
+
+/// Before a routine's own cost is known: 8 cycles per bus access.
+pub const DEFAULT_COST: Cost = Cost { access: 128, call: 0 };
+
 #[derive(Clone)]
 pub struct Machine {
     pub main_ram: Vec<u8>,
@@ -119,7 +129,8 @@ pub struct Machine {
     pub io_ctrl: [u8; 3],
     pub io_data: [u8; 3],
     pub z80_busreq: bool,
-    /// bus accesses by the main CPU: translated code's measure of elapsed time
+    /// time used by translated main-CPU code, in sixteenths of a cycle: each bus access costs `main_cost`, each
+    /// call of a routine its `Cost::call` (see `game::cycles`)
     pub main_ops: u64,
     pub main_ops_seen: u64,
     /// when `main_ops` reaches this, `time_hook` runs (other CPU, line events, interrupts)
@@ -131,12 +142,20 @@ pub struct Machine {
     pub call_orig: Option<fn(&mut Machine, &mut crate::cpu::Regs, u32)>,
     /// `jmp $28C`: the game leaves for the BIOS. The port restarts the game instead of showing a console menu.
     pub bios_reset: Option<fn(&mut Machine)>,
-    /// the same four for the sub CPU
+    /// what a bus access costs now, in sixteenths of a cycle: the running routine's own measure
+    pub main_cost: u32,
+    /// bus accesses by translated code, counted for the tool that measures routines' costs
+    pub main_accesses: u64,
+    pub sub_accesses: u64,
+    /// the same for the sub CPU
     pub sub_ops: u64,
     pub sub_ops_seen: u64,
     pub sub_ops_next: u64,
     pub sub_time_hook: Option<fn(&mut Machine)>,
     pub sub_int_mask: u8,
+    pub sub_cost: u32,
+    /// a translated routine starts (true) or ends (false): for the tool that measures their costs (dev builds only)
+    pub routine_hook: Option<fn(&mut Machine, bool, &'static str, bool)>,
     pub sub_call_orig: Option<fn(&mut Machine, &mut crate::cpu::Regs, u32)>,
     /// the sub CPU is inside BIOS `$5F10`, waiting for the next level 2 interrupt
     pub sub_waiting: bool,
@@ -254,6 +273,11 @@ impl Machine {
             main_ops: 0,
             main_ops_seen: 0,
             main_ops_next: u64::MAX,
+            main_cost: DEFAULT_COST.access,
+            main_accesses: 0,
+            sub_accesses: 0,
+            sub_cost: DEFAULT_COST.access,
+            routine_hook: None,
             time_hook: None,
             main_int_mask: 7,
             call_orig: None,
@@ -341,7 +365,8 @@ impl Machine {
     }
 
     pub fn main_read8(&mut self, a: u32) -> u8 {
-        self.main_ops += 1;
+        self.main_ops += self.main_cost as u64;
+        self.main_accesses += 1;
         if self.main_ops >= self.main_ops_next {
             if let Some(h) = self.time_hook {
                 h(self);
@@ -382,7 +407,8 @@ impl Machine {
     }
 
     pub fn main_read16(&mut self, a: u32) -> u16 {
-        self.main_ops += 1;
+        self.main_ops += self.main_cost as u64;
+        self.main_accesses += 1;
         if self.main_ops >= self.main_ops_next {
             if let Some(h) = self.time_hook {
                 h(self);
@@ -408,7 +434,8 @@ impl Machine {
     }
 
     pub fn main_write8(&mut self, a: u32, v: u8) {
-        self.main_ops += 1;
+        self.main_ops += self.main_cost as u64;
+        self.main_accesses += 1;
         if self.main_ops >= self.main_ops_next {
             if let Some(h) = self.time_hook {
                 h(self);
@@ -445,7 +472,8 @@ impl Machine {
     }
 
     pub fn main_write16(&mut self, a: u32, v: u16) {
-        self.main_ops += 1;
+        self.main_ops += self.main_cost as u64;
+        self.main_accesses += 1;
         if self.main_ops >= self.main_ops_next {
             if let Some(h) = self.time_hook {
                 h(self);
@@ -483,9 +511,42 @@ impl Machine {
         self.sub_ops_next = self.sub_ops_next.min(self.sub_ops);
     }
 
+    /// A translated main-CPU routine starts: its call is charged, and its accesses cost what it measured. Gives back
+    /// the caller's cost, for `main_leave`.
+    #[inline]
+    pub fn main_enter(&mut self, name: &'static str, c: Cost) -> u32 {
+        if let Some(h) = self.routine_hook {
+            h(self, true, name, true);
+        }
+        self.main_ops += c.call as u64;
+        std::mem::replace(&mut self.main_cost, c.access)
+    }
+    #[inline]
+    pub fn main_leave(&mut self, name: &'static str, caller: u32) {
+        if let Some(h) = self.routine_hook {
+            h(self, true, name, false);
+        }
+        self.main_cost = caller;
+    }
+    #[inline]
+    pub fn sub_enter(&mut self, name: &'static str, c: Cost) -> u32 {
+        if let Some(h) = self.routine_hook {
+            h(self, false, name, true);
+        }
+        self.sub_ops += c.call as u64;
+        std::mem::replace(&mut self.sub_cost, c.access)
+    }
+    #[inline]
+    pub fn sub_leave(&mut self, name: &'static str, caller: u32) {
+        if let Some(h) = self.routine_hook {
+            h(self, false, name, false);
+        }
+        self.sub_cost = caller;
+    }
+
     /// The main CPU doing nothing: time passes and the hook runs.
     pub fn main_idle(&mut self, cycles: u32) {
-        self.main_ops += (cycles / 8) as u64;
+        self.main_ops += cycles as u64 * 16;
         if self.main_ops >= self.main_ops_next {
             if let Some(h) = self.time_hook {
                 h(self);
@@ -495,7 +556,7 @@ impl Machine {
 
     /// A register-only delay loop on the main CPU: time passes without bus accesses.
     pub fn main_delay(&mut self, cycles: u32) {
-        self.main_ops += (cycles / 8) as u64;
+        self.main_ops += cycles as u64 * 16;
     }
 
     fn vdp_write_control(&mut self, w: u16) {
@@ -649,7 +710,8 @@ impl Machine {
 
     #[inline]
     fn sub_tick(&mut self) {
-        self.sub_ops += 1;
+        self.sub_ops += self.sub_cost as u64;
+        self.sub_accesses += 1;
         if self.sub_ops >= self.sub_ops_next {
             if let Some(h) = self.sub_time_hook {
                 h(self);
@@ -659,7 +721,7 @@ impl Machine {
 
     /// A register-only delay loop on the sub CPU: time passes without bus accesses.
     pub fn sub_delay(&mut self, cycles: u32) {
-        self.sub_ops += (cycles / 8) as u64;
+        self.sub_ops += cycles as u64 * 16;
         if self.sub_ops >= self.sub_ops_next {
             if let Some(h) = self.sub_time_hook {
                 h(self);

@@ -101,6 +101,12 @@ pub fn rng_pin(m: &mut Machine, site: usize) {
 
 /// $12030: D2 = byte $12010[low 5 bits of the $FD96 result].
 pub fn sub_12030(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12030", super::cycles::SUB_12030);
+    sub_12030_own(m, r);
+    m.sub_leave("sub_12030", caller);
+}
+
+fn sub_12030_own(m: &mut Machine, r: &mut Regs) {
     rng_pin(m, 0);
     call_sub(m, r, 0xFD96);
     r.dw(0, w(r, 0) & 0x1F);
@@ -110,6 +116,12 @@ pub fn sub_12030(m: &mut Machine, r: &mut Regs) {
 
 /// $12042: D5 = byte D7.w of the table at $32(a0).
 pub fn sub_12042(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12042", super::cycles::SUB_12042);
+    sub_12042_own(m, r);
+    m.sub_leave("sub_12042", caller);
+}
+
+fn sub_12042_own(m: &mut Machine, r: &mut Regs) {
     r.d[5] = 0;
     r.a[1] = m.srl(o(r, 0x32));
     let v = m.srb(r.a[1].wrapping_add(sx(r.d[7])));
@@ -117,7 +129,13 @@ pub fn sub_12042(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $1204E: $78E2 -= 2 unless below 2.
-pub fn sub_1204e(m: &mut Machine, _r: &mut Regs) {
+pub fn sub_1204e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1204e", super::cycles::SUB_1204E);
+    sub_1204e_own(m, r);
+    m.sub_leave("sub_1204e", caller);
+}
+
+fn sub_1204e_own(m: &mut Machine, _r: &mut Regs) {
     if m.srw(0x78E2) < 2 {
         return;
     }
@@ -126,6 +144,12 @@ pub fn sub_1204e(m: &mut Machine, _r: &mut Regs) {
 
 /// $1205C: $78E2 += 1 up to a limit of $20 or $30.
 pub fn sub_1205c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1205c", super::cycles::SUB_1205C);
+    sub_1205c_own(m, r);
+    m.sub_leave("sub_1205c", caller);
+}
+
+fn sub_1205c_own(m: &mut Machine, r: &mut Regs) {
     r.dw(0, m.srw(0x78E0));
     let d0 = w(r, 0);
     let high = d0 != 0 && d0 != 0xB && m.srw(0x7972) != 0;
@@ -138,6 +162,12 @@ pub fn sub_1205c(m: &mut Machine, r: &mut Regs) {
 
 /// $1208E: dispatch on $78E8.
 pub fn sub_1208e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1208e", super::cycles::SUB_1208E);
+    sub_1208e_own(m, r);
+    m.sub_leave("sub_1208e", caller);
+}
+
+fn sub_1208e_own(m: &mut Machine, r: &mut Regs) {
     match slot(m, r, 0x78E8, 0x1209A) {
         0x120B2 => sub_120b2(m, r),
         0x12322 => sub_12322(m, r),
@@ -151,6 +181,12 @@ pub fn sub_1208e(m: &mut Machine, r: &mut Regs) {
 
 /// $120B2: dispatch on $78EA.
 pub fn sub_120b2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_120b2", super::cycles::SUB_120B2);
+    sub_120b2_own(m, r);
+    m.sub_leave("sub_120b2", caller);
+}
+
+fn sub_120b2_own(m: &mut Machine, r: &mut Regs) {
     match slot(m, r, 0x78EA, 0x120BE) {
         0x120CE => sub_120ce(m, r),
         0x120E8 => sub_120e8(m, r),
@@ -162,6 +198,12 @@ pub fn sub_120b2(m: &mut Machine, r: &mut Regs) {
 
 /// $120CE
 pub fn sub_120ce(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_120ce", super::cycles::SUB_120CE);
+    sub_120ce_own(m, r);
+    m.sub_leave("sub_120ce", caller);
+}
+
+fn sub_120ce_own(m: &mut Machine, r: &mut Regs) {
     addw(m, 0x78EA, 1);
     m.sset(0xFF800F, 5);
     m.sww(0x78E4, 0);
@@ -171,6 +213,12 @@ pub fn sub_120ce(m: &mut Machine, r: &mut Regs) {
 
 /// $120E8
 pub fn sub_120e8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_120e8", super::cycles::SUB_120E8);
+    sub_120e8_own(m, r);
+    m.sub_leave("sub_120e8", caller);
+}
+
+fn sub_120e8_own(m: &mut Machine, r: &mut Regs) {
     addw(m, 0x78E4, 1);
     if cmp_mi(m, 0x78E4, 2) {
         return;
@@ -200,7 +248,13 @@ pub fn sub_120e8(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $12152
-pub fn sub_12152(m: &mut Machine, _r: &mut Regs) {
+pub fn sub_12152(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12152", super::cycles::SUB_12152);
+    sub_12152_own(m, r);
+    m.sub_leave("sub_12152", caller);
+}
+
+fn sub_12152_own(m: &mut Machine, _r: &mut Regs) {
     let v = m.srw(0xFF802A);
     m.sww(0x7902, v);
     let v = m.srw(0xFF802C);
@@ -210,6 +264,12 @@ pub fn sub_12152(m: &mut Machine, _r: &mut Regs) {
 
 /// $12168
 pub fn sub_12168(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12168", super::cycles::SUB_12168);
+    sub_12168_own(m, r);
+    m.sub_leave("sub_12168", caller);
+}
+
+fn sub_12168_own(m: &mut Machine, r: &mut Regs) {
     r.a[1] = 0x8900;
     m.sww(r.a[1], 0);
     m.swb(r.a[1].wrapping_add(0x25), 3);
@@ -255,6 +315,12 @@ pub fn sub_12168(m: &mut Machine, r: &mut Regs) {
 
 /// $1220C
 pub fn sub_1220c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1220c", super::cycles::SUB_1220C);
+    sub_1220c_own(m, r);
+    m.sub_leave("sub_1220c", caller);
+}
+
+fn sub_1220c_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x8400;
     r.d[0] = 2;
     r.d[1] = 0;
@@ -339,6 +405,12 @@ pub fn sub_1220c(m: &mut Machine, r: &mut Regs) {
 
 /// $12322
 pub fn sub_12322(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12322", super::cycles::SUB_12322);
+    sub_12322_own(m, r);
+    m.sub_leave("sub_12322", caller);
+}
+
+fn sub_12322_own(m: &mut Machine, r: &mut Regs) {
     sub_12400(m, r);
     match slot(m, r, 0x78FA, 0x12332) {
         0x1233E => {
@@ -378,6 +450,12 @@ pub fn sub_12322(m: &mut Machine, r: &mut Regs) {
 
 /// $123B2
 pub fn sub_123b2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_123b2", super::cycles::SUB_123B2);
+    sub_123b2_own(m, r);
+    m.sub_leave("sub_123b2", caller);
+}
+
+fn sub_123b2_own(m: &mut Machine, r: &mut Regs) {
     sub_12400(m, r);
     sub_125f2(m, r);
     if m.srw(0x78E0) != 0xE {
@@ -401,6 +479,12 @@ pub fn sub_123b2(m: &mut Machine, r: &mut Regs) {
 
 /// $12400
 pub fn sub_12400(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12400", super::cycles::SUB_12400);
+    sub_12400_own(m, r);
+    m.sub_leave("sub_12400", caller);
+}
+
+fn sub_12400_own(m: &mut Machine, r: &mut Regs) {
     r.dw(0, m.srw(0x78F8));
     if w(r, 0) >= 2 {
         sub_1254e(m, r);
@@ -492,6 +576,12 @@ pub fn sub_12400(m: &mut Machine, r: &mut Regs) {
 
 /// $12516
 pub fn sub_12516(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12516", super::cycles::SUB_12516);
+    sub_12516_own(m, r);
+    m.sub_leave("sub_12516", caller);
+}
+
+fn sub_12516_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = 0;
     r.db(0, m.srb(0x798A));
     r.d[4] = 0;
@@ -516,6 +606,12 @@ pub fn sub_12516(m: &mut Machine, r: &mut Regs) {
 
 /// $1254E
 pub fn sub_1254e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1254e", super::cycles::SUB_1254E);
+    sub_1254e_own(m, r);
+    m.sub_leave("sub_1254e", caller);
+}
+
+fn sub_1254e_own(m: &mut Machine, r: &mut Regs) {
     r.dw(0, m.srw(0x78F8));
     r.dw(0, w(r, 0) & 2);
     if w(r, 0) == 0 {
@@ -543,6 +639,12 @@ pub fn sub_1254e(m: &mut Machine, r: &mut Regs) {
 
 /// $1259C: nothing in the program reaches this code (the `bra` at $1259A jumps over it). Falls through to $125DE.
 pub fn sub_1259c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1259c", super::cycles::SUB_1259C);
+    sub_1259c_own(m, r);
+    m.sub_leave("sub_1259c", caller);
+}
+
+fn sub_1259c_own(m: &mut Machine, r: &mut Regs) {
     r.dw(6, w(r, 7));
     r.dw(6, w(r, 6) ^ 0xFF);
     r.dw(0, w(r, 6));
@@ -582,6 +684,12 @@ fn l_125ec(m: &mut Machine) {
 
 /// $125F2
 pub fn sub_125f2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_125f2", super::cycles::SUB_125F2);
+    sub_125f2_own(m, r);
+    m.sub_leave("sub_125f2", caller);
+}
+
+fn sub_125f2_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x8090;
     if m.srw(0x7972) != 0 && m.srw(o(r, 0x2C)) != 0 {
         addw(m, o(r, 0x2C), 1);
@@ -603,6 +711,12 @@ pub fn sub_125f2(m: &mut Machine, r: &mut Regs) {
 
 /// $1263C
 pub fn sub_1263c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1263c", super::cycles::SUB_1263C);
+    sub_1263c_own(m, r);
+    m.sub_leave("sub_1263c", caller);
+}
+
+fn sub_1263c_own(m: &mut Machine, r: &mut Regs) {
     if m.srw(r.a[0]) != 0 {
         return;
     }
@@ -637,6 +751,12 @@ pub fn sub_1263c(m: &mut Machine, r: &mut Regs) {
 
 /// $12698
 pub fn sub_12698(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12698", super::cycles::SUB_12698);
+    sub_12698_own(m, r);
+    m.sub_leave("sub_12698", caller);
+}
+
+fn sub_12698_own(m: &mut Machine, r: &mut Regs) {
     if m.srw(0x78E2) < 0x10 {
         sub_126a8(m, r);
         return;
@@ -646,6 +766,12 @@ pub fn sub_12698(m: &mut Machine, r: &mut Regs) {
 
 /// $126A8. Table entry 1 of $12624 is $126B8, the middle of this routine.
 pub fn sub_126a8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_126a8", super::cycles::SUB_126A8);
+    sub_126a8_own(m, r);
+    m.sub_leave("sub_126a8", caller);
+}
+
+fn sub_126a8_own(m: &mut Machine, r: &mut Regs) {
     m.sww(0x78FA, 1);
     if m.srw(0x78E2) >= 4 {
         return;
@@ -683,6 +809,12 @@ fn l_126b8(m: &mut Machine, r: &mut Regs) {
 
 /// $12712
 pub fn sub_12712(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12712", super::cycles::SUB_12712);
+    sub_12712_own(m, r);
+    m.sub_leave("sub_12712", caller);
+}
+
+fn sub_12712_own(m: &mut Machine, r: &mut Regs) {
     if m.srw(o(r, 0x28)) < 4 {
         return;
     }
@@ -701,6 +833,12 @@ pub fn sub_12712(m: &mut Machine, r: &mut Regs) {
 
 /// $1274A
 pub fn sub_1274a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1274a", super::cycles::SUB_1274A);
+    sub_1274a_own(m, r);
+    m.sub_leave("sub_1274a", caller);
+}
+
+fn sub_1274a_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = 0;
     r.d[7] = 0;
     r.db(7, m.srb(o(r, 0x17)));
@@ -812,6 +950,12 @@ fn l_12862(m: &mut Machine, r: &mut Regs) {
 
 /// $12884: runs $1289E for each $50-byte block from $8400 below $86D0.
 pub fn sub_12884(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12884", super::cycles::SUB_12884);
+    sub_12884_own(m, r);
+    m.sub_leave("sub_12884", caller);
+}
+
+fn sub_12884_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0x8400;
     m.sww(0x78EC, 0);
     loop {
@@ -825,6 +969,12 @@ pub fn sub_12884(m: &mut Machine, r: &mut Regs) {
 
 /// $1289E: dispatch on the low nibble of $24(a0).
 pub fn sub_1289e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1289e", super::cycles::SUB_1289E);
+    sub_1289e_own(m, r);
+    m.sub_leave("sub_1289e", caller);
+}
+
+fn sub_1289e_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = 0;
     r.db(0, m.srb(o(r, 0x24)));
     if w(r, 0) == 0xFF {
@@ -851,6 +1001,12 @@ pub fn sub_1289e(m: &mut Machine, r: &mut Regs) {
 
 /// $128DE
 pub fn sub_128de(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_128de", super::cycles::SUB_128DE);
+    sub_128de_own(m, r);
+    m.sub_leave("sub_128de", caller);
+}
+
+fn sub_128de_own(m: &mut Machine, r: &mut Regs) {
     r.d[7] = 0;
     sub_12042(m, r);
     if w(r, 5) == 2 {
@@ -868,6 +1024,12 @@ pub fn sub_128de(m: &mut Machine, r: &mut Regs) {
 
 /// $1291A
 pub fn sub_1291a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1291a", super::cycles::SUB_1291A);
+    sub_1291a_own(m, r);
+    m.sub_leave("sub_1291a", caller);
+}
+
+fn sub_1291a_own(m: &mut Machine, r: &mut Regs) {
     m.swb(o(r, 0x25), 0);
     r.d[7] = 1;
     sub_12920(m, r);
@@ -875,6 +1037,12 @@ pub fn sub_1291a(m: &mut Machine, r: &mut Regs) {
 
 /// $12920: entered with D7.
 pub fn sub_12920(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12920", super::cycles::SUB_12920);
+    sub_12920_own(m, r);
+    m.sub_leave("sub_12920", caller);
+}
+
+fn sub_12920_own(m: &mut Machine, r: &mut Regs) {
     sub_12042(m, r);
     if w(r, 5) != m.srw(o(r, 0x28)) {
         return;
@@ -896,6 +1064,12 @@ fn l_12934(m: &mut Machine, r: &mut Regs) {
 
 /// $12948
 pub fn sub_12948(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12948", super::cycles::SUB_12948);
+    sub_12948_own(m, r);
+    m.sub_leave("sub_12948", caller);
+}
+
+fn sub_12948_own(m: &mut Machine, r: &mut Regs) {
     if (subw(m, o(r, 0x2C), 1) as i16) >= 0 {
         return;
     }
@@ -925,6 +1099,12 @@ pub fn sub_12948(m: &mut Machine, r: &mut Regs) {
 
 /// $129A0
 pub fn sub_129a0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_129a0", super::cycles::SUB_129A0);
+    sub_129a0_own(m, r);
+    m.sub_leave("sub_129a0", caller);
+}
+
+fn sub_129a0_own(m: &mut Machine, r: &mut Regs) {
     if (subw(m, o(r, 0x2C), 1) as i16) >= 0 {
         return;
     }
@@ -965,6 +1145,12 @@ pub fn sub_129a0(m: &mut Machine, r: &mut Regs) {
 
 /// $12A0C
 pub fn sub_12a0c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12a0c", super::cycles::SUB_12A0C);
+    sub_12a0c_own(m, r);
+    m.sub_leave("sub_12a0c", caller);
+}
+
+fn sub_12a0c_own(m: &mut Machine, r: &mut Regs) {
     if (subw(m, o(r, 0x2C), 1) as i16) >= 0 {
         return;
     }
@@ -1001,6 +1187,12 @@ pub fn sub_12a0c(m: &mut Machine, r: &mut Regs) {
 
 /// $12A72
 pub fn sub_12a72(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12a72", super::cycles::SUB_12A72);
+    sub_12a72_own(m, r);
+    m.sub_leave("sub_12a72", caller);
+}
+
+fn sub_12a72_own(m: &mut Machine, r: &mut Regs) {
     r.d[7] = 5;
     sub_12920(m, r);
     r.db(0, m.srb(o(r, 0x24)));
@@ -1024,6 +1216,12 @@ pub fn sub_12a72(m: &mut Machine, r: &mut Regs) {
 
 /// $12AB4
 pub fn sub_12ab4(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12ab4", super::cycles::SUB_12AB4);
+    sub_12ab4_own(m, r);
+    m.sub_leave("sub_12ab4", caller);
+}
+
+fn sub_12ab4_own(m: &mut Machine, r: &mut Regs) {
     r.d[7] = 7;
     r.dw(7, w(r, 7).wrapping_sub(1));
     r.db(0, m.srb(o(r, 0x24)));
@@ -1037,6 +1235,12 @@ pub fn sub_12ab4(m: &mut Machine, r: &mut Regs) {
 
 /// $12AD2: entered with D7.
 pub fn sub_12ad2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12ad2", super::cycles::SUB_12AD2);
+    sub_12ad2_own(m, r);
+    m.sub_leave("sub_12ad2", caller);
+}
+
+fn sub_12ad2_own(m: &mut Machine, r: &mut Regs) {
     r.dw(7, w(r, 7).wrapping_sub(1));
     r.db(0, m.srb(o(r, 0x24)));
     r.dw(0, w(r, 0) & 0xF0);
@@ -1050,6 +1254,12 @@ pub fn sub_12ad2(m: &mut Machine, r: &mut Regs) {
 
 /// $12AF0
 pub fn sub_12af0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12af0", super::cycles::SUB_12AF0);
+    sub_12af0_own(m, r);
+    m.sub_leave("sub_12af0", caller);
+}
+
+fn sub_12af0_own(m: &mut Machine, r: &mut Regs) {
     r.d[7] = 7;
     sub_12920(m, r);
     r.db(0, m.srb(o(r, 0x24)));
@@ -1073,6 +1283,12 @@ pub fn sub_12af0(m: &mut Machine, r: &mut Regs) {
 
 /// $12B2E: dispatch on $78FC.
 pub fn sub_12b2e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12b2e", super::cycles::SUB_12B2E);
+    sub_12b2e_own(m, r);
+    m.sub_leave("sub_12b2e", caller);
+}
+
+fn sub_12b2e_own(m: &mut Machine, r: &mut Regs) {
     match slot(m, r, 0x78FC, 0x12B3A) {
         0x12B46 => sub_12b46(m, r),
         0x12BD2 => sub_12bd2(m, r),
@@ -1083,6 +1299,12 @@ pub fn sub_12b2e(m: &mut Machine, r: &mut Regs) {
 
 /// $12B46
 pub fn sub_12b46(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12b46", super::cycles::SUB_12B46);
+    sub_12b46_own(m, r);
+    m.sub_leave("sub_12b46", caller);
+}
+
+fn sub_12b46_own(m: &mut Machine, r: &mut Regs) {
     if (subw(m, 0x7944, 1) as i16) >= 0 {
         return;
     }
@@ -1118,6 +1340,12 @@ pub fn sub_12b46(m: &mut Machine, r: &mut Regs) {
 
 /// $12BD2
 pub fn sub_12bd2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12bd2", super::cycles::SUB_12BD2);
+    sub_12bd2_own(m, r);
+    m.sub_leave("sub_12bd2", caller);
+}
+
+fn sub_12bd2_own(m: &mut Machine, r: &mut Regs) {
     sub_12030(m, r);
     r.dw(7, w(r, 2));
     r.a[0] = 0x8400;
@@ -1146,6 +1374,12 @@ pub fn sub_12bd2(m: &mut Machine, r: &mut Regs) {
 
 /// $12C1E: dispatch on $78E0; the value goes back in D0.
 pub fn sub_12c1e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12c1e", super::cycles::SUB_12C1E);
+    sub_12c1e_own(m, r);
+    m.sub_leave("sub_12c1e", caller);
+}
+
+fn sub_12c1e_own(m: &mut Machine, r: &mut Regs) {
     match slot(m, r, 0x78E0, 0x12C2A) {
         0x12C66 => sub_12c66(m, r),
         0x12C82 => sub_12c82(m, r),
@@ -1160,6 +1394,12 @@ pub fn sub_12c1e(m: &mut Machine, r: &mut Regs) {
 
 /// $12C66
 pub fn sub_12c66(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12c66", super::cycles::SUB_12C66);
+    sub_12c66_own(m, r);
+    m.sub_leave("sub_12c66", caller);
+}
+
+fn sub_12c66_own(m: &mut Machine, r: &mut Regs) {
     sub_12030(m, r);
     r.d[1] = 0;
     r.dw(2, w(r, 2) & 3);
@@ -1172,6 +1412,12 @@ pub fn sub_12c66(m: &mut Machine, r: &mut Regs) {
 
 /// $12C82
 pub fn sub_12c82(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12c82", super::cycles::SUB_12C82);
+    sub_12c82_own(m, r);
+    m.sub_leave("sub_12c82", caller);
+}
+
+fn sub_12c82_own(m: &mut Machine, r: &mut Regs) {
     sub_12030(m, r);
     r.d[1] = 0;
     tb(m, r, 1, 0x12C9A, 2);
@@ -1182,12 +1428,24 @@ pub fn sub_12c82(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $12CA4
-pub fn sub_12ca4(_m: &mut Machine, r: &mut Regs) {
+pub fn sub_12ca4(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12ca4", super::cycles::SUB_12CA4);
+    sub_12ca4_own(m, r);
+    m.sub_leave("sub_12ca4", caller);
+}
+
+fn sub_12ca4_own(_m: &mut Machine, r: &mut Regs) {
     r.d[0] = 1;
 }
 
 /// $12CA8
 pub fn sub_12ca8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12ca8", super::cycles::SUB_12CA8);
+    sub_12ca8_own(m, r);
+    m.sub_leave("sub_12ca8", caller);
+}
+
+fn sub_12ca8_own(m: &mut Machine, r: &mut Regs) {
     r.dw(1, w(r, 7));
     r.d[0] = 0;
     if w(r, 1) < 3 {
@@ -1207,6 +1465,12 @@ pub fn sub_12ca8(m: &mut Machine, r: &mut Regs) {
 
 /// $12CD2
 pub fn sub_12cd2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12cd2", super::cycles::SUB_12CD2);
+    sub_12cd2_own(m, r);
+    m.sub_leave("sub_12cd2", caller);
+}
+
+fn sub_12cd2_own(m: &mut Machine, r: &mut Regs) {
     r.d[1] = 0;
     sub_12cf0(m, r);
     r.d[0] = 1;
@@ -1214,17 +1478,35 @@ pub fn sub_12cd2(m: &mut Machine, r: &mut Regs) {
 
 /// $12CDA
 pub fn sub_12cda(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12cda", super::cycles::SUB_12CDA);
+    sub_12cda_own(m, r);
+    m.sub_leave("sub_12cda", caller);
+}
+
+fn sub_12cda_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = 0;
     tb(m, r, 0, 0x12CE2, 7);
 }
 
 /// $12CEC
-pub fn sub_12cec(_m: &mut Machine, r: &mut Regs) {
+pub fn sub_12cec(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12cec", super::cycles::SUB_12CEC);
+    sub_12cec_own(m, r);
+    m.sub_leave("sub_12cec", caller);
+}
+
+fn sub_12cec_own(_m: &mut Machine, r: &mut Regs) {
     r.d[0] = 2;
 }
 
 /// $12CF0: copies fields of the $50-byte block number D1.w at $8220 to the block at A0.
 pub fn sub_12cf0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12cf0", super::cycles::SUB_12CF0);
+    sub_12cf0_own(m, r);
+    m.sub_leave("sub_12cf0", caller);
+}
+
+fn sub_12cf0_own(m: &mut Machine, r: &mut Regs) {
     r.dw(2, w(r, 1));
     r.a[2] = 0x8220;
     r.d[2] = w(r, 2) as u32 * 0x50;
@@ -1243,6 +1525,12 @@ pub fn sub_12cf0(m: &mut Machine, r: &mut Regs) {
 
 /// $12D1E
 pub fn sub_12d1e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12d1e", super::cycles::SUB_12D1E);
+    sub_12d1e_own(m, r);
+    m.sub_leave("sub_12d1e", caller);
+}
+
+fn sub_12d1e_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = m.srl(0x791C);
     r.d[7] = 0;
     sub_12042(m, r);
@@ -1276,6 +1564,12 @@ pub fn sub_12d1e(m: &mut Machine, r: &mut Regs) {
 
 /// $12D9A
 pub fn sub_12d9a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12d9a", super::cycles::SUB_12D9A);
+    sub_12d9a_own(m, r);
+    m.sub_leave("sub_12d9a", caller);
+}
+
+fn sub_12d9a_own(m: &mut Machine, r: &mut Regs) {
     r.dw(6, m.srw(0x78E0));
     r.a[3] = 0x11FD0;
     r.d[0] = 0;
@@ -1294,6 +1588,12 @@ pub fn sub_12d9a(m: &mut Machine, r: &mut Regs) {
 
 /// $12DD0
 pub fn sub_12dd0(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12dd0", super::cycles::SUB_12DD0);
+    sub_12dd0_own(m, r);
+    m.sub_leave("sub_12dd0", caller);
+}
+
+fn sub_12dd0_own(m: &mut Machine, r: &mut Regs) {
     m.sww(r.a[0], 0);
     m.sww(o(r, 0x28), 0);
     if m.srw(0x7946) != 0 {
@@ -1303,6 +1603,12 @@ pub fn sub_12dd0(m: &mut Machine, r: &mut Regs) {
 
 /// $12DE2
 pub fn sub_12de2(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12de2", super::cycles::SUB_12DE2);
+    sub_12de2_own(m, r);
+    m.sub_leave("sub_12de2", caller);
+}
+
+fn sub_12de2_own(m: &mut Machine, r: &mut Regs) {
     r.dw(0, m.srw(0x791A));
     r.dw(0, w(r, 0).wrapping_add(w(r, 0)));
     r.a[1] = 0x7920;
@@ -1328,6 +1634,12 @@ pub fn sub_12de2(m: &mut Machine, r: &mut Regs) {
 
 /// $12E2C
 pub fn sub_12e2c(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12e2c", super::cycles::SUB_12E2C);
+    sub_12e2c_own(m, r);
+    m.sub_leave("sub_12e2c", caller);
+}
+
+fn sub_12e2c_own(m: &mut Machine, r: &mut Regs) {
     r.d[7] = 0;
     sub_12042(m, r);
     if w(r, 5) != m.srw(o(r, 0x28)) {
@@ -1338,6 +1650,12 @@ pub fn sub_12e2c(m: &mut Machine, r: &mut Regs) {
 
 /// $12E40
 pub fn sub_12e40(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12e40", super::cycles::SUB_12E40);
+    sub_12e40_own(m, r);
+    m.sub_leave("sub_12e40", caller);
+}
+
+fn sub_12e40_own(m: &mut Machine, r: &mut Regs) {
     addw(m, 0x78F8, 0x38);
     m.sww(0x78FE, 0);
     m.sww(o(r, 0), 0);
@@ -1353,6 +1671,12 @@ pub fn sub_12e40(m: &mut Machine, r: &mut Regs) {
 
 /// $12E66
 pub fn sub_12e66(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12e66", super::cycles::SUB_12E66);
+    sub_12e66_own(m, r);
+    m.sub_leave("sub_12e66", caller);
+}
+
+fn sub_12e66_own(m: &mut Machine, r: &mut Regs) {
     r.d[0] = 0x13;
     r.d[1] = 0;
     call_sub(m, r, 0x150FA);
@@ -1378,6 +1702,12 @@ fn l_12e70(m: &mut Machine, r: &mut Regs) {
 
 /// $12EC8
 pub fn sub_12ec8(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12ec8", super::cycles::SUB_12EC8);
+    sub_12ec8_own(m, r);
+    m.sub_leave("sub_12ec8", caller);
+}
+
+fn sub_12ec8_own(m: &mut Machine, r: &mut Regs) {
     r.dw(6, m.srw(0x78E0));
     r.a[3] = 0x11FD0;
     r.d[0] = 0;
@@ -1458,6 +1788,12 @@ fn l_12fce(m: &mut Machine, r: &mut Regs) {
 
 /// $12FF6
 pub fn sub_12ff6(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_12ff6", super::cycles::SUB_12FF6);
+    sub_12ff6_own(m, r);
+    m.sub_leave("sub_12ff6", caller);
+}
+
+fn sub_12ff6_own(m: &mut Machine, r: &mut Regs) {
     r.dw(0, m.srw(0x7914));
     if w(r, 0) != 0 && w(r, 0) == m.srw(0x790C) {
         m.sww(0x7916, 1);
@@ -1478,6 +1814,12 @@ pub fn sub_12ff6(m: &mut Machine, r: &mut Regs) {
 
 /// $13052: dispatch on $78EA.
 pub fn sub_13052(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_13052", super::cycles::SUB_13052);
+    sub_13052_own(m, r);
+    m.sub_leave("sub_13052", caller);
+}
+
+fn sub_13052_own(m: &mut Machine, r: &mut Regs) {
     match slot(m, r, 0x78EA, 0x1305E) {
         0x13072 => sub_13072(m, r),
         0x130BE => {
@@ -1499,6 +1841,12 @@ pub fn sub_13052(m: &mut Machine, r: &mut Regs) {
 
 /// $13072
 pub fn sub_13072(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_13072", super::cycles::SUB_13072);
+    sub_13072_own(m, r);
+    m.sub_leave("sub_13072", caller);
+}
+
+fn sub_13072_own(m: &mut Machine, r: &mut Regs) {
     if m.stst(0x1511E, 3) {
         return;
     }
@@ -1521,6 +1869,12 @@ pub fn sub_13072(m: &mut Machine, r: &mut Regs) {
 
 /// $130DE
 pub fn sub_130de(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_130de", super::cycles::SUB_130DE);
+    sub_130de_own(m, r);
+    m.sub_leave("sub_130de", caller);
+}
+
+fn sub_130de_own(m: &mut Machine, r: &mut Regs) {
     r.dw(0, m.srw(0x78E0));
     if w(r, 0) != 0 && w(r, 0) != 0xB {
         addw(m, 0x78E4, 1);
@@ -1536,6 +1890,12 @@ pub fn sub_130de(m: &mut Machine, r: &mut Regs) {
 
 /// $1310A
 pub fn sub_1310a(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1310a", super::cycles::SUB_1310A);
+    sub_1310a_own(m, r);
+    m.sub_leave("sub_1310a", caller);
+}
+
+fn sub_1310a_own(m: &mut Machine, r: &mut Regs) {
     addw(m, 0x78E4, 1);
     if cmp_mi(m, 0x78E4, 2) {
         return;
@@ -1548,7 +1908,13 @@ pub fn sub_1310a(m: &mut Machine, r: &mut Regs) {
 }
 
 /// $1312E
-pub fn sub_1312e(m: &mut Machine, _r: &mut Regs) {
+pub fn sub_1312e(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_1312e", super::cycles::SUB_1312E);
+    sub_1312e_own(m, r);
+    m.sub_leave("sub_1312e", caller);
+}
+
+fn sub_1312e_own(m: &mut Machine, _r: &mut Regs) {
     addw(m, 0x78E4, 1);
     if cmp_mi(m, 0x78E4, 2) {
         return;
@@ -1562,6 +1928,12 @@ pub fn sub_1312e(m: &mut Machine, _r: &mut Regs) {
 
 /// $13150: D0 = 1 with Z clear from the last state, otherwise D0 = 0 with Z set.
 pub fn sub_13150(m: &mut Machine, r: &mut Regs) {
+    let caller = m.sub_enter("sub_13150", super::cycles::SUB_13150);
+    sub_13150_own(m, r);
+    m.sub_leave("sub_13150", caller);
+}
+
+fn sub_13150_own(m: &mut Machine, r: &mut Regs) {
     r.dw(0, m.srw(0x7848));
     r.dw(0, w(r, 0) & 1);
     if w(r, 0) == 0 {
