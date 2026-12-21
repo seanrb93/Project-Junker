@@ -8,9 +8,15 @@
 //!      MONKEY=seed: random button presses
 //!      FUZZ=frame,frame  FUZZ_N=trials  FUZZ_ONLY=hexpc,hexpc: at those frames, compare every translation with its
 //!      original from random registers and slightly damaged RAM, so that paths the game hasn't reached get checked too
+//!      MEASURE=1: each routine's calls, cycles, accesses and delay loops, originals and translations, in
+//!      <outdir>/routine_costs.tsv (what work/verify/gen_costs.py turns into src/game/cycles.rs)
+//!      COMM_LOG=frame,frame: the CPUs' shared registers each frame they change (with MEASURE, the translated call stacks)
+//!      OWN_LOG=1: Word RAM handovers   BITS_LOG=1: script bit-field changes and text pages
+//! exit: 5 = STUCK, the main CPU still in one translated routine 300 frames past the limit
 //!
-//! Time: 68k instructions cost their cycle count; translated code costs 8 cycles per bus access. Interrupts
-//! reach translated code at bus accesses, through `Machine::time_hook`.
+//! Time: 68k instructions cost their cycle count; translated code costs what `snatcher::game::cycles` charges its
+//! routine (per bus access, in sixteenths of a cycle; 8 cycles for routines not measured). Interrupts reach
+//! translated code at bus accesses, through `Machine::time_hook`.
 
 use m68000::cpu_details::Mc68000;
 use m68000::exception::Vector;
@@ -170,6 +176,8 @@ struct Sim {
     done: bool,
     native_mode: u32,
     table: HashMap<u32, &'static Native>,
+    /// MEASURE=1: what each routine costs, written to routine_costs.tsv
+    measure: Option<Measure>,
     /// checks from the real game state, keyed by (main CPU, entry, name): overlays share entry addresses
     stats: BTreeMap<Key, FuzzStat>,
     /// script files (SPnn) the run went through
@@ -177,6 +185,12 @@ struct Sim {
     fuzzing: bool,
     /// translated code is running on the main CPU (its mask lives in `m.main_int_mask`)
     in_native: bool,
+    /// the translated main routine running, for the STUCK report
+    native_now: Option<&'static str>,
+    /// a pending level 2 interrupt the sub CPU can't take yet (masked), seen by `sub_irq`
+    l2_blocked: bool,
+    /// sub cycles left in which the sub CPU, having taken level 2, runs as promptly as it did to take it
+    l2_prompt: i64,
     vint_due: bool,
     vint_at: u32,
     hint_pending: bool,
@@ -216,7 +230,6 @@ struct Sim {
     fuzz_only: Vec<u32>,
     fuzz_seed: u64,
     vs_hist: VecDeque<Vec<(u16, u16, u16, u16)>>,
-    bus_cost: u32,
     flick: bool,
     /// the pictures so far (each one that differs from the one before) and frames since the last appeared, its
     /// hash, and the key and pad of the frame before: for PAD_LOG and PAD_REPLAY
@@ -310,6 +323,99 @@ fn sampled(calls: u64) -> bool {
 fn current_fiber() -> fiber::Fiber {
     let s = sim();
     if unsafe { ON_SUB } { s.sub_fiber } else { s.main_fiber }
+}
+
+#[derive(Default)]
+struct RoutineCost {
+    calls: u64,
+    /// on the originals: cycles in the routine itself, not in the routines it calls
+    cycles: u64,
+    /// on the translation: bus accesses, and the cycles of its delay loops, in the routine itself
+    accesses: u64,
+    delay: u64,
+}
+
+/// MEASURE=1: call counts and costs per routine, for the originals and the translations.
+#[derive(Default)]
+struct Measure {
+    costs: HashMap<(bool, &'static str), RoutineCost>,
+    /// per CPU (main first): the original's routines (function, SP on entry)
+    orig: [Vec<(&'static str, u32)>; 2],
+    /// per CPU: the translation's routines
+    trans: [Vec<&'static str>; 2],
+    /// per CPU: the time and accesses at the last enter or leave
+    last: [(u64, u64); 2],
+    /// entry name to function name
+    fns: HashMap<&'static str, &'static str>,
+    /// the machine measured: comparisons and fuzzing run translations on copies, which don't count
+    real: usize,
+}
+
+/// An original instruction at `pc` is about to run with stack pointer `sp`: keeps the call stack.
+fn measure_before(main: bool, pc: u32, sp: u32, n: Option<&'static Native>) -> Option<&'static str> {
+    let me = sim().measure.as_mut()?;
+    if me.fns.is_empty() {
+        me.fns = snatcher::game::cycles::ENTRIES.iter().map(|&(e, f, _)| (e, f)).collect();
+    }
+    let st = &mut me.orig[!main as usize];
+    // a routine has returned once SP is above where it was on entry
+    while st.last().is_some_and(|&(_, at)| sp > at) {
+        st.pop();
+    }
+    let part = snatcher::game::cycles::PARTS.iter().find(|&&(_, at, cpu)| at == pc && cpu == main).map(|&(f, _, _)| f);
+    if let Some(f) = n.map(|n| me.fns.get(n.name).copied().unwrap_or(n.name)).or(part) {
+        // a branch back to its own start is a loop, not a call
+        if st.last() != Some(&(f, sp)) {
+            st.push((f, sp));
+            me.costs.entry((main, f)).or_default().calls += 1;
+        }
+    }
+    // the BIOS isn't the game's: the translation doesn't run it either
+    let game = if main { pc >= 0x20000 } else { pc >= 0x6000 };
+    if game { st.last().map(|&(f, _)| f) } else { None }
+}
+
+fn measure_after(main: bool, f: Option<&'static str>, cycles: u32) {
+    if let (Some(f), Some(me)) = (f, sim().measure.as_mut()) {
+        me.costs.entry((main, f)).or_default().cycles += cycles as u64;
+    }
+}
+
+/// `Machine::routine_hook`: a translated routine starts or ends.
+fn measure_hook(m: &mut Machine, main: bool, f: &'static str, enter: bool) {
+    let Some(me) = sim().measure.as_mut() else { return };
+    if m as *const Machine as usize != me.real {
+        return;
+    }
+    let i = !main as usize;
+    let now = if main { (m.main_ops, m.main_accesses) } else { (m.sub_ops, m.sub_accesses) };
+    // what each access was charged: still the top routine's own cost here, on entering a callee or leaving
+    let cost = if main { m.main_cost } else { m.sub_cost } as u64;
+    let (ops, acc) = (now.0 - me.last[i].0, now.1 - me.last[i].1);
+    me.last[i] = now;
+    if let Some(&top) = me.trans[i].last() {
+        let c = me.costs.entry((main, top)).or_default();
+        c.accesses += acc;
+        // whatever isn't accesses is delay loops (and the per-call charge of routines costed per call)
+        c.delay += ops.saturating_sub(acc * cost) / 16;
+    }
+    if enter {
+        me.trans[i].push(f);
+        me.costs.entry((main, f)).or_default().calls += 1;
+    } else if let Some(k) = me.trans[i].iter().rposition(|&g| g == f) {
+        me.trans[i].truncate(k);
+    }
+}
+
+fn measure_write(out: &str) {
+    let Some(me) = sim().measure.as_ref() else { return };
+    let mut v: Vec<_> = me.costs.iter().collect();
+    v.sort_by_key(|(k, _)| **k);
+    let mut t = String::from("cpu\tfn\tcalls\tcycles\taccesses\tdelay\n");
+    for ((main, f), c) in v {
+        t += &format!("{}\t{}\t{}\t{}\t{}\t{}\n", if *main { "main" } else { "sub" }, f, c.calls, c.cycles, c.accesses, c.delay);
+    }
+    std::fs::write(format!("{}/routine_costs.tsv", out), t).unwrap();
 }
 
 fn sim() -> &'static mut Sim {
@@ -438,6 +544,50 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
             eprintln!("EDGES frame {} presses {} seen by the sub {}", frame + 1, e.1, e.2);
         }
     }
+    // BITS_LOG=1: each change to the script's bit fields at $9C60, as bit positions counted from the top bit of $9C60 (a
+    // field's selector is position * 16 + width - 1), with the script file in use
+    if std::env::var("BITS_LOG").is_ok() {
+        static PREV: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+        let mut prev = PREV.lock().unwrap();
+        let now = &m.prg_ram[0x9C60..0x9E60];
+        if prev.len() == now.len() {
+            let sp = snatcher::hints::script_file(&m.prg_ram).map_or(-1, |v| v as i32);
+            let mut changes = Vec::new();
+            for (i, (&a, &b)) in prev.iter().zip(now).enumerate() {
+                for k in 0..8 {
+                    let bit = 0x80 >> k;
+                    if (a ^ b) & bit != 0 {
+                        changes.push(format!("{}{}", if b & bit != 0 { "+" } else { "-" }, i * 8 + k));
+                    }
+                }
+            }
+            if !changes.is_empty() {
+                eprintln!("BITS f{} sp{} {}", frame + 1, sp, changes.join(" "));
+            }
+        }
+        *prev = now.to_vec();
+        // and each page of text as it's cleared away, to see what was said when
+        m.text_capture = true;
+        static PAGE: std::sync::Mutex<Vec<(u8, String)>> = std::sync::Mutex::new(Vec::new());
+        let mut page = PAGE.lock().unwrap();
+        for e in m.text_events.drain(..) {
+            match e {
+                snatcher::hw::TextEvent::Glyph { code, y, .. } => match page.iter_mut().find(|l| l.0 == y) {
+                    Some(l) => l.1.push(code as char),
+                    None => page.push((y, (code as char).to_string())),
+                },
+                snatcher::hw::TextEvent::Clear => {
+                    if !page.is_empty() {
+                        page.sort_by_key(|l| l.0);
+                        let t: Vec<&str> = page.iter().map(|l| l.1.as_str()).collect();
+                        eprintln!("TEXT f{} {}", frame + 1, t.join(" | "));
+                        page.clear();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     // TRACE=from,to,addr,...: those sub CPU bytes (hex addresses) each frame in that range, with the pad
     if let Ok(t) = std::env::var("TRACE") {
         let v: Vec<&str> = t.split(',').collect();
@@ -457,6 +607,25 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
             }
         }
         std::fs::write(format!("{}/f{:05}.ppm", s.out, frame + 1), ppm).unwrap();
+    }
+    // COMM_LOG=from,to: the CPUs' shared registers each frame in that range they change
+    if let Some((lo, hi)) = std::env::var("COMM_LOG").ok().and_then(|v| {
+        let (a, b) = v.split_once(',')?;
+        Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))
+    }) {
+        static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{:02x}", x)).collect::<String>();
+        let now = format!(
+            "m={:02x} s={:02x} cmd={} stat={} owner={:?} sres={} sbrq={} 9808={:02x}{:02x}",
+            m.ga.flag_main, m.ga.flag_sub, hex(&m.ga.cmd), hex(&m.ga.stat), m.ga.owner, m.ga.sres, m.ga.sbrq, m.prg_ram[0x9808], m.prg_ram[0x9809]
+        );
+        let stacks = sim().measure.as_ref().map(|me| format!(" main[{}] sub[{}] mask={}", me.trans[0].join(">"), me.trans[1].join(">"), m.main_int_mask)).unwrap_or_default();
+        let now = now + &stacks;
+        let mut last = LAST.lock().unwrap();
+        if (lo..=hi).contains(&frame) && *last != now {
+            eprintln!("COMM f{} {}", frame + 1, now);
+        }
+        *last = now;
     }
     if frame % 600 == 599 {
         let w = |a: usize| u16::from_be_bytes([m.main_ram[a], m.main_ram[a + 1]]);
@@ -481,6 +650,13 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
     s.frame += 1;
     if s.frame >= s.frames {
         s.done = true;
+    }
+    // the interpreter stops at the limit, but a translated routine that never returns (waiting on something that
+    // doesn't come) keeps the frames going: end the run here, as stuck
+    if s.frame >= s.frames.saturating_add(300) {
+        eprintln!("STUCK: 300 frames past the limit, the main CPU still in translated {} (last interpreted pcs: main {:06x}, sub {:06x})", s.native_now.unwrap_or("?"), s.main.regs.pc.0 & 0xFFFFFF, s.sub.regs.pc.0 & 0xFFFFFF);
+        finish(m);
+        std::process::exit(5);
     }
     if let Some(r) = &s.pad_replay {
         let (h, n, t) = s.anchor;
@@ -541,7 +717,8 @@ fn end_frame(m: &mut Machine, s: &mut Sim) {
         }
         return;
     }
-    if s.player.is_some() {
+    // with AUTOSTART too, the presses start a new game and the player takes over once a script file is in use
+    if s.player.is_some() && (s.autostart.is_none() || snatcher::hints::script_file(&m.prg_ram).is_some()) {
         player(m, s);
         return;
     }
@@ -725,14 +902,20 @@ fn player_pin(s: &Sim) {
 /// Time passes on the main CPU: finishes lines (each runs the sub CPU) and delivers due interrupts.
 fn advance_main(m: &mut Machine, cycles: u32) {
     let s = sim();
-    // kept in master clocks: a line is 488 4/7 main-CPU cycles
-    s.line_cyc += cycles * 7;
-    while s.line_cyc >= LINE_MCLK as u32 {
-        s.line_cyc -= LINE_MCLK as u32;
-        s.sub_acc += LINE_MCLK * SUB_CLOCK;
-        let slice = (s.sub_acc / MASTER_CLOCK) as u32;
+    // kept in master clocks: a line is 488 4/7 main-CPU cycles. The sub CPU's time accrues as the main CPU's passes.
+    let mut left = cycles * 7;
+    loop {
+        let step = left.min(LINE_MCLK as u32 - s.line_cyc);
+        s.line_cyc += step;
+        left -= step;
+        s.sub_acc += step as u64 * SUB_CLOCK;
+        s.sub_budget += (s.sub_acc / MASTER_CLOCK) as i64;
         s.sub_acc %= MASTER_CLOCK;
-        run_sub_slice(m, slice);
+        if s.line_cyc < LINE_MCLK as u32 {
+            break;
+        }
+        s.line_cyc = 0;
+        run_sub_slice(m);
         s.line += 1;
         if s.line == 262 {
             s.line = 0;
@@ -740,7 +923,21 @@ fn advance_main(m: &mut Machine, cycles: u32) {
         }
         start_line(m, s);
     }
+    // The sub CPU keeps pace within a few microseconds, not a line: the game's level 2 handler reads which job to do
+    // from a flag the main CPU clears at V-INT, so a sub that took the interrupt late in a line and only got on with it
+    // at the line's end could read the flag after V-INT and skip the job that hands Word RAM back, leaving both CPUs
+    // waiting on each other (after the intro's car scene). A level 2 interrupt it can take runs it at once, and so it
+    // runs for the start of the handler, up to its reading the flag.
+    if s.sub_budget >= SUB_QUANTUM || s.sub_budget > 0 && (m.ga.ifl2 && !s.l2_blocked || s.l2_prompt > 0) {
+        run_sub_slice(m);
+    }
 }
+
+/// Sub CPU cycles it may fall behind the main CPU before it runs (about 8us).
+const SUB_QUANTUM: i64 = 96;
+/// Sub cycles from taking level 2 for which it runs at once: the interrupt entry, the BIOS's jump and $60BE's first
+/// instructions, through its reading the flag at $FF800E.
+const L2_PROMPT: i64 = 600;
 
 /// The interrupt the main CPU should take now, if its mask allows.
 fn main_irq(m: &mut Machine, mask: u8) -> Option<Vector> {
@@ -786,10 +983,11 @@ fn take_main_interrupt(m: &mut Machine, cpu: &mut Cpu, v: Vector) {
 /// `Machine::time_hook`: translated main-CPU code just made bus accesses.
 fn native_time_hook(m: &mut Machine) {
     let s = sim();
-    let done = m.main_ops - m.main_ops_seen;
-    m.main_ops_seen = m.main_ops;
-    m.main_ops_next = m.main_ops + 4;
-    advance_main(m, (done * sim().bus_cost as u64) as u32);
+    // translated time is in sixteenths of a cycle; what's left of a cycle counts next time
+    let done = (m.main_ops - m.main_ops_seen) / 16;
+    m.main_ops_seen += done * 16;
+    m.main_ops_next = m.main_ops + 4 * 128;
+    advance_main(m, done as u32);
     if let Some(v) = main_irq(m, m.main_int_mask) {
         // take the interrupt on top of the translated routine
         let saved_native = s.in_native;
@@ -900,7 +1098,10 @@ fn bios_trap_main(m: &mut Machine, cpu: &mut Cpu, pc: u32) -> bool {
 fn run_main_until(m: &mut Machine, stop: u32, stop_sp: u32) {
     let s = sim();
     loop {
-        if s.done {
+        // at the limit only the top level stops: an interrupt handler or original called from translated code
+        // finishes, so the translated code around it carries on as it would (and the STUCK check sees it if it never
+        // returns)
+        if s.done && stop == 0 {
             return;
         }
         let pc = s.main.regs.pc.0 & 0xFFFFFF;
@@ -957,8 +1158,10 @@ fn run_main_until(m: &mut Machine, stop: u32, stop_sp: u32) {
                 }
             }
         }
+        let f = measure_before(true, pc, s.main.regs.sp(), s.table.get(&pc).copied());
         let mut b = MainBus { m };
         let c = s.main.interpreter(&mut b).max(4) as u32;
+        measure_after(true, f, c);
         advance_main(m, c);
     }
 }
@@ -978,13 +1181,15 @@ fn run_native(m: &mut Machine, n: &'static Native, pc: u32) {
     let mut r = regs_from(&s.main);
     let saved = s.in_native;
     s.in_native = true;
+    let saved_name = s.native_now.replace(n.name);
     m.main_int_mask = s.main.regs.sr.interrupt_mask;
     m.main_ops_seen = m.main_ops;
-    m.main_ops_next = m.main_ops + 16;
+    m.main_ops_next = m.main_ops + 16 * 128;
     (n.f)(m, &mut r);
-    let done = m.main_ops - m.main_ops_seen;
+    let done = (m.main_ops - m.main_ops_seen) / 16;
     m.main_ops_next = u64::MAX;
     s.in_native = saved;
+    s.native_now = saved_name;
     let mask = m.main_int_mask;
     regs_to(&mut s.main, &r);
     s.main.regs.sr.interrupt_mask = mask;
@@ -998,7 +1203,8 @@ fn run_native(m: &mut Machine, n: &'static Native, pc: u32) {
     }
     let ret = pop32(&mut s.main, &mut b);
     s.main.regs.pc = Wrapping(ret);
-    advance_main(m, (done * sim().bus_cost as u64) as u32 + 16);
+    // the routine's cost covers its own rts
+    advance_main(m, done as u32);
 }
 
 /// Runs translation and original from the same state with everything else frozen, then compares.
@@ -1059,11 +1265,10 @@ fn compare_native(m: &mut Machine, n: &'static Native, pc: u32) {
     advance_main(m, cycles.min(1 << 24) as u32);
 }
 
-/// The main CPU hands the sub CPU one line's worth of cycles.
-fn run_sub_slice(m: &mut Machine, budget: u32) {
+/// The sub CPU runs off the time the main CPU's has given it.
+fn run_sub_slice(m: &mut Machine) {
     let s = sim();
     s.machine = m;
-    s.sub_budget += budget as i64;
     if s.sub_budget > 0 {
         unsafe { ON_SUB = true };
         fiber::switch(s.sub_fiber);
@@ -1083,6 +1288,16 @@ extern "system" fn sub_fiber_main(_: *mut std::ffi::c_void) {
 /// Time passes on the sub CPU: runs its timer, and gives way to the main CPU when its slice is used up.
 fn sub_advance(m: &mut Machine, cycles: u32) {
     let s = sim();
+    // OWN_LOG=1: Word RAM handovers, timed in sub cycles
+    {
+        static CYC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        let c = CYC.fetch_add(cycles as u64, std::sync::atomic::Ordering::Relaxed);
+        let o = 1 + (m.ga.owner == snatcher::hw::WordOwner::Main) as u8;
+        if LAST.swap(o, std::sync::atomic::Ordering::Relaxed) != o && std::env::var("OWN_LOG").is_ok() {
+            eprintln!("OWN {} {:?} {}", s.frame, m.ga.owner, c);
+        }
+    }
     if m.ga.timer != 0 && m.ga.sub_int_mask & 0x08 != 0 {
         // period = (reload + 1) * 30.72us, i.e. 384 sub clocks per count at 12.5 MHz
         s.timer_acc += cycles;
@@ -1092,6 +1307,7 @@ fn sub_advance(m: &mut Machine, cycles: u32) {
             s.timer_due = true;
         }
     }
+    s.l2_prompt = (s.l2_prompt - cycles as i64).max(0);
     s.sub_budget -= cycles as i64;
     if s.sub_budget <= 0 {
         s.machine = m;
@@ -1108,7 +1324,10 @@ fn sub_irq(m: &mut Machine, mask: u8) -> Option<u8> {
         s.timer_due = false;
         return Some(3);
     }
+    s.l2_blocked = m.ga.ifl2;
     if m.ga.ifl2 && m.ga.sub_int_mask & 0x04 != 0 && mask < 2 {
+        s.l2_blocked = false;
+        s.l2_prompt = L2_PROMPT;
         m.ga.ifl2 = false;
         m.sub_waiting = false;
         return Some(2);
@@ -1137,10 +1356,10 @@ fn take_sub_interrupt(m: &mut Machine, cpu: &mut Cpu, level: u8) {
 /// `Machine::sub_time_hook`: translated sub-CPU code just made bus accesses.
 fn sub_native_hook(m: &mut Machine) {
     let s = sim();
-    let done = m.sub_ops - m.sub_ops_seen;
-    m.sub_ops_seen = m.sub_ops;
-    m.sub_ops_next = m.sub_ops + 4;
-    sub_advance(m, (done * 8) as u32);
+    let done = (m.sub_ops - m.sub_ops_seen) / 16;
+    m.sub_ops_seen += done * 16;
+    m.sub_ops_next = m.sub_ops + 4 * 128;
+    sub_advance(m, done as u32);
     if let Some(level) = sub_irq(m, m.sub_int_mask) {
         let saved_regs = s.sub.regs;
         s.sub.regs.sr.interrupt_mask = m.sub_int_mask;
@@ -1348,8 +1567,10 @@ fn run_sub_until(m: &mut Machine, stop: u32, stop_sp: u32) {
                 }
             }
         }
+        let f = measure_before(false, pc, s.sub.regs.sp(), if s.measure.is_some() { find_sub(m, pc) } else { None });
         let mut b = SubBus { m };
         let c = s.sub.interpreter(&mut b).max(4) as u32;
+        measure_after(false, f, c);
         sub_advance(m, c);
     }
 }
@@ -1360,9 +1581,9 @@ fn run_native_sub(m: &mut Machine, n: &'static Native, pc: u32) {
     let mut r = regs_from(&s.sub);
     m.sub_int_mask = s.sub.regs.sr.interrupt_mask;
     m.sub_ops_seen = m.sub_ops;
-    m.sub_ops_next = m.sub_ops + 8;
+    m.sub_ops_next = m.sub_ops + 8 * 128;
     (n.f)(m, &mut r);
-    let done = m.sub_ops - m.sub_ops_seen;
+    let done = (m.sub_ops - m.sub_ops_seen) / 16;
     m.sub_ops_next = u64::MAX;
     let mask = m.sub_int_mask;
     regs_to(&mut s.sub, &r);
@@ -1376,7 +1597,7 @@ fn run_native_sub(m: &mut Machine, n: &'static Native, pc: u32) {
     }
     let ret = pop32(&mut s.sub, &mut b);
     s.sub.regs.pc = Wrapping(ret);
-    sub_advance(m, (done * 8) as u32 + 16);
+    sub_advance(m, done as u32);
 }
 
 fn is_sub_interrupt_entry(pc: u32) -> bool {
@@ -1409,16 +1630,16 @@ struct FuzzJob {
 }
 
 static mut FUZZ_JOB: *mut FuzzJob = std::ptr::null_mut();
-const FUZZ_OPS: u64 = 6_000_000;
+const FUZZ_OPS: u64 = 6_000_000 * 128;
 
 /// FUZZ_OPS=n: how long the translation may run before it counts as waiting
 fn fuzz_ops() -> u64 {
     static N: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *N.get_or_init(|| std::env::var("FUZZ_OPS").ok().and_then(|v| v.parse().ok()).unwrap_or(FUZZ_OPS))
+    *N.get_or_init(|| std::env::var("FUZZ_OPS").ok().and_then(|v| v.parse::<u64>().ok()).map(|v| v * 128).unwrap_or(FUZZ_OPS))
 }
 const FUZZ_STEPS: u64 = 1_500_000;
 /// Bus accesses between looks at the fuzz fiber's stack.
-const STACK_CHECK: u64 = 4096;
+const STACK_CHECK: u64 = 4096 * 128;
 /// Stack the fuzz fiber may use before a trial counts as still running. Where the original `bra`s back into a loop
 /// that `bsr`s to it (as $119E0 does to the grid loops at $116CC..$11704), it gains 4 bytes a turn, but the
 /// translation calls, so random inputs that keep it going would overflow the native stack long before the budget.
@@ -1956,9 +2177,13 @@ fn main() {
         line_cyc: 0,
         done: false,
         native_mode: env_u32("NATIVE").unwrap_or(0),
+        measure: std::env::var("MEASURE").ok().map(|_| Measure::default()),
         table: main_tables().flat_map(|t| t.iter()).map(|n| (n.pc, n)).collect(),
         stats: Default::default(),
         in_native: false,
+        native_now: None,
+        l2_blocked: false,
+        l2_prompt: 0,
         vint_due: false,
         vint_at: 0,
         hint_pending: false,
@@ -2001,7 +2226,6 @@ fn main() {
         // FUZZ_SEED=n: other random trials than the usual ones
         fuzz_seed: std::env::var("FUZZ_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x9E37_79B9_7F4A_7C15),
         vs_hist: Default::default(),
-        bus_cost: env_u32("BUS_COST").unwrap_or(8),
         flick: std::env::var("FLICK").is_ok(),
         pic: (0, 0),
         anchor: (0, 0, 0),
@@ -2075,12 +2299,21 @@ fn main() {
     m.call_orig = Some(native_call_orig);
     m.sub_time_hook = Some(sub_native_hook);
     m.sub_call_orig = Some(sub_native_call_orig);
+    if let Some(me) = sim().measure.as_mut() {
+        me.real = &m as *const Machine as usize;
+        m.routine_hook = Some(measure_hook);
+    }
     m.main_ops_next = u64::MAX;
     start_line(&mut m, sim());
 
     run_main_until(&mut m, 0, 0);
+    finish(&mut m);
+}
 
+/// The end of a run: reports, coverage and memory into the output directory.
+fn finish(m: &mut Machine) {
     let s = sim();
+    let out = s.out.clone();
     for l in m.cd.log.iter().take(10) {
         println!("cd log: {}", l);
     }
@@ -2112,6 +2345,7 @@ fn main() {
         );
     }
     std::fs::write(format!("{}/report.tsv", out), report).unwrap();
+    measure_write(&out);
     let mut cov = String::new();
     for (kind, set) in [("real", &s.cov_real), ("fuzz", &s.cov_fuzz)] {
         for (img, from, to) in set {
