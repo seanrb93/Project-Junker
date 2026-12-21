@@ -1,7 +1,7 @@
 //! What each translated routine's time is charged at, in sixteenths of a cycle: measured on the original code (the
 //! oracle on the verify-oracle branch, MEASURE=1), as the routine's own cycles per call, less its delay loops, over the
 //! translation's bus accesses per call. A routine that makes no accesses is charged per call. Those the measurement
-//! never saw cost 8 cycles per bus access.
+//! never saw cost 8 cycles per bus access; one set by hand says so.
 
 use crate::hw::{Cost, DEFAULT_COST};
 
@@ -15,7 +15,10 @@ pub const CLEAR_PALETTE_BUFFERS: Cost = Cost { access: 244, call: 0 };
 pub const CLEAR_SPRITE_BUFFER: Cost = Cost { access: 243, call: 0 };
 pub const CLEAR_SYS_VARS: Cost = Cost { access: 244, call: 0 };
 pub const CMD_12: Cost = Cost { access: 352, call: 0 };
-pub const COMMAND_POLL: Cost = Cost { access: 1558, call: 0 };
+/// By hand, not measured: 172 cycles a call (mostly saving registers) and 21 an access. The measured average, all of it
+/// on the accesses, put the reads of the sound request's count and number 8 times too far apart (780 cycles for 92; now
+/// 170), and a new request between them loses the sound effect.
+pub const COMMAND_POLL: Cost = Cost { access: 336, call: 2752 };
 pub const CRAM_CLEAR: Cost = Cost { access: 354, call: 0 };
 pub const D0_ENTRY: Cost = Cost { access: 341, call: 0 };
 pub const D1_ENTRY: Cost = Cost { access: 341, call: 0 };
