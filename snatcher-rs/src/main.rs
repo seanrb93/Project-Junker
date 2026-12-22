@@ -544,6 +544,39 @@ impl EmuHost {
         (self.shared.keys.load(Ordering::Relaxed) | pad_actions(st, &self.settings), st)
     }
 
+    /// Subtitles or hints the player has just loaded: says so, and turns the subtitles on. The hints are read as they're
+    /// asked for.
+    fn take_extras(&mut self) {
+        if snatcher::extras::asked() {
+            snatcher::extras::ask_with_dialog(self.cue.parent().unwrap_or(std::path::Path::new(".")));
+        }
+        let text = match snatcher::extras::answer() {
+            None => return,
+            Some(Err(e)) => e,
+            Some(Ok(added)) => {
+                if added.subtitles {
+                    let path = self.cue.with_file_name(subtitles::FILE_NAME);
+                    self.subs = TranscriptFile::new(&path);
+                    self.subs_cd = TranscriptFile::new(&path);
+                    self.settings.subtitles = true;
+                    let mut s = self.shared.settings.lock().unwrap();
+                    s.subtitles = true;
+                    s.save(&self.shared.ini_path);
+                }
+                match (added.subtitles, added.hints) {
+                    (true, true) => "Subtitles and hints loaded",
+                    (true, false) => "Subtitles loaded",
+                    _ => "Hints loaded",
+                }
+                .into()
+            }
+        };
+        match &mut self.screen {
+            Some(screen) => screen.say(text),
+            None => self.notice = Some((text, Instant::now() + Duration::from_secs(3))),
+        }
+    }
+
     /// One step of the settings screen, once a game frame. The game runs on behind it with no buttons reaching it, so
     /// that its music and voices carry on and changes to the volumes can be heard.
     fn settings_step(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
@@ -1189,6 +1222,7 @@ impl Host for EmuHost {
             }
         }
         self.save_screen = if snatcher::save_screen::is_the_screen(pixels, stride, h) { snatcher::save_screen::cursor(pixels, stride) } else { None };
+        self.take_extras();
         if self.screen.is_some() {
             self.settings_step(pixels, w, h, stride);
             self.pad = 0;
@@ -1513,6 +1547,8 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
+            // a key that was already down as the window got the focus, such as the Enter that closed a file dialog
+            WindowEvent::KeyboardInput { event, is_synthetic: true, .. } if event.state == ElementState::Pressed => {}
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(k) = event.physical_key {
                     let pressed = event.state == ElementState::Pressed && !event.repeat;
@@ -1540,7 +1576,9 @@ impl ApplicationHandler for App {
                     }
                     let nav = nav_bit(k);
                     if event.state == ElementState::Pressed {
-                        self.shared.nav_keys.fetch_or(nav, Ordering::Relaxed);
+                        if !event.repeat {
+                            self.shared.nav_keys.fetch_or(nav, Ordering::Relaxed);
+                        }
                     } else {
                         self.shared.nav_keys.fetch_and(!nav, Ordering::Relaxed);
                     }

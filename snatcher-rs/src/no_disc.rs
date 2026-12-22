@@ -133,32 +133,58 @@ fn copy(from: &mut File, to: &Path, copied: &AtomicU64) -> std::io::Result<()> {
 /// Asks with the system's own file dialog. A second one doesn't open over the first: see `NoDisc::ask`.
 #[cfg(not(target_os = "android"))]
 pub fn ask_with_dialog() {
+    static DISCS: Kinds = kinds(c"Disc images", c"chd;cue;CHD;CUE");
+    show_dialog(&DISCS, false, |paths| {
+        chosen(match paths {
+            Ok(p) => open_paths(&p),
+            Err(e) => Err(format!("NO FILE DIALOG HERE ({e}).")),
+        })
+    });
+}
+
+/// The kinds of file a dialog offers.
+#[cfg(not(target_os = "android"))]
+pub struct Kinds(sdl3_sys::everything::SDL_DialogFileFilter);
+// SAFETY: two pointers to constant text
+#[cfg(not(target_os = "android"))]
+unsafe impl Sync for Kinds {}
+
+#[cfg(not(target_os = "android"))]
+pub const fn kinds(name: &'static std::ffi::CStr, pattern: &'static std::ffi::CStr) -> Kinds {
+    Kinds(sdl3_sys::everything::SDL_DialogFileFilter { name: name.as_ptr(), pattern: pattern.as_ptr() })
+}
+
+/// The system's file dialog, for one file or `several`. `answer` is given the paths, none if the player backed out, on
+/// whatever thread the system likes; on Linux only while this thread goes on calling SDL_PumpEvents.
+#[cfg(not(target_os = "android"))]
+pub fn show_dialog(kinds: &'static Kinds, several: bool, answer: fn(Result<Vec<PathBuf>, String>)) {
     use sdl3_sys::everything as sdl;
     use std::ffi::{CStr, c_char, c_int, c_void};
 
-    struct Filter(sdl::SDL_DialogFileFilter);
-    // SAFETY: two pointers to constant text
-    unsafe impl Sync for Filter {}
-    static FILTER: Filter = Filter(sdl::SDL_DialogFileFilter { name: c"Disc images".as_ptr(), pattern: c"chd;cue;CHD;CUE".as_ptr() });
-
-    unsafe extern "C" fn answer(_: *mut c_void, list: *const *const c_char, _: c_int) {
-        // SAFETY: SDL's list of C strings, ending in a null; null itself if there's no dialog
+    unsafe extern "C" fn answered(answer: *mut c_void, list: *const *const c_char, _: c_int) {
+        // SAFETY: the function given below; and SDL's list of C strings, ending in a null, or null if there's no dialog
         unsafe {
+            let answer: fn(Result<Vec<PathBuf>, String>) = std::mem::transmute(answer);
             if list.is_null() {
-                chosen(Err(format!("NO FILE DIALOG HERE ({}).", CStr::from_ptr(sdl::SDL_GetError()).to_string_lossy())));
+                answer(Err(CStr::from_ptr(sdl::SDL_GetError()).to_string_lossy().into_owned()));
                 return;
             }
             let mut paths = Vec::new();
             while !(*list.add(paths.len())).is_null() {
-                paths.push(PathBuf::from(CStr::from_ptr(*list.add(paths.len())).to_string_lossy().into_owned()));
+                let p = CStr::from_ptr(*list.add(paths.len()));
+                #[cfg(unix)]
+                let p: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(p.to_bytes());
+                #[cfg(not(unix))]
+                let p = p.to_string_lossy().into_owned();
+                paths.push(PathBuf::from(p));
             }
             // zenity's way of saying Cancel
             paths.retain(|p| !p.as_os_str().is_empty());
-            chosen(open_paths(&paths));
+            answer(Ok(paths));
         }
     }
-    // SAFETY: the filter is static, and the callback needs nothing else
-    unsafe { sdl::SDL_ShowOpenFileDialog(Some(answer), std::ptr::null_mut(), std::ptr::null_mut(), &FILTER.0, 1, std::ptr::null(), false) };
+    // SAFETY: the kinds are static, and the callback is given the function it needs
+    unsafe { sdl::SDL_ShowOpenFileDialog(Some(answered), answer as *mut c_void, std::ptr::null_mut(), &kinds.0, 1, std::ptr::null(), several) };
 }
 
 /// 5x7 letters, digits and a little punctuation: a row a byte, the top five bits of each used. Paths are case
@@ -433,7 +459,7 @@ impl ApplicationHandler for NoDisc {
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => self.ask(),
             WindowEvent::Touch(t) if t.phase == TouchPhase::Ended => self.ask(),
             WindowEvent::DroppedFile(p) => self.dropped.push(p),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => match event.logical_key {
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed && !event.repeat => match event.logical_key {
                 Key::Named(NamedKey::Enter | NamedKey::Space) => self.ask(),
                 Key::Named(NamedKey::Escape | NamedKey::BrowserBack) => el.exit(),
                 _ => {}

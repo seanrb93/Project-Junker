@@ -200,6 +200,11 @@ impl Load for CdTranscript {
     }
 }
 
+/// Whether a file is the one with both kinds of line, and has some.
+pub fn has_both_kinds(s: &str) -> bool {
+    combined(s, "voice").is_some() && (Transcript::load(s).is_some() || CdTranscript::load(s).is_some())
+}
+
 /// The game's font has the printable ASCII characters only.
 fn clean(s: &str) -> String {
     let s = s.trim().replace('\u{2026}', "...").replace(['\u{2018}', '\u{2019}'], "'").replace(['\u{201C}', '\u{201D}'], "\"");
