@@ -163,7 +163,7 @@ impl Host for Out {
             let mut canvas = vec![0u32; vw * vh];
             let bottom = self.log.bottom();
             for (name, scroll) in [("log_end", bottom), ("log_back", bottom.saturating_sub(snatcher::textlog::VIEW_ROWS))] {
-                self.log.draw(&mut canvas, pixels, w, h, stride, scroll);
+                self.log.draw(&mut canvas, pixels, w, h, stride, scroll, false);
                 let mut ppm = format!("P6\n{} {}\n255\n", vw, vh).into_bytes();
                 for p in &canvas {
                     ppm.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);

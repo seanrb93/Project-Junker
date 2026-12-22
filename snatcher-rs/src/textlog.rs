@@ -12,7 +12,7 @@ const MAX_PAGES: usize = 2000;
 /// The canvas the viewer draws on.
 pub const VIEW_W: usize = 256;
 pub const VIEW_H: usize = 224;
-const ROW_H: usize = 9;
+pub const ROW_H: usize = 9;
 const FIRST_ROW_Y: usize = 16;
 /// Rows of text that fit between the title and the help line.
 pub const VIEW_ROWS: usize = 20;
@@ -155,6 +155,20 @@ pub fn draw_saved(frame: &mut [u32], w: usize, h: usize, font: &Font) {
     draw_strip(frame, w, h, font, w.saturating_sub(STRIP_W + MARGIN), STRIP_W, "Saved");
 }
 
+/// A dimmed copy of a picture of `w` x `h`, filling a `VIEW_W` x `VIEW_H` canvas, for a screen to be drawn over.
+pub fn backdrop(canvas: &mut [u32], picture: &[u32], w: usize, h: usize, stride: usize) {
+    for y in 0..VIEW_H {
+        for x in 0..VIEW_W {
+            canvas[y * VIEW_W + x] = if w > 0 && h > 0 {
+                let p = picture[(y * h / VIEW_H) * stride + x * w / VIEW_W];
+                (p >> 3) & 0x001F_1F1F
+            } else {
+                0
+            };
+        }
+    }
+}
+
 /// One row of a page, with each glyph where the game put it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
@@ -268,18 +282,11 @@ impl TextLog {
         rows
     }
 
-    /// Draws the log over a dimmed copy of the game's picture. `scroll` is the row at the top of the view.
-    pub fn draw(&self, canvas: &mut [u32], picture: &[u32], w: usize, h: usize, stride: usize, scroll: usize) {
-        for y in 0..VIEW_H {
-            for x in 0..VIEW_W {
-                canvas[y * VIEW_W + x] = if w > 0 && h > 0 {
-                    let p = picture[(y * h / VIEW_H) * stride + x * w / VIEW_W];
-                    (p >> 3) & 0x001F_1F1F
-                } else {
-                    0
-                };
-            }
-        }
+    /// Draws the log over a dimmed copy of the game's picture. `scroll` is the row at the top of the view; `touch`, that
+    /// it's being read on a touchscreen.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&self, canvas: &mut [u32], picture: &[u32], w: usize, h: usize, stride: usize, scroll: usize, touch: bool) {
+        backdrop(canvas, picture, w, h, stride);
         let Some(font) = &self.font else { return };
         font.text(canvas, LEFT, 2, "DIALOGUE LOG", GREY);
         let rows = self.rows();
@@ -299,7 +306,7 @@ impl TextLog {
                 }
             }
         }
-        font.text(canvas, LEFT, VIEW_H - 10, "Up/Down: scroll  Left/Right: page", GREY);
+        font.text(canvas, LEFT, VIEW_H - 10, if touch { "Drag: scroll  Two fingers: close" } else { "Up/Down: scroll  Left/Right: page" }, GREY);
     }
 
     /// The row to start from so that the end of the log is showing.

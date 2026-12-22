@@ -17,6 +17,8 @@ ANDROID (8.0 or newer)
   Tap to choose, or drag to point and lift to choose. Hold still, touch with a
   second finger or press Back to go back. When shooting, those draw the
   blaster, and a tap then fires.
+  Touch with three fingers to pause, and for the dialogue log, fast-forward
+  and settings.
   The CRT filter isn't available on Android yet.
 
 KEYS (controllers work too, on Android as well)

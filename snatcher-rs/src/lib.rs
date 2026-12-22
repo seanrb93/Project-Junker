@@ -19,3 +19,4 @@ pub mod subtitles;
 pub mod textlog;
 pub mod title_menu;
 pub mod touch;
+pub mod touch_menu;

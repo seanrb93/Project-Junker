@@ -60,6 +60,12 @@ struct Video {
     h: usize,
 }
 
+/// The game isn't running, or the player has stopped it, so Android may turn the screen off: SnatcherActivity.java asks
+/// for this. A static,
+/// as that has nothing else of the game's to hand; and not `AndroidApp::set_window_flags`, which waits for ever when
+/// called from the event loop.
+pub static RESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 struct Shared {
     video: Mutex<Video>,
     /// bindable actions held on the keyboard, one bit per `Action`
@@ -100,6 +106,12 @@ struct Shared {
     log_close: std::sync::atomic::AtomicBool,
     /// the screen was touched since a controller was last used
     touch_last: std::sync::atomic::AtomicBool,
+    /// three fingers have asked for the touch menu
+    menu_asked: std::sync::atomic::AtomicBool,
+    /// how far a finger has dragged down the picture, in its lines, since the dialogue log last looked
+    dragged: std::sync::atomic::AtomicI32,
+    /// the dialogue log is being read: a finger held still isn't a press there
+    reading: std::sync::atomic::AtomicBool,
 }
 
 /// What a controller is doing: one bit per entry of `PAD_BUTTONS`, and the left stick as pad directions.
@@ -558,6 +570,10 @@ struct EmuHost {
     blaster_out: bool,
     /// Android: the screen aims the blaster, not a controller
     touch_aims: bool,
+    /// fast-forward turned on in the touch menu, until it's turned off there
+    touch_fast: bool,
+    /// the auto-save's slot as it was before the settings came up
+    slot_before: u8,
     fast_forward_speed: u32,
     /// the pad states a click on a menu command became, fed to the game one a frame
     clicks: VecDeque<u16>,
@@ -1171,15 +1187,21 @@ impl EmuHost {
         let mut armed = false;
         let mut last_drawn = usize::MAX;
         let picture = self.picture(pixels, w, h, stride, false);
-        loop {
+        // a finger drags the pages: how far, short of a row
+        let mut drag = 0;
+        self.fresh_touches();
+        self.shared.dragged.store(0, Ordering::Relaxed);
+        self.shared.reading.store(true, Ordering::Relaxed);
+        let clicked = loop {
             let (actions, _) = self.poll_input();
             let pad = actions & 0xFF;
-            if self.shared.log_close.swap(false, Ordering::Relaxed) {
-                break;
+            let (touched, menu) = self.fresh_touches();
+            if self.shared.log_close.swap(false, Ordering::Relaxed) || menu || self.leaving() {
+                break menu;
             }
-            let close = pad & (Action::Cancel.bit() | Action::Start.bit()) != 0 || actions & Action::Log.bit() != 0;
+            let close = pad & (Action::Cancel.bit() | Action::Start.bit()) != 0 || actions & Action::Log.bit() != 0 || touched & 2 != 0;
             if armed && close {
-                break;
+                break touched & 2 != 0;
             }
             armed |= !close;
             let bottom = self.log.bottom();
@@ -1195,22 +1217,116 @@ impl EmuHost {
             if right.fire(pad & 8 != 0) {
                 scroll = (scroll + textlog::VIEW_ROWS).min(bottom);
             }
+            drag += self.shared.dragged.swap(0, Ordering::Relaxed);
+            let rows = drag / textlog::ROW_H as i32;
+            drag -= rows * textlog::ROW_H as i32;
+            scroll = scroll.saturating_add_signed(-rows as isize).min(bottom);
             if scroll != last_drawn {
-                self.log.draw(&mut canvas, &picture, w, h, w, scroll);
+                self.log.draw(&mut canvas, &picture, w, h, w, scroll, self.shared.touch_last.load(Ordering::Relaxed));
                 self.show(&canvas, textlog::VIEW_W, textlog::VIEW_H, textlog::VIEW_W);
                 last_drawn = scroll;
             }
             // nothing else wakes the window while the game's stopped, and an idle pointer is its to hide
             let _ = self.proxy.send_event(());
             std::thread::sleep(Duration::from_millis(16));
+        };
+        self.shared.reading.store(false, Ordering::Relaxed);
+        self.back_to_the_game(clicked, pixels, w, h, stride);
+    }
+
+    /// The mouse buttons (or fingers) held or pressed since last asked, and whether three fingers came down: for the
+    /// screens that stop the game, whose frames aren't there to count presses.
+    fn fresh_touches(&self) -> (u32, bool) {
+        let buttons = self.shared.mouse_tapped.swap(0, Ordering::Relaxed) | self.shared.mouse_buttons.load(Ordering::Relaxed);
+        (buttons, self.shared.menu_asked.swap(false, Ordering::Relaxed))
+    }
+
+    /// The app's going to the background: what stops the game has to let it run, for it to save.
+    fn leaving(&self) -> bool {
+        self.shared.background.load(Ordering::Relaxed) == SAVING
+    }
+
+    /// A screen that stopped the game has closed: the game carries on, without what closed it. `clicked`: that was the
+    /// mouse, or a finger.
+    fn back_to_the_game(&mut self, clicked: bool, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        // the blaster would take a button that's still down as its own
+        while clicked && self.shared.mouse_buttons.load(Ordering::Relaxed) != 0 && !self.leaving() {
+            let _ = self.proxy.send_event(());
+            std::thread::sleep(Duration::from_millis(16));
         }
+        self.fresh_touches();
+        self.taps = 0;
+        self.mouse_prev = self.shared.mouse_buttons.load(Ordering::Relaxed);
+        // nor is a key or a pad's button that's still down a new press of what it does in play
+        let (actions, _) = self.poll_input();
+        for (button, action) in [(&mut self.log_button, Action::Log), (&mut self.pause_button, Action::Pause), (&mut self.settings_button, Action::Settings), (&mut self.hints_button, Action::Hints)] {
+            *button = actions & action.bit() != 0;
+        }
+        // stopped by the player, and closed only for the app to go to the background: still stopped when it's back
+        self.pause_after_start |= self.leaving();
         self.shared.log_open.store(false, Ordering::Relaxed);
         self.show_game(pixels, w, h, stride);
         self.hold_pad = true;
         self.next_frame = Instant::now();
     }
 
-    /// The game stopped where it stands until the pause button again, or Esc. The sound runs out, and carries on after.
+    /// What three fingers bring up: the game stops, and a finger (or a controller) chooses.
+    fn touch_menu(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        use snatcher::touch_menu::{Item, TouchMenu};
+        let Some(font) = self.log.font.clone() else { return };
+        if let Some(p) = &self.pads {
+            p.rumble(0, 0, 0);
+        }
+        self.shared.log_close.store(false, Ordering::Relaxed);
+        self.shared.log_open.store(true, Ordering::Relaxed);
+        RESTING.store(true, Ordering::Relaxed);
+        let picture = self.picture(pixels, w, h, stride, false);
+        let mut canvas = vec![0u32; textlog::VIEW_W * textlog::VIEW_H];
+        let mut menu = TouchMenu::new(self.touch_fast, self.in_play && !self.title.active);
+        let mut prev = u32::MAX;
+        let mut pointer = self.shared.mouse_at.load(Ordering::Relaxed);
+        self.fresh_touches();
+        // a finger here isn't the trigger
+        self.shared.aiming.store(false, Ordering::Relaxed);
+        let chosen = loop {
+            let (actions, _) = self.poll_input();
+            let fresh = actions & !prev;
+            prev = actions;
+            let at = self.shared.mouse_at.load(Ordering::Relaxed);
+            let row = menu.row_at(((at >> 8) as u8, at as u8));
+            let (touched, again) = self.fresh_touches();
+            if self.leaving() || again || self.shared.log_close.swap(false, Ordering::Relaxed) || touched & 2 != 0 || fresh & (Action::Cancel.bit() | Action::Start.bit() | Action::Pause.bit()) != 0 {
+                break Item::Resume;
+            }
+            if fresh & Action::Up.bit() != 0 {
+                menu.step(false);
+            }
+            if fresh & Action::Down.bit() != 0 {
+                menu.step(true);
+            }
+            if at != pointer || touched & 1 != 0 {
+                pointer = at;
+                menu.cursor = row.unwrap_or(menu.cursor);
+            }
+            if touched & 1 != 0 && row.is_some() || fresh & Action::Select.bit() != 0 {
+                break menu.item();
+            }
+            menu.draw(&mut canvas, &picture, w, h, &font);
+            self.show(&canvas, textlog::VIEW_W, textlog::VIEW_H, textlog::VIEW_W);
+            std::thread::sleep(Duration::from_millis(16));
+        };
+        RESTING.store(false, Ordering::Relaxed);
+        match chosen {
+            Item::Resume => {}
+            Item::Log => return self.log_viewer(pixels, w, h, stride),
+            Item::FastForward => self.touch_fast = !self.touch_fast,
+            Item::Settings => self.open_settings(),
+        }
+        self.back_to_the_game(true, pixels, w, h, stride);
+    }
+
+    /// The game stopped where it stands until the pause button again, or Esc, or a tap. The sound runs out, and carries on
+    /// after.
     fn pause_screen(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
         if let Some(p) = &self.pads {
             p.rumble(0, 0, 0);
@@ -1223,18 +1339,24 @@ impl EmuHost {
             textlog::draw_paused(&mut frame, w, h, font);
         }
         self.show(&frame, w, h, w);
-        loop {
+        RESTING.store(true, Ordering::Relaxed);
+        self.fresh_touches();
+        let clicked = loop {
+            // nothing to look at or answer in the background
+            while self.shared.background.load(Ordering::Relaxed) == BACKGROUND {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             let (actions, _) = self.poll_input();
-            if pressed(&mut self.pause_button, actions & Action::Pause.bit() != 0) || self.shared.log_close.swap(false, Ordering::Relaxed) {
-                break;
+            let (touched, menu) = self.fresh_touches();
+            let tapped = (touched != 0 || menu) && self.shared.touch_last.load(Ordering::Relaxed);
+            if pressed(&mut self.pause_button, actions & Action::Pause.bit() != 0) || self.shared.log_close.swap(false, Ordering::Relaxed) || tapped || self.leaving() {
+                break tapped;
             }
             let _ = self.proxy.send_event(());
             std::thread::sleep(Duration::from_millis(16));
-        }
-        self.shared.log_open.store(false, Ordering::Relaxed);
-        self.show_game(pixels, w, h, stride);
-        self.hold_pad = true;
-        self.next_frame = Instant::now();
+        };
+        RESTING.store(false, Ordering::Relaxed);
+        self.back_to_the_game(clicked, pixels, w, h, stride);
     }
 
     /// The game's picture as the player sees it: the title menu's extra line when it's there, and with subtitles on the
@@ -1295,10 +1417,10 @@ impl EmuHost {
         let mut frame = self.picture(pixels, w, h, stride, true);
         if let (true, Some(font)) = (saved, &self.log.font) {
             textlog::draw_saved(&mut frame, w, h, font);
-        } else if let (Some((text, until)), Some(font)) = (&self.notice, &self.log.font) {
-            if Instant::now() < *until {
-                textlog::draw_notice(&mut frame, w, h, font, text);
-            }
+        } else if let (Some((text, _)), Some(font)) = (self.notice.as_ref().filter(|n| Instant::now() < n.1), &self.log.font) {
+            textlog::draw_notice(&mut frame, w, h, font, text);
+        } else if let (true, Some(font)) = (self.touch_fast, &self.log.font) {
+            textlog::draw_notice(&mut frame, w, h, font, "Fast-forward");
         }
         self.show(&frame, w, h, w);
         self.title_frame = frame;
@@ -1369,6 +1491,8 @@ impl Host for EmuHost {
             }
         }
         self.save_screen = if snatcher::save_screen::is_the_screen(pixels, stride, h) { snatcher::save_screen::cursor(pixels, stride) } else { None };
+        // only over the game itself, not another screen
+        let menu_asked = self.shared.menu_asked.swap(false, Ordering::Relaxed);
         if self.screen.is_some() {
             self.settings_step(pixels, w, h, stride);
             self.pad = 0;
@@ -1378,7 +1502,7 @@ impl Host for EmuHost {
                 return;
             }
         }
-        let (actions, _) = self.poll_input();
+        let (mut actions, _) = self.poll_input();
         if self.quick.is_some() {
             self.quick_step(w, h);
             // a load under way waits in the background too
@@ -1418,6 +1542,11 @@ impl Host for EmuHost {
         self.show_game(pixels, w, h, stride);
         if pressed(&mut self.log_button, actions & Action::Log.bit() != 0) {
             self.log_viewer(pixels, w, h, stride);
+            actions = self.poll_input().0;
+        }
+        if menu_asked {
+            self.touch_menu(pixels, w, h, stride);
+            actions = self.poll_input().0;
         }
         let who = if self.metal_gear_here { snatcher::hints::METAL_GEAR } else { snatcher::hints::GILLIAN };
         if pressed(&mut self.hints_button, actions & Action::Hints.bit() != 0) && self.in_play {
@@ -1439,14 +1568,18 @@ impl Host for EmuHost {
         if self.pause_after_start {
             self.pause_after_start = false;
             self.pause_screen(pixels, w, h, stride);
+            actions = self.poll_input().0;
         } else if pressed(&mut self.pause_button, actions & Action::Pause.bit() != 0) {
             if actions & Action::Start.bit() == 0 {
                 self.pause_screen(pixels, w, h, stride);
+                actions = self.poll_input().0;
             } else if self.in_play {
                 self.pause_after_start = true;
             }
         }
-        let fast = actions & Action::FastForward.bit() != 0;
+        // nobody could shoot at that speed
+        self.touch_fast &= !(self.in_play && self.blaster_out);
+        let fast = actions & Action::FastForward.bit() != 0 || self.touch_fast;
         if self.fast_forward != fast {
             self.next_frame = Instant::now();
         }
@@ -1608,8 +1741,13 @@ impl Host for EmuHost {
         self.blaster_out = blaster_out;
         self.shared.aiming.store(mouse_aim && self.in_play && blaster_out, Ordering::Relaxed);
         // not with the settings up: going past a slot on the way to another mustn't save there
-        m.auto_save = self.screen.is_none();
-        m.auto_save_slot = s.auto_save_slot as u8;
+        // there; but going to the background saves, to the slot that was chosen before they came up
+        let leaving = self.leaving();
+        m.auto_save = self.screen.is_none() || leaving;
+        if self.screen.is_none() {
+            self.slot_before = s.auto_save_slot as u8;
+        }
+        m.auto_save_slot = if leaving { self.slot_before } else { s.auto_save_slot as u8 };
         // asked here rather than remembered from the last attempt: the settings can say at once what a slot will do
         self.auto_save_no_slot = m.brm.auto_save_slot(m.auto_save_slot).is_none();
         self.auto_save_overwrites = m.brm.auto_save_overwrites(m.auto_save_slot);
@@ -1771,7 +1909,7 @@ impl ApplicationHandler for App {
             2 => self.set_fullscreen(false),
             _ => {}
         }
-        let held_still = self.touch.tick(Instant::now());
+        let held_still = self.touch.tick(Instant::now(), !self.shared.reading.load(Ordering::Relaxed));
         if held_still != 0 {
             self.touched(held_still);
         }
@@ -1878,6 +2016,7 @@ impl ApplicationHandler for App {
                 self.shared.mouse_at.store((x as u32) << 8 | y as u32, Ordering::Relaxed);
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                self.shared.touch_last.store(false, Ordering::Relaxed);
                 self.pointer_active = Instant::now();
                 self.sync_cursor();
                 let bit = match button {
@@ -1914,7 +2053,10 @@ impl ApplicationHandler for App {
                         let scale = self.shared.settings.lock().unwrap().scale;
                         let r = picture::layout(scale, size.width as usize, size.height as usize);
                         let (x, y) = picture::window_to_game(r, t.location.x, t.location.y);
-                        self.shared.mouse_at.store((x as u32) << 8 | y as u32, Ordering::Relaxed);
+                        let was = self.shared.mouse_at.swap((x as u32) << 8 | y as u32, Ordering::Relaxed);
+                        if t.phase == TouchPhase::Moved {
+                            self.shared.dragged.fetch_add(y as i32 - (was & 0xFF) as i32, Ordering::Relaxed);
+                        }
                     }
                 }
                 match t.phase {
@@ -1945,7 +2087,10 @@ impl App {
     /// The mouse's buttons as the fingers now have them, and those they've just pressed.
     fn touched(&self, pressed: u32) {
         self.shared.mouse_buttons.store(self.touch.held(), Ordering::Relaxed);
-        self.shared.mouse_tapped.fetch_or(pressed, Ordering::Relaxed);
+        self.shared.mouse_tapped.fetch_or(pressed & 3, Ordering::Relaxed);
+        if pressed & snatcher::touch::MENU != 0 {
+            self.shared.menu_asked.store(true, Ordering::Relaxed);
+        }
     }
 
     fn is_fullscreen(&self) -> bool {
@@ -2256,6 +2401,7 @@ fn main() {
 
 /// The game from the `.cue` at `cue`, in a window of `event_loop`'s, until the window closes.
 pub fn run(cue: PathBuf, event_loop: EventLoop<()>) {
+    RESTING.store(false, Ordering::Relaxed);
     let t0 = Instant::now();
     let disc = match Disc::open(Path::new(&cue)) {
         Ok(d) => d,
@@ -2323,6 +2469,9 @@ Details are in {}", info, crash_path.display()));
         aiming: Default::default(),
         log_close: Default::default(),
         touch_last: Default::default(),
+        menu_asked: Default::default(),
+        dragged: Default::default(),
+        reading: Default::default(),
     });
     let stream = start_audio(&shared);
     shared.has_audio.store(stream.is_some(), Ordering::Relaxed);
@@ -2339,7 +2488,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, touch_aims: false, fast_forward_speed, clicks: VecDeque::new(), late_click: LateClick::default(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host, background_frames: 0, resume_written: false });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, touch_aims: false, touch_fast: false, slot_before: 0, fast_forward_speed, clicks: VecDeque::new(), late_click: LateClick::default(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host, background_frames: 0, resume_written: false });
             let mut host = host;
             // the app was ended in the background after saving there: that save, back as LOAD would bring it
             let resume = host.save_path.with_extension("resume");

@@ -2,10 +2,13 @@ package io.github.snatcherport;
 
 import android.app.NativeActivity;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.WindowManager;
 
 import org.libsdl.app.SDL;
 import org.libsdl.app.SDLControllerManager;
@@ -35,6 +38,35 @@ public class SnatcherActivity extends NativeActivity {
     private static boolean sdlReady;
 
     private static native void nativeInit();
+
+    private static native boolean nativeResting();
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    /** Keeps the screen on: the game can go a long while without a touch. A paused one needn't use up the battery. */
+    private final Runnable screen = new Runnable() {
+        @Override
+        public void run() {
+            if (nativeResting()) {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        handler.post(screen);
+    }
+
+    @Override
+    protected void onPause() {
+        handler.removeCallbacks(screen);
+        super.onPause();
+    }
 
     private static boolean fromPad(InputEvent e) {
         int s = e.getSource();

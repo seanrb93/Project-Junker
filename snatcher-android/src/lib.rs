@@ -34,6 +34,12 @@ extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeInit(env: 
     }
 }
 
+/// Whether the player has stopped the game: the activity keeps the screen on while they haven't.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeResting(_env: *mut jni_sys::JNIEnv, _class: jni_sys::jclass) -> jni_sys::jboolean {
+    game::RESTING.load(std::sync::atomic::Ordering::Relaxed) as jni_sys::jboolean
+}
+
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     // the app's folder on shared storage, which can be reached over USB; its private one if there's none
