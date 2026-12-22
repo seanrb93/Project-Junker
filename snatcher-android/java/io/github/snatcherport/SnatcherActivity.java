@@ -103,6 +103,9 @@ public class SnatcherActivity extends NativeActivity {
 
     static native String[] nativeLog(int from);
 
+    /** The game's own letters, 8 rows of pixels each from code 32, or null until the game has loaded them. */
+    static native byte[] nativeFont();
+
     private static final int CHOOSE_DISC = 1;
 
     /** Asks for the disc image, or its .cue and .bin together. The game calls this from its own thread. */

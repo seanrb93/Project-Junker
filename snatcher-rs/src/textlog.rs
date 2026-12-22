@@ -105,6 +105,11 @@ impl Font {
         Some((self.bitmaps[i * 8..i * 8 + 8].try_into().ok()?, self.widths[i] as usize))
     }
 
+    /// Every character's 8 rows of pixels, from code $20 on.
+    pub fn bitmaps(&self) -> &[u8] {
+        &self.bitmaps
+    }
+
     /// A blank font of fixed widths, for tests elsewhere.
     pub fn for_tests(width: u8) -> Font {
         Font { bitmaps: vec![0xFF; 96 * 8], widths: vec![width; 96] }

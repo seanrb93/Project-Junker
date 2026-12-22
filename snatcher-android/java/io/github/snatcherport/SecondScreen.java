@@ -6,10 +6,6 @@ import android.content.Context;
 import android.graphics.Color;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
-import android.text.SpannableStringBuilder;
-import android.text.Spanned;
-import android.text.style.ForegroundColorSpan;
-import android.util.TypedValue;
 import android.view.Display;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,7 +13,6 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.BaseAdapter;
 import android.widget.ListView;
-import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,9 +22,10 @@ class SecondScreen {
     private static final int NONE = 0, EXTERNAL = 1, BUILT_IN = 2;
 
     private final Activity activity;
-    /** what's been said, a page each, and the page being printed: rows with their colour's digit first */
-    private final List<CharSequence> pages = new ArrayList<>();
+    /** what's been said, a page each, and the page being printed, as LogPage reads them */
+    private final List<String> pages = new ArrayList<>();
     private String current = "";
+    private byte[] font;
     private Log shown;
 
     SecondScreen(Activity activity) {
@@ -48,6 +44,12 @@ class SecondScreen {
         }
         if (!wanted) {
             return;
+        }
+        if (font == null) {
+            font = SnatcherActivity.nativeFont();
+            if (font == null) {
+                return;
+            }
         }
         boolean changed = fetch();
         if (shown == null) {
@@ -101,27 +103,9 @@ class SecondScreen {
         }
         current = got[1];
         for (int i = 2; i < got.length; i++) {
-            pages.add(coloured(got[i]));
+            pages.add(got[i]);
         }
         return true;
-    }
-
-    /** The game's own colours, as in its log: names, key words, and lines spoken rather than printed. */
-    private static CharSequence coloured(String page) {
-        SpannableStringBuilder b = new SpannableStringBuilder();
-        for (String row : page.split("\n")) {
-            if (row.isEmpty()) {
-                continue;
-            }
-            int colour = row.charAt(0) == '2' ? 0xFFFFFF00 : row.charAt(0) == '3' ? 0xFFFF7490 : row.charAt(0) == '5' ? 0xFF80C8FF : Color.WHITE;
-            if (b.length() > 0) {
-                b.append('\n');
-            }
-            int from = b.length();
-            b.append(row, 1, row.length());
-            b.setSpan(new ForegroundColorSpan(colour), from, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        return b;
     }
 
     private class Log extends Presentation {
@@ -163,8 +147,8 @@ class SecondScreen {
         }
 
         @Override
-        public CharSequence getItem(int i) {
-            return i < pages.size() ? pages.get(i) : coloured(current);
+        public String getItem(int i) {
+            return i < pages.size() ? pages.get(i) : current;
         }
 
         @Override
@@ -179,16 +163,9 @@ class SecondScreen {
 
         @Override
         public View getView(int i, View old, ViewGroup list) {
-            TextView t = (TextView) old;
-            if (t == null) {
-                t = new TextView(list.getContext());
-            }
-            // the game's longest rows, some 40 letters, fit across; set each time, as the screen can turn
-            float size = list.getResources().getDisplayMetrics().widthPixels / 22f;
-            t.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
-            t.setPadding((int) size, (int) (size / 2), (int) size, (int) (size / 2));
-            t.setText(getItem(i));
-            return t;
+            LogPage p = old == null ? new LogPage(list.getContext(), font) : (LogPage) old;
+            p.show(getItem(i));
+            return p;
         }
     }
 }

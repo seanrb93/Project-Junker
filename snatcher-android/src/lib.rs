@@ -95,7 +95,7 @@ extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeSecond(_en
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeLog(env: *mut jni_sys::JNIEnv, _class: jni_sys::jclass, from: jni_sys::jint) -> jni_sys::jobjectArray {
     let pages = snatcher::second_screen::since(from.max(0) as usize);
-    // SAFETY: the env is this call's own; the text has no NULs or characters past Latin-1, so it's as Java writes UTF-8
+    // SAFETY: the env is this call's own; the text has no NULs or characters past $FFFF, so it's as Java writes UTF-8
     unsafe {
         let class = ((**env).FindClass.unwrap())(env, c"java/lang/String".as_ptr());
         if class.is_null() {
@@ -114,6 +114,20 @@ extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeLog(env: *
             ((**env).DeleteLocalRef.unwrap())(env, s);
         }
         list
+    }
+}
+
+/// The game's own letters, 8 bytes each from code $20, or null until the game has loaded them.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeFont(env: *mut jni_sys::JNIEnv, _class: jni_sys::jclass) -> jni_sys::jbyteArray {
+    let Some(font) = snatcher::second_screen::font() else { return std::ptr::null_mut() };
+    // SAFETY: the env is this call's own, and the array is as long as what's copied into it
+    unsafe {
+        let a = ((**env).NewByteArray.unwrap())(env, font.len() as jni_sys::jsize);
+        if !a.is_null() {
+            ((**env).SetByteArrayRegion.unwrap())(env, a, 0, font.len() as jni_sys::jsize, font.as_ptr().cast());
+        }
+        a
     }
 }
 

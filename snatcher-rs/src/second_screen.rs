@@ -52,7 +52,8 @@ pub fn choose(chosen: Option<bool>) {
     CHOSEN.store(chosen.map_or(0, |on| 1 + on as u8), Ordering::Relaxed);
 }
 
-/// The log as text. A page is its rows, each with its colour's digit first, and line breaks between.
+/// The log as text. A page is its rows, with line breaks between: a row is its colour's digit, then each letter followed
+/// by where the game put it, as the character $100 past its x.
 #[derive(Default)]
 struct Feed {
     pages: Vec<String>,
@@ -60,9 +61,11 @@ struct Feed {
     current: String,
     /// how many of the log's pages have been looked at
     seen: usize,
+    /// the game's own letters, once it has loaded them: 8 rows of pixels each, from code $20
+    font: Option<Vec<u8>>,
 }
 
-static FEED: Mutex<Feed> = Mutex::new(Feed { pages: Vec::new(), current: String::new(), seen: 0 });
+static FEED: Mutex<Feed> = Mutex::new(Feed { pages: Vec::new(), current: String::new(), seen: 0, font: None });
 
 impl Feed {
     fn take(&mut self, log: &TextLog) {
@@ -70,6 +73,9 @@ impl Feed {
         self.seen = log.added();
         self.pages.extend(log.last_pages(new).map(page_text));
         self.current = log.current_page().map(page_text).unwrap_or_default();
+        if self.font.is_none() {
+            self.font = log.font.as_ref().map(|f| f.bitmaps().to_vec());
+        }
     }
 
     /// How many pages there are, the one being printed, and those from number `from` on.
@@ -83,8 +89,12 @@ impl Feed {
 fn page_text(page: &[crate::textlog::Line]) -> String {
     let mut lines: Vec<_> = page.iter().collect();
     lines.sort_by_key(|l| l.y);
-    // the font is ASCII but for its last character
-    lines.iter().map(|l| format!("{}{}", l.colour % 10, l.text().trim_end().replace('\u{7F}', "\u{A9}"))).collect::<Vec<_>>().join("\n")
+    let row = |l: &crate::textlog::Line| {
+        let letters = l.glyphs.iter().filter(|g| (0x20..0x80).contains(&g.0));
+        let placed = letters.flat_map(|&(code, x)| [code as char, char::from_u32(0x100 + x as u32).unwrap()]);
+        std::iter::once((b'0' + l.colour % 10) as char).chain(placed).collect::<String>()
+    };
+    lines.into_iter().map(row).collect::<Vec<_>>().join("\n")
 }
 
 /// Once a frame, from the game's thread. It's kept up without a second screen too, as one can come while the game's stopped.
@@ -93,6 +103,11 @@ pub fn update(log: &TextLog, chosen: Option<bool>) {
         choose(chosen);
         FEED.lock().unwrap().take(log);
     }
+}
+
+/// The game's letters, once there are any.
+pub fn font() -> Option<Vec<u8>> {
+    FEED.lock().unwrap().font.clone()
 }
 
 pub fn since(from: usize) -> Vec<String> {
@@ -113,27 +128,39 @@ mod tests {
         }
     }
 
+    /// Rows as they go over, with the letters placed as `say` places them.
+    fn page(rows: &[&str]) -> String {
+        let row = |r: &&str| {
+            let placed = r[1..].chars().enumerate().flat_map(|(x, c)| [c, char::from_u32(0x100 + x as u32).unwrap()]);
+            r[..1].chars().chain(placed).collect::<String>()
+        };
+        rows.iter().map(row).collect::<Vec<_>>().join("\n")
+    }
+
     #[test]
     fn pages_go_over_once_and_the_one_being_printed_as_it_grows() {
         let (mut log, mut feed) = (TextLog::default(), Feed::default());
         say(&mut log, &[(2, "ONE:"), (1, "First.\x7F ")]);
         feed.take(&log);
-        assert_eq!(feed.since(0), ["0", "2ONE:\n1First.\u{A9}"]);
+        assert_eq!(feed.since(0), ["0".to_string(), page(&["2ONE:", "1First.\x7F "])]);
         log.feed(TextEvent::Clear);
         feed.take(&log);
         feed.take(&log);
-        assert_eq!(feed.since(0), ["1", "", "2ONE:\n1First.\u{A9}"]);
+        assert_eq!(feed.since(0), ["1".to_string(), String::new(), page(&["2ONE:", "1First.\x7F "])]);
         say(&mut log, &[(3, "Two")]);
         log.feed(TextEvent::Clear);
         // the same page again is left out of the log, and so here
         say(&mut log, &[(3, "Two")]);
         log.feed(TextEvent::Clear);
         feed.take(&log);
-        assert_eq!(feed.since(1), ["2", "", "3Two"]);
+        assert_eq!(feed.since(1), ["2".to_string(), String::new(), page(&["3Two"])]);
         assert_eq!(feed.since(2), ["2", ""]);
         // a screen connected later gets what the log still has
         let mut late = Feed::default();
+        assert!(late.font.is_none());
+        log.font = Some(crate::textlog::Font::for_tests(8));
         late.take(&log);
+        assert_eq!(late.font.as_ref().map(Vec::len), Some(96 * 8));
         assert_eq!(late.since(0).len(), 4);
     }
 
