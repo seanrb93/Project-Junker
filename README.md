@@ -96,6 +96,12 @@ A separate tool runs the original machine code and the translation side by side 
 
 Sound output isn't part of that comparison. The [working notes](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/docs/NOTES.md) explain how the game works and how the port was made.
 
+## Licence
+
+This project's own work is under the [MIT licence](LICENSE): anyone can use, change and share it, including commercially, as long as the licence notice stays with it. It comes with no warranty.
+
+The licence covers only what the project's author can license. It gives no rights to Snatcher itself, including its code, story, script, art and music, which belong to Konami. The libraries and the CRT filter keep their own licences.
+
 ## Credits and legal
 
 - Snatcher is the property of Konami. This is an unofficial project, not affiliated with or endorsed by Konami or Sega.
