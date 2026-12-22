@@ -44,7 +44,7 @@ Saves and settings are kept next to the game's copy of the disc image. On Androi
 - **Used commands dimmed,** so you can see what's left to try
 - **Optional subtitles** for voiced scenes, and **optional hints** given by Metal Gear or thought by Gillian
 
-Subtitles and hints are a separate download on the Releases page. Download the `.zip` and choose it in the game with **Load subtitles, hints**, on the settings' Game page (F1, or three fingers on a touchscreen). There's no need to unpack it, and it turns subtitles on too.
+Subtitles and hints are a separate download on the Releases page. Download the `.zip` before you first start the game, which asks for it after the disc image. There's no need to unpack it, and it turns subtitles on too. The game only asks once: to add them later, unpack the two `.tsv` files into the folder with the game's copy of the disc image, and turn subtitles on in the settings.
 
 On Android, controllers and the second-screen log haven't been tested on a real device.
 
