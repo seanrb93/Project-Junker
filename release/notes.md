@@ -20,7 +20,7 @@ The native port of Snatcher (Sega CD, USA) for Windows, Linux and Android.
 **Android:** install the APK, over the last version if you have it, start it, and choose your disc image when it asks: a `.chd`, or the `.cue` and `.bin` selected together. It's copied to `Android/data/io.github.snatcherport/files`.
 
 <!-- extras -->
-**Subtitles and hints:** unpack both `.tsv` files into the folder with the game's copy of the disc image: the program's own, or on Android the one above. Turn subtitles on in the settings (F1, Game page); hints appear in Metal Gear's menu.
+**Subtitles and hints:** download the `.zip`, and choose it in the game with **Load subtitles, hints** on the settings' Game page (F1, or three fingers on a touchscreen). There's no need to unpack it, and it turns subtitles on too. Hints appear in Metal Gear's menu.
 
 <!-- /extras -->
 ## Known limits

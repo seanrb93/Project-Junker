@@ -22,16 +22,17 @@ ANDROID (8.0 or newer)
   blaster, and a tap then fires.
   Touch with three fingers to pause, and for the dialogue log, fast-forward
   and settings.
-  For subtitles and hints, download their .zip, and choose it with "Load
-  subtitles, hints" on the settings' Game page.
 
 KEYS (controllers work too, on Android as well)
   Arrows  D-pad          Enter  Start         P    pause
   Z X C   A B C          Tab    fast-forward  L    dialogue log
   F1      settings       F11    fullscreen    Esc  leave fullscreen, quit
 
-Saves and settings are kept next to the game's copy of the disc image. Subtitles
-and hints need subtitles.tsv and hints.tsv there too; they aren't in this package.
+Saves and settings are kept next to the game's copy of the disc image.
+
+Subtitles and hints aren't in this package. Download their .zip, and choose it in
+the game with "Load subtitles, hints" on the settings' Game page. They're kept
+with the saves, as subtitles.tsv and hints.tsv.
 
 The program's licence is in LICENSE.txt, and those of the libraries it uses are
 in LICENSES.txt.

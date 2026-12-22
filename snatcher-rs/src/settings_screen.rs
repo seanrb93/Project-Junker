@@ -117,11 +117,7 @@ fn items(p: Page, filter: Filter, subtitles: bool, second: bool) -> Vec<Item> {
             if second {
                 v.push(Item::SecondScreen);
             }
-            // elsewhere they're easily put beside the disc image
-            if cfg!(any(target_os = "android", test)) {
-                v.push(Item::AddFiles);
-            }
-            v.push(Item::Subtitles);
+            v.extend([Item::AddFiles, Item::Subtitles]);
             if subtitles {
                 v.extend([Item::SubtitleSize, Item::SubtitleBox]);
             }

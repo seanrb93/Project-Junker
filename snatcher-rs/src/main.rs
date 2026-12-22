@@ -685,6 +685,16 @@ impl EmuHost {
     /// Subtitles or hints the player has just loaded: says so, and turns the subtitles on. The hints are read as they're
     /// asked for.
     fn take_extras(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        if snatcher::extras::asked() {
+            snatcher::extras::ask_with_dialog(self.cue.parent().unwrap_or(std::path::Path::new(".")));
+        }
+        // the dialog on Linux answers through SDL's events, which reading the controllers sees to if there's support for them
+        #[cfg(target_os = "linux")]
+        if self.pads.is_none() {
+            // SAFETY: from the thread that asks
+            unsafe { sdl3_sys::everything::SDL_PumpEvents() };
+        }
         let text = match snatcher::extras::answer() {
             None => return,
             Some(Err(e)) => e,
@@ -1923,6 +1933,8 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
+            // a key that was already down as the window got the focus, such as the Enter that closed a file dialog
+            WindowEvent::KeyboardInput { event, is_synthetic: true, .. } if event.state == ElementState::Pressed => {}
             WindowEvent::KeyboardInput { event, .. } => {
                 // Android's Back is the right button: it backs out, as Cancel does
                 #[cfg(target_os = "android")]
@@ -1962,7 +1974,9 @@ impl ApplicationHandler for App {
                     }
                     let nav = nav_bit(k);
                     if event.state == ElementState::Pressed {
-                        self.shared.nav_keys.fetch_or(nav, Ordering::Relaxed);
+                        if !event.repeat {
+                            self.shared.nav_keys.fetch_or(nav, Ordering::Relaxed);
+                        }
                     } else {
                         self.shared.nav_keys.fetch_and(!nav, Ordering::Relaxed);
                     }

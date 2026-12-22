@@ -20,14 +20,12 @@ import android.view.WindowManager;
 import org.libsdl.app.SDL;
 import org.libsdl.app.SDLControllerManager;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.zip.ZipInputStream;
 
 /**
  * The game's NativeActivity, plus SDL's controller support. SDL learns about controllers from Java: its Java side
@@ -170,20 +168,8 @@ public class SnatcherActivity extends NativeActivity {
                     if (file == null) {
                         continue;
                     }
-                    if (file.length < 2 || file[0] != 'P' || file[1] != 'K') {
-                        files.add(file);
-                        total += file.length;
-                        continue;
-                    }
-                    ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(file));
-                    while (total <= 4 * MOST && zip.getNextEntry() != null) {
-                        byte[] inside = read(zip);
-                        if (inside == null) {
-                            break;
-                        }
-                        files.add(inside);
-                        total += inside.length;
-                    }
+                    files.add(file);
+                    total += file.length;
                 }
             }
         } catch (Exception e) {
