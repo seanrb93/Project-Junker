@@ -1,22 +1,48 @@
-//! Borders round the picture, from pictures in the `borders` folder next to the `.cue` (`FOLDER`). None are included: the blueprint's come from your own
-//! disc (`examples/scene_decode.rs --borders` writes them), the others you supply.
+//! Borders round the picture, made from the player's own disc: none of their art is included.
 //!
-//! 1, blueprint: `blueprint.png`, the Snatcher blueprint (`DATA_D1.BIN`, scene 11), fills the bars at the game's
-//! own pixel size. The left bar shows the sheet's left edge with `blueprint_logo.png`, the chrome SNATCHER logo
-//! (`DATA_D0.BIN`, scene 0, plane A, off its black banner), reading up it, outlined in the blueprint's own ink; the
-//! right bar shows the Snatcher drawn on the sheet, its skull a third of the way in.
+//! 1, blueprint: the Snatcher blueprint (`DATA_D1.BIN`, scene 11) fills the bars at the game's own pixel size. The
+//! left bar shows the sheet's left edge with the chrome SNATCHER logo (`DATA_D0.BIN`, scene 0, plane A, off its black
+//! banner) reading up it, outlined in the blueprint's own ink; the right bar shows the Snatcher drawn on the sheet, its
+//! skull a third of the way in.
 
 use crate::disc::Disc;
 use crate::picture::Rect;
 use crate::scenes;
+use crate::settings::Border;
 
 /// The blueprint's darkest ink, for the logo's outline.
 const INK: u32 = crate::hw::vdp_render::cram_rgb(0x0600, 0);
 
-/// The folder next to the `.cue` the pictures are in.
-pub const FOLDER: &str = "borders";
-pub const BLUEPRINT_FILE: &str = "blueprint.png";
-pub const BLUEPRINT_LOGO_FILE: &str = "blueprint_logo.png";
+/// Width, height, 0xAARRGGBB.
+type Image = (usize, usize, Vec<u32>);
+
+/// A border's pictures.
+pub enum Art {
+    Blueprint(Blueprint),
+    Pair(Pair),
+}
+
+impl Art {
+    /// `border`'s pictures, decoded from the disc. None for `Off`, or if the disc doesn't have them.
+    pub fn from_disc(disc: &Disc, border: Border) -> Option<Art> {
+        Some(match border {
+            Border::Off => return None,
+            Border::Blueprint => Art::Blueprint(blueprint(disc)?),
+            Border::Jamie => Art::Pair(jamie(disc)?),
+            Border::Mika => Art::Pair(mika(disc)?),
+            Border::Katrina => Art::Pair(katrina(disc)?),
+            Border::MetalGear => Art::Pair(metal_gear(disc)?),
+        })
+    }
+
+    /// Fills the bars round the picture at `r`.
+    pub fn draw(&self, buf: &mut [u32], dw: usize, dh: usize, r: Rect) {
+        match self {
+            Art::Blueprint(art) => draw_blueprint(buf, dw, dh, r, art),
+            Art::Pair(art) => draw_pair(buf, dw, dh, r, art),
+        }
+    }
+}
 
 pub struct Blueprint {
     /// the sheet, 0xAARRGGBB
@@ -28,22 +54,15 @@ pub struct Blueprint {
 /// Where across the sheet the blueprint's Snatcher's skull is.
 const SKULL: f32 = 0.5;
 
-/// The blueprint border's pictures from `dir`.
-pub fn blueprint(dir: &std::path::Path) -> Option<Blueprint> {
-    let sheet = read_png(&dir.join(BLUEPRINT_FILE))?;
-    let logo = read_png(&dir.join(BLUEPRINT_LOGO_FILE)).and_then(|l| crop_drawn(&l))?;
-    Some(Blueprint { sheet, logo: outlined(&turn_up(&logo), INK) })
-}
-
-/// The blueprint border's pictures decoded from the disc, for writing out: the sheet, 256 x 224, and the logo off its
-/// banner.
-pub fn blueprint_from_disc(disc: &Disc) -> Option<(Image, Image)> {
+/// The sheet, 256 x 224, and the logo off its banner.
+fn blueprint(disc: &Disc) -> Option<Blueprint> {
     let sheet_file = disc.read_file("DATA_D1.BIN")?;
     let all = scenes::layers(&sheet_file, 11, false)?.into_iter().nth(4)?;
     let sheet = (256, 224, all.get(..256 * 224)?.iter().map(|p| 0xFF00_0000 | p).collect());
     let logo_file = disc.read_file("DATA_D0.BIN")?;
     let plane_a = scenes::layers(&logo_file, 0, false)?.into_iter().nth(1)?;
-    Some((sheet, off_banner(&plane_a, 256, 256)?))
+    let logo = off_banner(&plane_a, 256, 256)?;
+    Some(Blueprint { sheet, logo: outlined(&turn_up(&logo), INK) })
 }
 
 /// The logo off its banner: the black that reaches the edge of the plane goes, as does anything not drawn; cropped.
@@ -102,18 +121,8 @@ fn outlined(img: &Image, ink: u32) -> Image {
     (lw, lh, out)
 }
 
-/// Writes `img` (0xAARRGGBB) as an RGBA PNG.
-pub fn write_png(path: &std::path::Path, img: &Image) -> std::io::Result<()> {
-    let (w, h, px) = img;
-    let mut e = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), *w as u32, *h as u32);
-    e.set_color(png::ColorType::Rgba);
-    e.set_depth(png::BitDepth::Eight);
-    let data: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect();
-    e.write_header().and_then(|mut wr| wr.write_image_data(&data)).map_err(std::io::Error::other)
-}
-
 /// Fills the bars round the picture at `r` with the blueprint border.
-pub fn draw(buf: &mut [u32], dw: usize, dh: usize, r: Rect, art: &Blueprint) {
+fn draw_blueprint(buf: &mut [u32], dw: usize, dh: usize, r: Rect, art: &Blueprint) {
     if buf.len() < dw * dh || r.w == 0 || r.h == 0 {
         return;
     }
@@ -173,91 +182,6 @@ fn blit(buf: &mut [u32], dw: usize, dh: usize, img: &(usize, usize, Vec<u32>), x
     }
 }
 
-/// Cover art: pictures you supply, as nothing like them is on the disc: `cover.png`, a
-/// painting at least as tall as it is wide, and `logo.png`, a logo on transparency. The painting fills the bars
-/// at the window's height, the left bar centred on a point `COVER_FOCUS` of the way across it (where the box art's
-/// detective stands), the right bar its right edge; the logo reads up the right bar. They're smoothly scaled, being
-/// paintings rather than pixel art, and the bars darken softly where they meet the picture.
-pub struct Cover {
-    art: Image,
-    logo: Option<Image>,
-    /// where across the painting the left bar is centred, 0 to 1
-    left: f32,
-    /// and the right bar, or None for the painting's right edge
-    right: Option<f32>,
-    /// how much larger than the window's height
-    zoom: f32,
-    /// where down the painting the window's middle falls, 0 to 1
-    down: f32,
-}
-
-/// Width, height, 0xAARRGGBB.
-type Image = (usize, usize, Vec<u32>);
-
-pub const COVER_FILE: &str = "cover.png";
-pub const LOGO_FILE: &str = "logo.png";
-pub const CHARACTERS_FILE: &str = "characters.png";
-
-/// The cover art border's pictures from `dir`; None without the painting.
-pub fn cover(dir: &std::path::Path) -> Option<Cover> {
-    let art = read_png(&dir.join(COVER_FILE))?;
-    let logo = read_png(&dir.join(LOGO_FILE)).and_then(|l| crop_drawn(&l)).map(|l| turn_up(&l));
-    // the box art's detective stands 43% of the way across
-    Some(Cover { art, logo, left: 0.43, right: None, zoom: 1.0, down: 0.5 })
-}
-
-/// Characters: `characters.png`, a wide painting of the cast on white. A quarter larger than the window's height,
-/// centred on the figures, 48% of the way down: the left bar shows whoever stands 40% of the way across (in the
-/// character art, the one aiming at you), the right bar whoever stands at 54.7% (the detective).
-pub fn characters(dir: &std::path::Path) -> Option<Cover> {
-    let art = read_png(&dir.join(CHARACTERS_FILE))?;
-    Some(Cover { art, logo: None, left: 0.40, right: Some(0.547), zoom: 1.25, down: 0.48 })
-}
-
-/// 7, a poster: `poster.png`, a painting you supply, at the window's height; the left bar shows what's 26% of the way
-/// across it, the right bar what's at 51% (in the red Neo Kobe street poster, the SNATCHER sign, and the detective,
-/// with his robot beside him where the bar is wide enough).
-pub const POSTER_FILE: &str = "poster.png";
-
-/// Border 7's painting from `dir`.
-pub fn poster(dir: &std::path::Path) -> Option<Cover> {
-    let art = read_png(&dir.join(POSTER_FILE))?;
-    Some(Cover { art, logo: None, left: 0.26, right: Some(0.51), zoom: 1.0, down: 0.5 })
-}
-
-/// A PNG of any kind as 0xAARRGGBB.
-pub fn read_png(path: &std::path::Path) -> Option<Image> {
-    let mut d = png::Decoder::new(std::fs::File::open(path).ok()?);
-    d.set_transformations(png::Transformations::normalize_to_color8());
-    let mut r = d.read_info().ok()?;
-    let mut buf = vec![0; r.output_buffer_size()];
-    let info = r.next_frame(&mut buf).ok()?;
-    let (w, h) = (info.width as usize, info.height as usize);
-    let n = match info.color_type {
-        png::ColorType::Grayscale => 1,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgb => 3,
-        png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => return None,
-    };
-    let px = (0..h)
-        .flat_map(|y| {
-            let row = &buf[y * info.line_size..];
-            (0..w).map(move |x| {
-                let p = &row[x * n..x * n + n];
-                let (r, g, b, a) = match n {
-                    1 => (p[0], p[0], p[0], 255),
-                    2 => (p[0], p[0], p[0], p[1]),
-                    3 => (p[0], p[1], p[2], 255),
-                    _ => (p[0], p[1], p[2], p[3]),
-                };
-                (a as u32) << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32
-            })
-        })
-        .collect();
-    Some((w, h, px))
-}
-
 /// What's drawn of `img` (not clear), cropped to it.
 fn crop_drawn(img: &Image) -> Option<Image> {
     let (w, h, px) = img;
@@ -280,102 +204,10 @@ fn turn_up(img: &Image) -> Image {
     (*h, *w, out)
 }
 
-/// `img` at (u, v) in its own pixels, blending the four nearest.
-fn sample(img: &Image, u: f32, v: f32) -> u32 {
-    let (w, h, px) = img;
-    let (u, v) = (u.clamp(0.0, (*w - 1) as f32), v.clamp(0.0, (*h - 1) as f32));
-    let (x0, y0) = (u as usize, v as usize);
-    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let (fx, fy) = (u - x0 as f32, v - y0 as f32);
-    let mut out = 0u32;
-    for shift in [24, 16, 8, 0] {
-        let c = |x: usize, y: usize| ((px[y * w + x] >> shift) & 255) as f32;
-        let top = c(x0, y0) * (1.0 - fx) + c(x1, y0) * fx;
-        let bottom = c(x0, y1) * (1.0 - fx) + c(x1, y1) * fx;
-        out |= ((top * (1.0 - fy) + bottom * fy).round() as u32).min(255) << shift;
-    }
-    out
-}
-
-fn blend(under: u32, over: u32) -> u32 {
-    let a = (over >> 24) as f32 / 255.0;
-    let mix = |s: u32| (((over >> s) & 255) as f32 * a + ((under >> s) & 255) as f32 * (1.0 - a)).round() as u32;
-    mix(16) << 16 | mix(8) << 8 | mix(0)
-}
-
-/// Fills the bars round the picture at `r` with the cover art border.
-pub fn draw_cover(buf: &mut [u32], dw: usize, dh: usize, r: Rect, art: &Cover) {
-    if buf.len() < dw * dh || r.w == 0 || r.h == 0 {
-        return;
-    }
-    let (aw, ah, _) = art.art;
-    // the painting at the window's height (or wide enough for the bars, if it's squat)
-    let right = r.x + r.w;
-    // wide enough that the two bars show different parts of it
-    let k = (dh as f32 * art.zoom / ah as f32).max((r.x + dw - right) as f32 / aw as f32);
-    let shown_w = aw as f32 * k;
-    let bar = (dw - right) as f32;
-    let right_from = match art.right {
-        Some(f) => (shown_w * f - bar / 2.0).clamp(0.0, (shown_w - bar).max(0.0)),
-        None => shown_w - bar,
-    };
-    // with the right bar at the edge, the left keeps clear of it
-    let left_limit = if art.right.is_none() { right_from - r.x as f32 } else { shown_w - r.x as f32 };
-    let mut left_from = (shown_w * art.left - r.x as f32 / 2.0).clamp(0.0, left_limit.max(0.0));
-    let mut right_from = right_from;
-    // two centred bars wide enough to overlap: moved apart, so nothing shows twice
-    let overlap = left_from + r.x as f32 - right_from;
-    if art.right.is_some() && overlap > 0.0 {
-        left_from = (left_from - overlap / 2.0).max(0.0);
-        right_from = (left_from + r.x as f32).min((shown_w - bar).max(0.0));
-    }
-    let top = (ah as f32 * k * art.down - dh as f32 / 2.0).clamp(0.0, (ah as f32 * k - dh as f32).max(0.0));
-    let fade = (40.0 * dh as f32 / 1080.0).max(1.0);
-    for y in 0..dh {
-        let v = (y as f32 + top) / k;
-        let inside_rows = (r.y..r.y + r.h).contains(&y);
-        for x in 0..dw {
-            if inside_rows && (r.x..right).contains(&x) {
-                continue;
-            }
-            let (u, edge) = if x < r.x {
-                ((left_from + x as f32) / k, (r.x - x) as f32)
-            } else if x >= right {
-                ((right_from + (x - right) as f32) / k, (x - right + 1) as f32)
-            } else {
-                // above or below the picture: the painting's middle
-                ((shown_w / 2.0 - r.w as f32 / 2.0 + (x - r.x) as f32) / k, f32::MAX)
-            };
-            let p = sample(&art.art, u, v) & 0xFF_FFFF;
-            // darker towards the picture
-            let d = (1.0 - edge / fade).max(0.0) * 0.63;
-            buf[y * dw + x] = blend(p, ((d * 255.0) as u32) << 24);
-        }
-    }
-    // the logo up the right bar, centred
-    let Some(logo) = &art.logo else { return };
-    let bar = dw - right;
-    if bar < 24 {
-        return;
-    }
-    let s = (bar as f32 * 0.62 / logo.0 as f32).min(dh as f32 * 0.8 / logo.1 as f32);
-    let (pw, ph) = ((logo.0 as f32 * s) as usize, (logo.1 as f32 * s) as usize);
-    let (ox, oy) = (right + (bar - pw) / 2, (dh - ph) / 2);
-    for y in 0..ph {
-        for x in 0..pw {
-            let p = sample(logo, (x as f32 + 0.5) / s - 0.5, (y as f32 + 0.5) / s - 0.5);
-            if p >> 24 != 0 {
-                let i = (oy + y) * dw + ox + x;
-                buf[i] = blend(buf[i], p);
-            }
-        }
-    }
-}
-
-/// 4, the intro's car: `street.png`, the Neo Kobe skyline under the intro's cast list (`DATA_D0.BIN`, scene 2), fills
-/// both bars, as large as fills the window's height; over it, framed in black, `jamie.png`, her close-up
-/// in the fur coat (scene 13, the first of its sprites), on the left, and `gillian.png`, his (scene 13, plane A), on the
-/// right, at the game's own pixel size, each as wide as its bar allows, centred on the face.
+/// 2, the intro's car: the Neo Kobe skyline under the intro's cast list (`DATA_D0.BIN`, scene 2) fills both bars, as
+/// large as fills the window's height; over it, framed in black, Jamie's close-up in the fur coat (scene 13, the first
+/// of its sprites) on the left, and Gillian's (scene 13, plane A) on the right, at the game's own pixel size, each as
+/// wide as its bar allows, centred on the face.
 pub struct Pair {
     back: Image,
     left: Image,
@@ -390,21 +222,13 @@ pub struct Pair {
     left_until: Option<f32>,
 }
 
-pub const STREET_FILE: &str = "street.png";
 /// Where in `DATA_D0.BIN` the skyline's 64 colours are.
 const SKYLINE_COLOURS: usize = 0x36F60;
-pub const JAMIE_FILE: &str = "jamie.png";
-pub const GILLIAN_FILE: &str = "gillian.png";
 /// Where across each close-up its face is.
 const FACES: (f32, f32) = (0.58, 0.66);
 
-/// Border 4's pictures from `dir`.
-pub fn jamie(dir: &std::path::Path) -> Option<Pair> {
-    Some(Pair { back: read_png(&dir.join(STREET_FILE))?, left: read_png(&dir.join(JAMIE_FILE))?, right: Some(read_png(&dir.join(GILLIAN_FILE))?), faces: FACES, back_right: None, left_until: None })
-}
-
-/// Border 4's pictures decoded from the disc, for writing out: the skyline, Jamie, Gillian.
-pub fn jamie_from_disc(disc: &Disc) -> Option<(Image, Image, Image)> {
+/// Border 2's pictures.
+fn jamie(disc: &Disc) -> Option<Pair> {
     let data = disc.read_file("DATA_D0.BIN")?;
     // the skyline: scene 2's planes, 32 cells across and 64 down, A over B, as the screen shows them (no scroll). Its
     // script loads only the first half of its 64 colours; the game has them all by the time the city shows
@@ -424,54 +248,39 @@ pub fn jamie_from_disc(disc: &Disc) -> Option<(Image, Image, Image)> {
     let h = px.len() / w;
     let jamie = crop_drawn(&(80.min(w), h, (0..h).flat_map(|y| px[y * w..y * w + 80.min(w)].iter().copied()).collect()))?;
     let gillian = crop_drawn(&(256, 256, car[1].clone()))?;
-    Some((street, jamie, gillian))
+    Some(Pair { back: street, left: jamie, right: Some(gillian), faces: FACES, back_right: None, left_until: None })
 }
 
-/// 5, Mika: `mika_booth.png`, Junker HQ's reception with her in the booth (`DATA_H00.BIN`, scene 0, its sprites
-/// included), fills both bars as border 4's skyline does, the doorway in the left bar and, in the right, the booth
-/// with her in it in the middle of the bar; `mika.png`, her close-up there (scene 1, plane B), is framed on the left,
-/// centred on her.
-pub const MIKA_FILE: &str = "mika.png";
-pub const MIKA_BOOTH_FILE: &str = "mika_booth.png";
+/// 3, Mika: Junker HQ's reception with her in the booth (`DATA_H00.BIN`, scene 0, its sprites included) fills both bars
+/// as border 2's skyline does, the doorway in the left bar and, in the right, the booth with her in it in the middle of
+/// the bar; her close-up there (scene 1, plane B) is framed on the left, centred on her.
 /// Where across the booth scene she sits.
 const MIKA_IN_BOOTH: f32 = 0.69;
 
-/// Border 5's pictures from `dir`.
-pub fn mika(dir: &std::path::Path) -> Option<Pair> {
-    Some(Pair { back: read_png(&dir.join(MIKA_BOOTH_FILE))?, left: read_png(&dir.join(MIKA_FILE))?, right: None, faces: (0.47, 0.0), back_right: Some(MIKA_IN_BOOTH), left_until: None })
-}
-
-/// Border 5's pictures decoded from the disc, for writing out: the close-up and the booth, each the window's part of
-/// its scene.
-pub fn mika_from_disc(disc: &Disc) -> Option<(Image, Image)> {
+/// Border 3's pictures, each the window's part of its scene.
+fn mika(disc: &Disc) -> Option<Pair> {
     let data = disc.read_file("DATA_H00.BIN")?;
     let window = |n: usize, layer: usize| -> Option<Image> {
         let px = scenes::layers(&data, n, false)?.into_iter().nth(layer)?;
         let (x0, y0, w, h) = scenes::WINDOW;
         Some((w, h, (y0..y0 + h).flat_map(|y| px[y * 256 + x0..y * 256 + x0 + w].iter().map(|p| 0xFF00_0000 | p)).collect()))
     };
-    Some((window(1, 0)?, window(0, 4)?))
+    Some(Pair { back: window(0, 4)?, left: window(1, 0)?, right: None, faces: (0.47, 0.0), back_right: Some(MIKA_IN_BOOTH), left_until: None })
 }
 
-/// 6, Katrina: `katrina_room.png`, the Seed house's room with her standing in it (`DATA_G0.BIN`, scene 4), fills both
-/// bars as border 5's reception does, her in the middle of the right bar; `katrina.png`, her talking portrait there
-/// (scene 15, the sprites it draws under the picture, in the colours it gives them there), is framed on the left.
-pub const KATRINA_FILE: &str = "katrina.png";
-pub const KATRINA_ROOM_FILE: &str = "katrina_room.png";
+/// 4, Katrina: the Seed house's room with her standing in it (`DATA_G0.BIN`, scene 4) fills both bars as border 3's
+/// reception does, her in the middle of the right bar; her talking portrait there (scene 15, the sprites it draws under
+/// the picture, in the colours it gives them there) is framed on the left.
 /// Where across the room she stands.
 const KATRINA_IN_ROOM: f32 = 0.5;
 /// Where a talking portrait is drawn, under the picture: x, y, width, height.
 const PORTRAIT: (usize, usize, usize, usize) = (96, 149, 64, 64);
 
-/// Border 6's pictures from `dir`.
-pub fn katrina(dir: &std::path::Path) -> Option<Pair> {
-    Some(Pair { back: read_png(&dir.join(KATRINA_ROOM_FILE))?, left: read_png(&dir.join(KATRINA_FILE))?, right: None, faces: (0.54, 0.0), back_right: Some(KATRINA_IN_ROOM), left_until: None })
-}
-
-/// Border 6's pictures decoded from the disc, for writing out: the portrait and the room.
-pub fn katrina_from_disc(disc: &Disc) -> Option<(Image, Image)> {
+/// Border 4's pictures.
+fn katrina(disc: &Disc) -> Option<Pair> {
     let data = disc.read_file("DATA_G0.BIN")?;
-    Some((portrait(&data, 15)?, window_part(&data, 4, 0, scenes::WINDOW.2)?))
+    let room = window_part(&data, 4, 0, scenes::WINDOW.2)?;
+    Some(Pair { back: room, left: portrait(&data, 15)?, right: None, faces: (0.54, 0.0), back_right: Some(KATRINA_IN_ROOM), left_until: None })
 }
 
 /// Columns `from..to` of scene `n`'s picture window, everything it draws.
@@ -494,31 +303,25 @@ fn portrait(data: &[u8], n: usize) -> Option<Image> {
     Some((pw, ph, (py..py + ph).flat_map(|y| spr[y * 256 + px..y * 256 + px + pw].iter().map(|p| 0xFF00_0000 | p)).collect()))
 }
 
-/// 8, Metal Gear Mk-II: `metal_gear_corridor.png`, him walking down a corridor (`DATA_H07.BIN`, scene 0, the part of
-/// the window it draws), fills both bars as border 5's reception does, him in the middle of the right bar and the
-/// left bar stopping short of him (on a wide window, the corridor enlarged until it does);
-/// `metal_gear.png`, his talking portrait (`DATA_A0.BIN`, scene 17), is framed on the left.
-pub const METAL_GEAR_FILE: &str = "metal_gear.png";
-pub const METAL_GEAR_CORRIDOR_FILE: &str = "metal_gear_corridor.png";
+/// 5, Metal Gear Mk-II: him walking down a corridor (`DATA_H07.BIN`, scene 0, the part of the window it draws) fills
+/// both bars as border 3's reception does, him in the middle of the right bar and the left bar stopping short of him
+/// (on a wide window, the corridor enlarged until it does); his talking portrait (`DATA_A0.BIN`, scene 17) is framed on
+/// the left.
 /// The columns of the window the corridor is drawn in.
 const CORRIDOR: (usize, usize) = (32, 160);
 /// Where across the corridor he walks, and where he begins.
 const METAL_GEAR_IN_CORRIDOR: f32 = 0.47;
 const METAL_GEAR_FROM: f32 = 0.25;
 
-/// Border 8's pictures from `dir`.
-pub fn metal_gear(dir: &std::path::Path) -> Option<Pair> {
-    Some(Pair { back: read_png(&dir.join(METAL_GEAR_CORRIDOR_FILE))?, left: read_png(&dir.join(METAL_GEAR_FILE))?, right: None, faces: (0.5, 0.0), back_right: Some(METAL_GEAR_IN_CORRIDOR), left_until: Some(METAL_GEAR_FROM) })
-}
-
-/// Border 8's pictures decoded from the disc, for writing out: the portrait and the corridor.
-pub fn metal_gear_from_disc(disc: &Disc) -> Option<(Image, Image)> {
+/// Border 5's pictures.
+fn metal_gear(disc: &Disc) -> Option<Pair> {
     let corridor = window_part(&disc.read_file("DATA_H07.BIN")?, 0, CORRIDOR.0, CORRIDOR.1)?;
-    Some((portrait(&disc.read_file("DATA_A0.BIN")?, 17)?, corridor))
+    let left = portrait(&disc.read_file("DATA_A0.BIN")?, 17)?;
+    Some(Pair { back: corridor, left, right: None, faces: (0.5, 0.0), back_right: Some(METAL_GEAR_IN_CORRIDOR), left_until: Some(METAL_GEAR_FROM) })
 }
 
-/// Fills the bars round the picture at `r` with border 4, 5, 6 or 8.
-pub fn draw_pair(buf: &mut [u32], dw: usize, dh: usize, r: Rect, art: &Pair) {
+/// Fills the bars round the picture at `r` with any border but the first.
+fn draw_pair(buf: &mut [u32], dw: usize, dh: usize, r: Rect, art: &Pair) {
     if buf.len() < dw * dh || r.w == 0 || r.h == 0 || [Some(&art.back), Some(&art.left), art.right.as_ref()].iter().flatten().any(|i| i.0 == 0 || i.1 == 0) {
         return;
     }
@@ -627,7 +430,7 @@ mod pair_tests {
 }
 
 #[cfg(test)]
-mod cover_tests {
+mod logo_tests {
     use super::*;
 
     #[test]
@@ -643,27 +446,6 @@ mod cover_tests {
         // the right end at the top
         assert_eq!(t.2[0], 0xFF00_0002);
         assert_eq!(t.2[3], 0xFF00_0001);
-    }
-
-    #[test]
-    fn sampling_blends_neighbours() {
-        let img = (2, 1, vec![0xFF00_0000, 0xFF00_00FF]);
-        assert_eq!(sample(&img, 0.5, 0.0) & 0xFF, 128);
-        assert_eq!(blend(0x0000_0000, 0x8000_00FF) & 0xFF, 128);
-    }
-
-    #[test]
-    fn the_cover_fills_the_bars_and_leaves_the_picture() {
-        let art = Cover { art: (100, 140, vec![0xFF40_4040; 100 * 140]), logo: Some((20, 60, vec![0xFFFF_0000; 1200])), left: 0.43, right: None, zoom: 1.0, down: 0.5 };
-        let (dw, dh) = (1920, 1080);
-        let r = crate::picture::layout(crate::settings::Scale::Fit, dw, dh);
-        let mut buf = vec![0x0012_3456; dw * dh];
-        draw_cover(&mut buf, dw, dh, r, &art);
-        assert!((0..dh).all(|y| buf[y * dw + r.x..y * dw + r.x + r.w].iter().all(|&p| p == 0x0012_3456)));
-        assert_eq!(buf[0], 0x0040_4040);
-        // darker next to the picture
-        assert!(buf[dh / 2 * dw + r.x - 1] & 0xFF < 0x40);
-        assert!(buf.chunks(dw).any(|row| row[r.x + r.w..].contains(&0x00FF_0000)));
     }
 }
 
@@ -700,22 +482,12 @@ mod tests {
     }
 
     #[test]
-    fn pictures_go_out_and_come_back() {
-        let dir = std::env::temp_dir().join(format!("snatcher_png_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let img = (3, 2, vec![0xFF11_2233, 0x0000_0000, 0x8044_5566, 0xFFFF_FFFF, 0xFF00_0000, 0x7F01_0203]);
-        write_png(&dir.join("t.png"), &img).unwrap();
-        assert_eq!(read_png(&dir.join("t.png")).unwrap(), img);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn the_bars_fill_from_the_sheet_and_leave_the_picture() {
         let a = art();
         let (dw, dh) = (1920, 1080);
         let r = crate::picture::layout(crate::settings::Scale::Fit, dw, dh);
         let mut buf = vec![0x0012_3456; dw * dh];
-        draw(&mut buf, dw, dh, r, &a);
+        draw_blueprint(&mut buf, dw, dh, r, &a);
         assert!((0..dh).all(|y| buf[y * dw + r.x..y * dw + r.x + r.w].iter().all(|&p| p == 0x0012_3456)));
         // the sheet's left half on the left, its right half on the right
         assert_eq!(buf[dw - 1], 0x0022_2222);

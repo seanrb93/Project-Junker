@@ -8,7 +8,7 @@
 *.sav
 *.brm
 
-# The folder the game is played from: the exe, your disc, saves, settings, subtitles, hints and borders
+# The folder the game is played from: the exe, your disc, saves, settings, subtitles and hints
 /game/
 
 # Working data: extracted disc files, listings of the game's code, RAM dumps, captures

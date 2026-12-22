@@ -1476,16 +1476,10 @@ struct App {
     border_buffer: Vec<u32>,
     border_size: (usize, usize, picture::Rect, snatcher::settings::Border),
     border_new: bool,
-    /// the disc, for the border's art, and that art once decoded
+    /// the disc, for the border's art, opened once it's wanted; and the art last wanted, None if the disc wouldn't give it
     cue: PathBuf,
-    blueprint: Option<Option<snatcher::borders::Blueprint>>,
-    cover: Option<Option<snatcher::borders::Cover>>,
-    characters: Option<Option<snatcher::borders::Cover>>,
-    jamie: Option<Option<snatcher::borders::Pair>>,
-    mika: Option<Option<snatcher::borders::Pair>>,
-    katrina: Option<Option<snatcher::borders::Pair>>,
-    poster: Option<Option<snatcher::borders::Cover>>,
-    metal_gear: Option<Option<snatcher::borders::Pair>>,
+    border_disc: Option<Disc>,
+    border_art: Option<(snatcher::settings::Border, Option<snatcher::borders::Art>)>,
     told_crt_error: bool,
 }
 
@@ -1693,82 +1687,28 @@ impl App {
         };
         let (dw_u, dh_u) = (dw.get() as usize, dh.get() as usize);
         let around = picture::layout(scale, dw_u, dh_u);
-        let mut bordered = style != snatcher::settings::Border::Off && (around.w < dw_u || around.h < dh_u);
+        let bordered = style != snatcher::settings::Border::Off && (around.w < dw_u || around.h < dh_u);
         if bordered && self.border_size != (dw_u, dh_u, around, style) {
-            // the art is read the first time it's wanted; without it, the bars stay black
-            let cue = &self.cue;
+            if self.border_art.as_ref().is_none_or(|a| a.0 != style) {
+                if self.border_disc.is_none() {
+                    self.border_disc = Disc::open(&self.cue).ok();
+                }
+                self.border_art = Some((style, self.border_disc.as_ref().and_then(|d| snatcher::borders::Art::from_disc(d, style))));
+            }
             self.border_buffer.clear();
             self.border_buffer.resize(dw_u * dh_u, 0);
-            match style {
-                snatcher::settings::Border::Blueprint => {
-                    let art = self.blueprint.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::blueprint(&d)));
-                    if let Some(art) = art {
-                        snatcher::borders::draw(&mut self.border_buffer, dw_u, dh_u, around, art);
-                    }
-                }
-                snatcher::settings::Border::Cover => {
-                    let art = self.cover.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::cover(&d)));
-                    if let Some(art) = art {
-                        snatcher::borders::draw_cover(&mut self.border_buffer, dw_u, dh_u, around, art);
-                    }
-                }
-                snatcher::settings::Border::Characters => {
-                    let art = self.characters.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::characters(&d)));
-                    if let Some(art) = art {
-                        snatcher::borders::draw_cover(&mut self.border_buffer, dw_u, dh_u, around, art);
-                    }
-                }
-                snatcher::settings::Border::Jamie => {
-                    let art = self.jamie.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::jamie(&d)));
-                    if let Some(art) = art {
-                        snatcher::borders::draw_pair(&mut self.border_buffer, dw_u, dh_u, around, art);
-                    }
-                }
-                snatcher::settings::Border::Mika => {
-                    let art = self.mika.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::mika(&d)));
-                    if let Some(art) = art {
-                        snatcher::borders::draw_pair(&mut self.border_buffer, dw_u, dh_u, around, art);
-                    }
-                }
-                snatcher::settings::Border::Katrina => {
-                    let art = self.katrina.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::katrina(&d)));
-                    if let Some(art) = art {
-                        snatcher::borders::draw_pair(&mut self.border_buffer, dw_u, dh_u, around, art);
-                    }
-                }
-                snatcher::settings::Border::Poster => {
-                    let art = self.poster.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::poster(&d)));
-                    if let Some(art) = art {
-                        snatcher::borders::draw_cover(&mut self.border_buffer, dw_u, dh_u, around, art);
-                    }
-                }
-                snatcher::settings::Border::MetalGear => {
-                    let art = self.metal_gear.get_or_insert_with(|| cue.parent().map(|d| d.join(snatcher::borders::FOLDER)).and_then(|d| snatcher::borders::metal_gear(&d)));
-                    if let Some(art) = art {
-                        snatcher::borders::draw_pair(&mut self.border_buffer, dw_u, dh_u, around, art);
-                    }
-                }
-                snatcher::settings::Border::Off => {}
+            if let Some((_, Some(art))) = &self.border_art {
+                art.draw(&mut self.border_buffer, dw_u, dh_u, around);
             }
             self.border_size = (dw_u, dh_u, around, style);
             self.border_new = true;
         }
-        bordered &= match style {
-            snatcher::settings::Border::Blueprint => self.blueprint.as_ref().is_some_and(|a| a.is_some()),
-            snatcher::settings::Border::Cover => self.cover.as_ref().is_some_and(|a| a.is_some()),
-            snatcher::settings::Border::Characters => self.characters.as_ref().is_some_and(|a| a.is_some()),
-            snatcher::settings::Border::Jamie => self.jamie.as_ref().is_some_and(|a| a.is_some()),
-            snatcher::settings::Border::Mika => self.mika.as_ref().is_some_and(|a| a.is_some()),
-            snatcher::settings::Border::Katrina => self.katrina.as_ref().is_some_and(|a| a.is_some()),
-            snatcher::settings::Border::Poster => self.poster.as_ref().is_some_and(|a| a.is_some()),
-            snatcher::settings::Border::MetalGear => self.metal_gear.as_ref().is_some_and(|a| a.is_some()),
-            snatcher::settings::Border::Off => false,
-        };
         if let Some(gl) = &mut self.gl {
             let r = picture::layout(scale, dw_u, dh_u);
             gl.cable = cable.shader_value();
             let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && r.w > 0 && r.h > 0 && gl.crt_ready() && gl.show_crt(&self.frame, w, h, r, dw_u, dh_u, brightness, bordered.then_some((&self.border_buffer[..], self.border_new)));
-            self.border_new = false;
+            // what's drawn without the CRT's shaders doesn't give them the new border
+            self.border_new &= !crt_drawn;
             if !crt_drawn {
                 self.window_buffer.resize(dw_u * dh_u, 0);
                 picture::render(&mut self.window_buffer, dw_u, dh_u, &self.frame, w, h, scale, filter, brightness, scanlines);
@@ -2014,7 +1954,7 @@ Details are in {}", info, crash_path.display()));
         })
         .expect("game thread");
 
-    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), blueprint: None, cover: None, characters: None, jamie: None, mika: None, katrina: None, poster: None, metal_gear: None, told_crt_error: false };
+    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), border_disc: None, border_art: None, told_crt_error: false };
     let _ = event_loop.run_app(&mut app);
     drop(stream);
     std::process::exit(0);

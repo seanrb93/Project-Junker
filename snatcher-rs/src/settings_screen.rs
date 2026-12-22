@@ -361,7 +361,7 @@ impl SettingsScreen {
                 true
             }
             Item::Border => {
-                s.border = cycle(&[Border::Off, Border::Blueprint, Border::Cover, Border::Characters, Border::Jamie, Border::Mika, Border::Katrina, Border::Poster, Border::MetalGear], s.border, dir);
+                s.border = cycle(&[Border::Off, Border::Blueprint, Border::Jamie, Border::Mika, Border::Katrina, Border::MetalGear], s.border, dir);
                 true
             }
             Item::Filter => {
@@ -526,13 +526,10 @@ impl SettingsScreen {
             Item::Border => match s.border {
                 Border::Off => "Off",
                 Border::Blueprint => "1",
-                Border::Cover => "2",
-                Border::Characters => "3",
-                Border::Jamie => "4",
-                Border::Mika => "5",
-                Border::Katrina => "6",
-                Border::Poster => "7",
-                Border::MetalGear => "8",
+                Border::Jamie => "2",
+                Border::Mika => "3",
+                Border::Katrina => "4",
+                Border::MetalGear => "5",
             }
             .to_string(),
             Item::Brightness => format!("{}%", s.brightness),
