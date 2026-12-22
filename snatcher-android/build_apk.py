@@ -1,7 +1,9 @@
 """Builds Snatcher.apk: the game as a native library for ARM64 phones and x86_64 emulators, packaged and signed with
 the Android SDK's own tools (no Gradle).
 
-usage: python build_apk.py [--abi arm64-v8a|x86_64]...   (both by default)
+usage: python build_apk.py [--abi arm64-v8a|x86_64]... [--version 1.2.3]
+
+Both ABIs by default. --version takes the place of the manifest's.
 
 Needs: Rust with the aarch64-linux-android and x86_64-linux-android targets (rustup target add ...), the Android SDK
 with an NDK, build-tools and a platform (sdkmanager "ndk;<version>" "build-tools;<version>" "platforms;android-<n>"),
@@ -169,7 +171,13 @@ def debug_key():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--abi", action="append", choices=list(ABIS))
+    ap.add_argument("--version")
     args = ap.parse_args()
+    version = []
+    if args.version:
+        # Android goes by the code, which has to go up with every version
+        major, minor, patch = map(int, args.version.split("."))
+        version = ["--replace-version", "--version-name", args.version, "--version-code", major * 1000000 + minor * 1000 + patch]
     abis = args.abi or list(ABIS)
 
     sdk = find_sdk()
@@ -196,7 +204,7 @@ def main():
     run([tool(build_tools, "aapt2"), "compile", "--dir", work / "res", "-o", res_flat])
     base = work / "base.apk"
     run([tool(build_tools, "aapt2"), "link", "-o", base, "--manifest", HERE / "AndroidManifest.xml", "-I", platform_dir / "android.jar",
-         "--min-sdk-version", MIN_SDK, "--target-sdk-version", target_sdk, res_flat])
+         "--min-sdk-version", MIN_SDK, "--target-sdk-version", target_sdk, *version, res_flat])
 
     unaligned = work / "unaligned.apk"
     shutil.copyfile(base, unaligned)
