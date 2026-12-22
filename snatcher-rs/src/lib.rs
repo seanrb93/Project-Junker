@@ -18,3 +18,4 @@ pub mod settings_screen;
 pub mod subtitles;
 pub mod textlog;
 pub mod title_menu;
+pub mod touch;

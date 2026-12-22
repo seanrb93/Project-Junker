@@ -46,7 +46,7 @@ Saves and settings are kept next to the disc image.
 
 Subtitles and hints are a separate download on the Releases page: unpack `subtitles.tsv` and `hints.tsv` into the same folder as the disc image. Subtitles are off until you turn them on in the settings (F1, Game page).
 
-On Android, controllers and the CRT filter aren't available yet.
+On Android, the CRT filter isn't available yet.
 
 ## Controls
 
@@ -65,7 +65,7 @@ On Android, controllers and the CRT filter aren't available yet.
 | Fullscreen | F11 or Alt+Enter | |
 | Leave fullscreen, or quit | Esc | |
 
-With a mouse, click to choose and right-click to go back. On a touchscreen, tap to choose, and touch with a second finger or press Back to go back.
+With a mouse, click to choose and right-click to go back. On a touchscreen, tap to choose, or drag to point and lift to choose. To go back, hold still, touch with a second finger or press Back. In the shooting sections those draw the blaster, and a tap then fires.
 
 ## Building from source
 

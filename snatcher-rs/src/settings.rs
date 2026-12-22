@@ -204,6 +204,9 @@ pub struct Settings {
     pub pads: [String; N_ACTIONS],
 }
 
+/// `mouse_aim` in snatcher.ini, except on Android, where the first version wrote it as off before it did any good there.
+const MOUSE_AIM: &str = if cfg!(target_os = "android") { "touch_aim" } else { "mouse_aim" };
+
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
@@ -228,7 +231,8 @@ impl Default for Settings {
             text_speed: TextSpeed::Normal,
             auto_advance: AutoAdvance::Off,
             auto_save_slot: 0,
-            mouse_aim: false,
+            // a touchscreen has no other way to shoot
+            mouse_aim: cfg!(target_os = "android"),
             rumble: true,
             subtitles: false,
             large_subtitles: false,
@@ -363,7 +367,7 @@ impl Settings {
                 "output_filter" => s.output_filter = v.parse().unwrap_or(s.output_filter),
                 "mono" => s.mono = v.parse().unwrap_or(s.mono),
                 "mute_in_background" => s.mute_in_background = v.parse().unwrap_or(s.mute_in_background),
-                "mouse_aim" => s.mouse_aim = v.parse().unwrap_or(s.mouse_aim),
+                MOUSE_AIM => s.mouse_aim = v.parse().unwrap_or(s.mouse_aim),
                 "auto_save_slot" => s.auto_save_slot = num(s.auto_save_slot, 0, 4),
                 "rumble" => s.rumble = v.parse().unwrap_or(s.rumble),
                 "subtitles" => s.subtitles = v.parse().unwrap_or(s.subtitles),
@@ -423,7 +427,7 @@ impl Settings {
         o += &format!("scale = {}\nborder = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\n\n", scale_name(self.scale), border_name(self.border), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen);
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
-        o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\nmouse_aim = {}\nrumble = {}\nsubtitles = {}\nlarge_subtitles = {}\nsubtitle_box = {}\ndim_used_commands = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble, self.subtitles, self.large_subtitles, self.subtitle_box, self.dim_used_commands);
+        o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\n{MOUSE_AIM} = {}\nrumble = {}\nsubtitles = {}\nlarge_subtitles = {}\nsubtitle_box = {}\ndim_used_commands = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble, self.subtitles, self.large_subtitles, self.subtitle_box, self.dim_used_commands);
         for a in ACTIONS {
             o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
         }

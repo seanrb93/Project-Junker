@@ -44,16 +44,18 @@ public class SnatcherActivity extends NativeActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
-        if (fromPad(e)) {
+        // the buttons of a pad Android doesn't recognise can come as a keyboard's
+        if (fromPad(e) || KeyEvent.isGamepadButton(e.getKeyCode())) {
+            boolean ours = true;
             if (!SDLControllerManager.isDeviceSDLJoystick(e.getDeviceId())) {
                 // e.g. a pad just unplugged
             } else if (e.getAction() == KeyEvent.ACTION_DOWN) {
-                SDLControllerManager.onNativePadDown(e.getDeviceId(), e.getKeyCode(), e.getScanCode());
+                ours = SDLControllerManager.onNativePadDown(e.getDeviceId(), e.getKeyCode(), e.getScanCode());
             } else if (e.getAction() == KeyEvent.ACTION_UP) {
-                SDLControllerManager.onNativePadUp(e.getDeviceId(), e.getKeyCode(), e.getScanCode());
+                ours = SDLControllerManager.onNativePadUp(e.getDeviceId(), e.getKeyCode(), e.getScanCode());
             }
-            // a pad's B or Back must not close the game
-            return true;
+            // a pad's B or Back must not close the game; volume keys and the like are the system's
+            return ours || super.dispatchKeyEvent(e);
         }
         return super.dispatchKeyEvent(e);
     }

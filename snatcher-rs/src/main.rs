@@ -98,6 +98,8 @@ struct Shared {
     /// the mouse is aiming the blaster right now
     aiming: std::sync::atomic::AtomicBool,
     log_close: std::sync::atomic::AtomicBool,
+    /// the screen was touched since a controller was last used
+    touch_last: std::sync::atomic::AtomicBool,
 }
 
 /// What a controller is doing: one bit per entry of `PAD_BUTTONS`, and the left stick as pad directions.
@@ -113,11 +115,16 @@ const PAD_BUTTONS: [&str; 15] = ["South", "East", "West", "North", "Back", "Guid
 const SDL_BUTTONS: [sdl::SDL_GamepadButton; 15] = [sdl::SDL_GAMEPAD_BUTTON_SOUTH, sdl::SDL_GAMEPAD_BUTTON_EAST, sdl::SDL_GAMEPAD_BUTTON_WEST, sdl::SDL_GAMEPAD_BUTTON_NORTH, sdl::SDL_GAMEPAD_BUTTON_BACK, sdl::SDL_GAMEPAD_BUTTON_GUIDE, sdl::SDL_GAMEPAD_BUTTON_START, sdl::SDL_GAMEPAD_BUTTON_LEFT_STICK, sdl::SDL_GAMEPAD_BUTTON_RIGHT_STICK, sdl::SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, sdl::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, sdl::SDL_GAMEPAD_BUTTON_DPAD_UP, sdl::SDL_GAMEPAD_BUTTON_DPAD_DOWN, sdl::SDL_GAMEPAD_BUTTON_DPAD_LEFT, sdl::SDL_GAMEPAD_BUTTON_DPAD_RIGHT];
 const LEFT_TRIGGER: u32 = 1 << 15;
 const RIGHT_TRIGGER: u32 = 1 << 16;
+/// Android's BUTTON_C and BUTTON_Z, which some generic pads have among their first six
+const BUTTON_C: u32 = 1 << 17;
+const BUTTON_Z: u32 = 1 << 18;
 
 fn pad_button_bit(name: &str) -> u32 {
     match name {
         "LeftTrigger" => LEFT_TRIGGER,
         "RightTrigger" => RIGHT_TRIGGER,
+        "ButtonC" => BUTTON_C,
+        "ButtonZ" => BUTTON_Z,
         n => PAD_BUTTONS.iter().position(|&b| b == n).map(|i| 1 << i).unwrap_or(0),
     }
 }
@@ -126,6 +133,8 @@ fn pad_button_name(bit_index: u32) -> &'static str {
     match 1u32 << bit_index {
         LEFT_TRIGGER => "LeftTrigger",
         RIGHT_TRIGGER => "RightTrigger",
+        BUTTON_C => "ButtonC",
+        BUTTON_Z => "ButtonZ",
         _ => PAD_BUTTONS[bit_index as usize],
     }
 }
@@ -172,7 +181,15 @@ struct Pads {
     countdown: u32,
     /// the one a button was last pressed on, whose names the settings show
     last_used: Option<*mut sdl::SDL_Gamepad>,
+    /// Android: what `lay_out_odd_pads` has looked at already
+    looked_at: Vec<sdl::SDL_JoystickID>,
 }
+
+/// A layout for pads on Android that SDL has none for, or a wrong one: named buttons, and numbered ones, which Android
+/// gives a pad it doesn't recognise. Nearly all of those number them this way: left, bottom, right and top, then the
+/// shoulders, triggers, select, start and sticks. SDL's Android code makes the named ones its buttons 0 to 16, the D-pad
+/// 11 to 14 among them, and BUTTON_1 its button 20.
+const ODD_PAD: &std::ffi::CStr = c"none,*,a:b0,b:b1,x:b2,y:b3,back:b4,guide:b5,start:b6,leftstick:b7,rightstick:b8,leftshoulder:b9,rightshoulder:b10,dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,lefttrigger:b15,righttrigger:b16,leftx:a0,lefty:a1,x:b20,a:b21,b:b22,y:b23,leftshoulder:b24,rightshoulder:b25,lefttrigger:b26,righttrigger:b27,back:b28,start:b29,leftstick:b30,rightstick:b31,";
 
 fn pad_style_of(t: sdl::SDL_GamepadType) -> PadStyle {
     match t {
@@ -204,11 +221,30 @@ impl Pads {
                 return None;
             }
         }
-        Some(Pads { open: Vec::new(), countdown: 0, last_used: None })
+        Some(Pads { open: Vec::new(), countdown: 0, last_used: None, looked_at: Vec::new() })
+    }
+
+    /// Whether SDL's layout for this joystick is one it made up from a list of buttons that overflowed: with
+    /// BUTTON_13 or above, its Android code takes a pad to have every button there is.
+    unsafe fn made_up(id: sdl::SDL_JoystickID, buttons: i32) -> bool {
+        unsafe {
+            let map = sdl::SDL_GetGamepadMappingForID(id);
+            if map.is_null() {
+                return false;
+            }
+            let map_text = std::ffi::CStr::from_ptr(map).to_string_lossy();
+            let reads_numbered = map_text.split(',').filter_map(|e| e.split_once(":b")?.1.parse().ok()).any(|b: u32| b >= 20);
+            sdl::SDL_free(map as *mut _);
+            // one from SDL's database that reads b20 and up knows the pad
+            buttons > 32 && !reads_numbered
+        }
     }
 
     /// Opens newly connected controllers and lets go of unplugged ones, about once a second.
     fn hot_plug(&mut self) {
+        if cfg!(target_os = "android") {
+            self.lay_out_odd_pads();
+        }
         unsafe {
             self.open.retain(|&g| {
                 let on = sdl::SDL_GamepadConnected(g);
@@ -230,6 +266,43 @@ impl Pads {
                         self.open.push(g);
                     }
                 }
+            }
+            sdl::SDL_free(ids as *mut _);
+        }
+    }
+
+    /// Gives `ODD_PAD` to the pads that need it: those with numbered buttons, and Nintendo's (SDL lays out only the
+    /// Joy-Cons and the Pro Controller). Other things SDL takes for joysticks, such as a keyboard's arrow keys or a
+    /// fingerprint reader, have no stick or no numbered buttons.
+    fn lay_out_odd_pads(&mut self) {
+        unsafe {
+            let mut n = 0;
+            let ids = sdl::SDL_GetJoysticks(&mut n);
+            if ids.is_null() {
+                return;
+            }
+            for i in 0..n as usize {
+                let id = *ids.add(i);
+                if self.looked_at.contains(&id) {
+                    continue;
+                }
+                self.looked_at.push(id);
+                let j = sdl::SDL_OpenJoystick(id);
+                if j.is_null() {
+                    continue;
+                }
+                const NINTENDO: u16 = 0x057E;
+                let buttons = sdl::SDL_GetNumJoystickButtons(j);
+                let odd = if sdl::SDL_IsGamepad(id) {
+                    Self::made_up(id, buttons)
+                } else {
+                    // (a pad's motion sensor can be a joystick of its own, with no buttons)
+                    sdl::SDL_GetJoystickVendor(j) == NINTENDO && buttons > 0 || sdl::SDL_GetNumJoystickAxes(j) >= 2 && buttons > 20
+                };
+                if odd {
+                    sdl::SDL_SetGamepadMapping(id, ODD_PAD.as_ptr());
+                }
+                sdl::SDL_CloseJoystick(j);
             }
             sdl::SDL_free(ids as *mut _);
         }
@@ -302,6 +375,20 @@ impl Pads {
                 }
                 if sdl::SDL_GetGamepadAxis(g, sdl::SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > STICK {
                     st.buttons |= RIGHT_TRIGGER;
+                }
+                // Android: triggers that are plain buttons are SDL's 15 and 16, which its layouts leave out
+                if cfg!(target_os = "android") {
+                    let j = sdl::SDL_GetGamepadJoystick(g);
+                    for (axis, button, bit) in [(sdl::SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 15, LEFT_TRIGGER), (sdl::SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 16, RIGHT_TRIGGER)] {
+                        if !sdl::SDL_GamepadHasAxis(g, axis) && sdl::SDL_GetJoystickButton(j, button) {
+                            st.buttons |= bit;
+                        }
+                    }
+                    for (button, bit) in [(17, BUTTON_C), (18, BUTTON_Z)] {
+                        if sdl::SDL_GetJoystickButton(j, button) {
+                            st.buttons |= bit;
+                        }
+                    }
                 }
             }
             st
@@ -469,9 +556,12 @@ struct EmuHost {
     save_places: [Option<u16>; 4],
     /// the blaster is drawn: the picture mustn't move, or aiming with the mouse would be off
     blaster_out: bool,
+    /// Android: the screen aims the blaster, not a controller
+    touch_aims: bool,
     fast_forward_speed: u32,
     /// the pad states a click on a menu command became, fed to the game one a frame
     clicks: VecDeque<u16>,
+    late_click: LateClick,
     /// the mouse buttons as last seen, to see new presses
     mouse_prev: u32,
     /// the menu's cursor row ($9710), and whether the menu is the usual list of commands (`$79FE` below 2)
@@ -569,6 +659,9 @@ impl EmuHost {
         if !self.shared.focused.load(Ordering::Relaxed) {
             st = PadState::default();
         }
+        if st != PadState::default() {
+            self.shared.touch_last.store(false, Ordering::Relaxed);
+        }
         (self.shared.keys.load(Ordering::Relaxed) | pad_actions(st, &self.settings), st)
     }
 
@@ -600,6 +693,12 @@ impl EmuHost {
             } else if fresh != 0 {
                 changed = screen.captured_pad(pad_button_name(fresh.trailing_zeros()), &mut self.settings);
             }
+            // the right button gives up, as Esc does: a phone may have no keys at all
+            let buttons = if self.shared.focused.load(Ordering::Relaxed) { self.buttons_now() } else { 0 };
+            if buttons & !self.mouse_prev & 2 != 0 {
+                screen.capturing = None;
+            }
+            self.mouse_prev = buttons;
             if screen.capturing.is_none() {
                 self.shared.capturing.store(false, Ordering::Relaxed);
                 // what was just bound is still down: it mustn't count as a press on the screen
@@ -710,6 +809,7 @@ impl EmuHost {
                 }
             }
         }
+        let (fresh, at) = self.late_click.now(fresh, at, moved, self.clicks.is_empty());
         if let Some(g) = &self.grid {
             if self.clicks.is_empty() && fresh & 2 != 0 {
                 // the other button takes the last key back, as B does
@@ -1388,6 +1488,7 @@ impl Host for EmuHost {
         if let Some(q) = self.quick.as_mut().filter(|q| q.wants_reset()) {
             q.reset_done();
             self.clicks.clear();
+            self.late_click = LateClick::default();
             self.save_target = None;
             self.grid_target = None;
             self.hint_lines.clear();
@@ -1472,7 +1573,12 @@ impl Host for EmuHost {
         m.prg_ram[0x78BA] = 0;
         m.prg_ram[0x78BB] = 0;
         let s = self.shared.settings.lock().unwrap();
-        self.update_gun(m, s.mouse_aim);
+        // a phone has both: whichever of the screen and a controller was used last aims, settled as the blaster's drawn
+        if m.prg_ram[0x78F9] & 1 == 0 {
+            self.touch_aims = self.shared.touch_last.load(Ordering::Relaxed);
+        }
+        let mouse_aim = s.mouse_aim && (!cfg!(target_os = "android") || self.touch_aims);
+        self.update_gun(m, mouse_aim);
         // $7908 counts the player's shots, going up by one in the routine that fires ($1263C)
         let shots = u16::from_be_bytes([m.prg_ram[0x7908], m.prg_ram[0x7909]]);
         // and $78F8 jumps by $38 when the player's hit ($12E40), then counts down by 2 while the picture shakes
@@ -1500,7 +1606,7 @@ impl Host for EmuHost {
         // aiming with the mouse, the pointer is the only crosshair: it mustn't go away while it's held still
         let blaster_out = m.prg_ram[0x78F9] & 1 != 0 && u16::from_be_bytes([m.prg_ram[0x78E8], m.prg_ram[0x78E9]]) < 4;
         self.blaster_out = blaster_out;
-        self.shared.aiming.store(s.mouse_aim && self.in_play && blaster_out, Ordering::Relaxed);
+        self.shared.aiming.store(mouse_aim && self.in_play && blaster_out, Ordering::Relaxed);
         // not with the settings up: going past a slot on the way to another mustn't save there
         m.auto_save = self.screen.is_none();
         m.auto_save_slot = s.auto_save_slot as u8;
@@ -1544,6 +1650,31 @@ fn nav_bit(k: KeyCode) -> u32 {
     }
 }
 
+/// A click made while the game's cursor is still on its way to where the mouse points: it waits for that. A tap always
+/// is one, as the finger points as it lands and clicks as it lifts.
+#[derive(Default)]
+struct LateClick {
+    /// what's being fed to the game follows the pointer, rather than being a click already
+    following: bool,
+    /// the buttons, and where they were pressed: the pointer may have gone on since
+    waiting: Option<(u32, (u8, u8))>,
+}
+
+impl LateClick {
+    /// The new presses to act on this frame, and where. `idle`: nothing's being fed to the game.
+    fn now(&mut self, fresh: u32, at: (u8, u8), moved: bool, idle: bool) -> (u32, (u8, u8)) {
+        if !idle {
+            if self.following && fresh != 0 && self.waiting.is_none() {
+                self.waiting = Some((fresh, at));
+            }
+            return (0, at);
+        }
+        let (fresh, at) = self.waiting.take().unwrap_or((fresh, at));
+        self.following = fresh == 0 && (moved || self.following);
+        (fresh, at)
+    }
+}
+
 struct App {
     shared: Arc<Shared>,
     pause_on_focus_loss: bool,
@@ -1552,8 +1683,7 @@ struct App {
     cursor_shown: bool,
     /// where the pointer was last seen, and when it last did anything
     pointer_at: (f64, f64),
-    /// fingers on a touchscreen, by id: the first is the pointer and its left button, a second is the right button
-    touches: Vec<u64>,
+    touch: snatcher::touch::Touch,
     pointer_active: Instant,
     alt: bool,
     frame: Vec<u32>,
@@ -1627,6 +1757,8 @@ impl ApplicationHandler for App {
     fn suspended(&mut self, _el: &ActiveEventLoop) {
         if cfg!(target_os = "android") {
             self.shared.background.store(SAVING, Ordering::Relaxed);
+            self.touch.cancel();
+            self.shared.mouse_buttons.store(0, Ordering::Relaxed);
             self.gl = None;
             self.surface = None;
             self.window = None;
@@ -1638,6 +1770,10 @@ impl ApplicationHandler for App {
             1 => self.set_fullscreen(true),
             2 => self.set_fullscreen(false),
             _ => {}
+        }
+        let held_still = self.touch.tick(Instant::now());
+        if held_still != 0 {
+            self.touched(held_still);
         }
         self.sync_cursor();
         if let Some(w) = &self.window {
@@ -1654,6 +1790,7 @@ impl ApplicationHandler for App {
                 #[cfg(target_os = "android")]
                 if event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack) {
                     if event.state == ElementState::Pressed {
+                        self.shared.touch_last.store(true, Ordering::Relaxed);
                         self.shared.mouse_buttons.fetch_or(2, Ordering::Relaxed);
                         self.shared.mouse_tapped.fetch_or(2, Ordering::Relaxed);
                     } else {
@@ -1755,16 +1892,23 @@ impl ApplicationHandler for App {
                     self.shared.mouse_buttons.fetch_and(!bit, Ordering::Relaxed);
                 }
             }
-            // a finger is the mouse: where it touches is the pointer, touching is the left button, and a second finger
-            // is the right one, which backs out
+            // a finger is the mouse: see `Touch`
             WindowEvent::Touch(t) => {
                 use winit::event::TouchPhase;
+                let at = (t.location.x, t.location.y);
+                let mut pressed = 0;
                 match t.phase {
-                    TouchPhase::Started => self.touches.push(t.id),
-                    TouchPhase::Ended | TouchPhase::Cancelled => self.touches.retain(|&i| i != t.id),
-                    TouchPhase::Moved => {}
+                    TouchPhase::Started => {
+                        self.shared.touch_last.store(true, Ordering::Relaxed);
+                        pressed = self.touch.down(t.id, at, self.shared.aiming.load(Ordering::Relaxed), Instant::now());
+                    }
+                    TouchPhase::Moved => {
+                        let slop = 12.0 * self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+                        self.touch.moved(t.id, at, slop);
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled => {}
                 }
-                if self.touches.first() == Some(&t.id) {
+                if self.touch.points(t.id) {
                     if let Some(win) = &self.window {
                         let size = win.inner_size();
                         let scale = self.shared.settings.lock().unwrap().scale;
@@ -1773,13 +1917,12 @@ impl ApplicationHandler for App {
                         self.shared.mouse_at.store((x as u32) << 8 | y as u32, Ordering::Relaxed);
                     }
                 }
-                let buttons = match self.touches.len() {
-                    0 => 0,
-                    1 => 1,
-                    _ => 2,
-                };
-                self.shared.mouse_buttons.store(buttons, Ordering::Relaxed);
-                self.shared.mouse_tapped.fetch_or(buttons, Ordering::Relaxed);
+                match t.phase {
+                    TouchPhase::Ended => pressed = self.touch.up(t.id),
+                    TouchPhase::Cancelled => self.touch.cancel(),
+                    _ => {}
+                }
+                self.touched(pressed);
             }
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Focused(focused) => {
@@ -1789,6 +1932,7 @@ impl ApplicationHandler for App {
                     self.shared.keys.store(0, Ordering::Relaxed);
                     self.shared.nav_keys.store(0, Ordering::Relaxed);
                     self.shared.mouse_buttons.store(0, Ordering::Relaxed);
+                    self.touch.cancel();
                 }
                 self.shared.paused.store(!focused && self.pause_on_focus_loss, Ordering::Relaxed);
             }
@@ -1798,6 +1942,12 @@ impl ApplicationHandler for App {
 }
 
 impl App {
+    /// The mouse's buttons as the fingers now have them, and those they've just pressed.
+    fn touched(&self, pressed: u32) {
+        self.shared.mouse_buttons.store(self.touch.held(), Ordering::Relaxed);
+        self.shared.mouse_tapped.fetch_or(pressed, Ordering::Relaxed);
+    }
+
     fn is_fullscreen(&self) -> bool {
         self.window.as_ref().is_some_and(|w| w.fullscreen().is_some())
     }
@@ -2172,6 +2322,7 @@ Details are in {}", info, crash_path.display()));
         log_open: Default::default(),
         aiming: Default::default(),
         log_close: Default::default(),
+        touch_last: Default::default(),
     });
     let stream = start_audio(&shared);
     shared.has_audio.store(stream.is_some(), Ordering::Relaxed);
@@ -2188,7 +2339,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host, background_frames: 0, resume_written: false });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, touch_aims: false, fast_forward_speed, clicks: VecDeque::new(), late_click: LateClick::default(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host, background_frames: 0, resume_written: false });
             let mut host = host;
             // the app was ended in the background after saving there: that save, back as LOAD would bring it
             let resume = host.save_path.with_extension("resume");
@@ -2200,7 +2351,7 @@ Details are in {}", info, crash_path.display()));
         })
         .expect("game thread");
 
-    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), touches: Vec::new(), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), blueprint: None, cover: None, characters: None, jamie: None, mika: None, katrina: None, poster: None, metal_gear: None, told_crt_error: false };
+    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), touch: Default::default(), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), blueprint: None, cover: None, characters: None, jamie: None, mika: None, katrina: None, poster: None, metal_gear: None, told_crt_error: false };
     let _ = event_loop.run_app(&mut app);
     drop(stream);
     std::process::exit(0);
@@ -2209,6 +2360,29 @@ Details are in {}", info, crash_path.display()));
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_made_on_the_way_waits_for_the_cursor() {
+        // a finger lands on another row, lifts while the cursor's still moving there, and the click is made then
+        let mut c = LateClick::default();
+        let (there, elsewhere) = ((10, 20), (90, 90));
+        assert_eq!(c.now(0, there, true, true).0, 0);
+        assert_eq!(c.now(0, there, true, false).0, 0);
+        assert_eq!(c.now(1, there, true, false).0, 0);
+        // the next finger's down somewhere else already: the click is still where it was made
+        assert_eq!(c.now(0, elsewhere, true, false).0, 0);
+        assert_eq!(c.now(0, elsewhere, true, true), (1, there));
+        // but one made while a click is being carried out isn't kept: a double click chooses once
+        assert_eq!(c.now(1, there, false, false).0, 0);
+        assert_eq!(c.now(0, there, false, true).0, 0);
+    }
+
+    #[test]
+    fn every_pad_button_can_be_bound() {
+        for i in 0..19 {
+            assert_eq!(pad_button_bit(pad_button_name(i)), 1 << i);
+        }
+    }
 
     /// A virtual gamepad through SDL: found when plugged in, every input mapped, forgotten when unplugged.
     #[cfg(not(target_os = "android"))]
@@ -2281,6 +2455,47 @@ mod tests {
             pads.countdown = 0;
             pads.read();
             assert_eq!(pads.open.len(), already, "the unplugged pad should be let go");
+
+            // a pad of numbered buttons, as Android's SDL has them (BUTTON_1 is 20), with a layout made up for it
+            desc.naxes = 2;
+            desc.nbuttons = 36;
+            let id = sdl::SDL_AttachVirtualJoystick(&desc);
+            let js = sdl::SDL_OpenJoystick(id);
+            assert!(!js.is_null(), "open");
+            let made_up = c"none,*,a:b0,b:b1,x:b2,y:b3,back:b4,guide:b5,start:b6,leftshoulder:b9,rightshoulder:b10,dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,leftx:a0,lefty:a1,";
+            assert!(sdl::SDL_SetGamepadMapping(id, made_up.as_ptr()));
+            pads.lay_out_odd_pads();
+            pads.countdown = 0;
+            pads.read();
+            assert_eq!(pads.open.len(), already + 1);
+            let start = Action::Start.bit() | Action::Pause.bit();
+            for (button, want) in [
+                (20, Action::Blaster.bit()),
+                (21, Action::Select.bit()),
+                (22, Action::Cancel.bit()),
+                (24, Action::Log.bit()),
+                (25, Action::Hints.bit()),
+                (27, Action::FastForward.bit()),
+                (28, Action::Settings.bit()),
+                (29, start),
+                (11, Action::Up.bit()),
+                (14, Action::Right.bit()),
+                // and by name, for one that has both
+                (0, Action::Select.bit()),
+                (6, start),
+                (16, Action::FastForward.bit()),
+            ] {
+                sdl::SDL_SetJoystickVirtualButton(js, button, true);
+                assert_eq!(pad_actions(pads.read(), &binds), want, "button {button}");
+                sdl::SDL_SetJoystickVirtualButton(js, button, false);
+                assert_eq!(pad_actions(pads.read(), &binds), 0, "button {button} let go");
+            }
+            sdl::SDL_SetJoystickVirtualAxis(js, 1, 30000);
+            assert_eq!(pad_actions(pads.read(), &binds), Action::Down.bit());
+            sdl::SDL_CloseJoystick(js);
+            sdl::SDL_DetachVirtualJoystick(id);
+            pads.countdown = 0;
+            pads.read();
         }
     }
 

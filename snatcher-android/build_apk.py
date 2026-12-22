@@ -74,15 +74,17 @@ def crate_dirs(names):
 
 # winit marks every key and motion event handled, so Android never passes a controller's on to the activity's Java
 # side, where SDL picks them up (java/.../SnatcherActivity.java). The build uses a copy that leaves those unhandled.
+# A pad's buttons can come from a source that's only a keyboard, so the key codes for buttons count too:
+# BUTTON_A to BUTTON_MODE and BUTTON_1 to BUTTON_16.
 WINIT_FROM = """        let mut input_status = InputStatus::Handled;
 """
 WINIT_TO = WINIT_FROM + """        // patched by snatcher-android/build_apk.py: controllers go to SDL, in the activity
-        let source: u32 = match event {
-            InputEvent::MotionEvent(m) => m.source().into(),
-            InputEvent::KeyEvent(k) => k.source().into(),
-            _ => 0,
+        let (source, key): (u32, u32) = match event {
+            InputEvent::MotionEvent(m) => (m.source().into(), 0),
+            InputEvent::KeyEvent(k) => (k.source().into(), k.key_code().into()),
+            _ => (0, 0),
         };
-        if source & 0x401 == 0x401 || source & 0x0100_0010 == 0x0100_0010 {
+        if matches!(key, 96..=110 | 188..=203) || source & 0x401 == 0x401 || source & 0x0100_0010 == 0x0100_0010 {
             return InputStatus::Unhandled;
         }
 """

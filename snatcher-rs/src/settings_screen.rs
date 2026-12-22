@@ -258,6 +258,8 @@ pub fn pad_label(name: &str, style: PadStyle) -> String {
             Switch => "R stick",
             _ => "R3",
         },
+        "ButtonC" => "C button",
+        "ButtonZ" => "Z button",
         "None" => "-",
         n => n,
     };
@@ -605,7 +607,7 @@ impl SettingsScreen {
             Item::TextSpeed => "Text speed".into(),
             Item::AutoAdvance => "Auto-advance text".into(),
             Item::AutoSaveSlot => "Auto-save slot".into(),
-            Item::MouseAim => "Aim with mouse".into(),
+            Item::MouseAim => if cfg!(target_os = "android") { "Aim by touch" } else { "Aim with mouse" }.into(),
             Item::Rumble => "Rumble".into(),
             Item::Subtitles => "Subtitles".into(),
             Item::SubtitleSize => "Subtitle size".into(),
