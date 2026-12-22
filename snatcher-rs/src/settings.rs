@@ -191,6 +191,8 @@ pub struct Settings {
     pub large_subtitles: bool,
     /// a dark box behind them
     pub subtitle_box: bool,
+    /// Android: the dialogue log on a second screen; None until the player chooses (see `second_screen`)
+    pub second_screen: Option<bool>,
     /// menu items that have nothing new to say are dimmed
     pub dim_used_commands: bool,
     // controls, in `Action` order
@@ -231,6 +233,7 @@ impl Default for Settings {
             subtitles: false,
             large_subtitles: false,
             subtitle_box: false,
+            second_screen: None,
             dim_used_commands: true,
             keys: DEFAULT_KEYS.map(String::from),
             pads: DEFAULT_PADS.map(String::from),
@@ -361,6 +364,7 @@ impl Settings {
                 "subtitles" => s.subtitles = v.parse().unwrap_or(s.subtitles),
                 "large_subtitles" => s.large_subtitles = v.parse().unwrap_or(s.large_subtitles),
                 "subtitle_box" => s.subtitle_box = v.parse().unwrap_or(s.subtitle_box),
+                "second_screen" => s.second_screen = v.parse().ok().or(s.second_screen),
                 "dim_used_commands" => s.dim_used_commands = v.parse().unwrap_or(s.dim_used_commands),
                 "auto_advance" => {
                     s.auto_advance = match v {
@@ -416,6 +420,10 @@ impl Settings {
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
         o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\n{MOUSE_AIM} = {}\nrumble = {}\nsubtitles = {}\nlarge_subtitles = {}\nsubtitle_box = {}\ndim_used_commands = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble, self.subtitles, self.large_subtitles, self.subtitle_box, self.dim_used_commands);
+        if let Some(on) = self.second_screen {
+            o.truncate(o.len() - 1);
+            o += &format!("second_screen = {on}\n\n");
+        }
         for a in ACTIONS {
             o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
         }
@@ -547,4 +555,12 @@ mod tests {
         assert_eq!(Settings::parse(&picked.to_text()).pads, FIRST_DEFAULT_PADS.map(String::from));
     }
 
+
+    #[test]
+    fn the_second_screen_is_kept_once_chosen() {
+        let mut s = Settings::default();
+        assert!(!s.to_text().contains("second_screen"));
+        s.second_screen = Some(false);
+        assert_eq!(Settings::parse(&s.to_text()), s);
+    }
 }

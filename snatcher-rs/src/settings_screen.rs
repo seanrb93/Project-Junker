@@ -1,6 +1,7 @@
 //! The settings screen, drawn over the game in its own font like the dialogue log.
 
 use crate::settings::{AutoAdvance, Border, Cable, ACTIONS, Action, DEFAULT_KEYS, DEFAULT_PADS, Filter, N_ACTIONS, Scale, Settings, TextSpeed};
+use crate::second_screen::{self, Second};
 use crate::textlog::{Font, VIEW_H, VIEW_W};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +48,7 @@ enum Item {
     Subtitles,
     SubtitleSize,
     SubtitleBox,
+    SecondScreen,
     DimUsedCommands,
     Bind(Action),
     Reset,
@@ -85,16 +87,18 @@ pub struct SettingsScreen {
     pub auto_save_overwrites: bool,
     /// subtitles are on but there's no transcript to show
     pub subtitles_missing: bool,
+    /// there was a second screen as this one opened: one that comes or goes meanwhile doesn't move the rows
+    second: bool,
 }
 
 /// The rows of a page as they stand now.
-fn rows(p: Page, s: &Settings) -> Vec<Item> {
-    items(p, s.filter, s.subtitles)
+fn rows(p: Page, s: &Settings, second: bool) -> Vec<Item> {
+    items(p, s.filter, s.subtitles, second)
 }
 
 /// The rows of a page. The Filter row comes before the rows that depend on it, so changing it doesn't move the cursor;
 /// the subtitle options show only with subtitles on, and come last, for the same reason.
-fn items(p: Page, filter: Filter, subtitles: bool) -> Vec<Item> {
+fn items(p: Page, filter: Filter, subtitles: bool, second: bool) -> Vec<Item> {
     let mut v = vec![Item::Page];
     match p {
         Page::Picture => {
@@ -108,7 +112,11 @@ fn items(p: Page, filter: Filter, subtitles: bool) -> Vec<Item> {
         },
         Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
         Page::Game => {
-            v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::MouseAim, Item::Rumble, Item::DimUsedCommands, Item::Subtitles]);
+            v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::MouseAim, Item::Rumble, Item::DimUsedCommands]);
+            if second {
+                v.push(Item::SecondScreen);
+            }
+            v.push(Item::Subtitles);
             if subtitles {
                 v.extend([Item::SubtitleSize, Item::SubtitleBox]);
             }
@@ -125,7 +133,7 @@ const VALUE_X: usize = 128;
 
 /// The rows' spacing: closer when there are many.
 fn row_height(n: usize) -> usize {
-    if n > 12 { 11 } else { 13 }
+    if n > 13 { 11 } else { 13 }
 }
 
 fn cycle<T: Copy + PartialEq>(list: &[T], cur: T, dir: i32) -> T {
@@ -274,13 +282,13 @@ impl Default for SettingsScreen {
 
 impl SettingsScreen {
     pub fn new() -> SettingsScreen {
-        SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None, pad_style: PadStyle::default(), auto_save_no_slot: false, auto_save_overwrites: false, subtitles_missing: false }
+        SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None, pad_style: PadStyle::default(), auto_save_no_slot: false, auto_save_overwrites: false, subtitles_missing: false, second: second_screen::connected() != Second::None }
     }
 
     /// The row under the pointer at screen (x, y), as `draw` lays the rows out.
     fn row_at(&self, s: &Settings, at: (u8, u8)) -> Option<usize> {
         let (x, y) = (at.0 as usize, at.1 as usize);
-        let n = rows(self.page, s).len();
+        let n = rows(self.page, s, self.second).len();
         let (top, rh) = (ROWS_TOP, row_height(n));
         if !(4..VIEW_W - 4).contains(&x) || y + 2 < top {
             return None;
@@ -311,14 +319,14 @@ impl SettingsScreen {
     }
 
     fn item(&self, s: &Settings) -> Item {
-        let list = rows(self.page, s);
+        let list = rows(self.page, s, self.second);
         list[self.row.min(list.len() - 1)]
     }
 
     pub fn press(&mut self, p: Press, s: &mut Settings) -> Outcome {
         let mut o = Outcome::default();
         self.note = None;
-        let n = rows(self.page, s).len();
+        let n = rows(self.page, s, self.second).len();
         match p {
             Press::Up => self.row = (self.row + n - 1) % n,
             Press::Down => self.row = (self.row + 1) % n,
@@ -332,7 +340,7 @@ impl SettingsScreen {
                 Item::Reset => {
                     self.reset(s);
                     // the page may have lost a row: stay on this one
-                    self.row = rows(self.page, s).iter().position(|&x| x == Item::Reset).unwrap_or(0);
+                    self.row = rows(self.page, s, self.second).iter().position(|&x| x == Item::Reset).unwrap_or(0);
                     o.changed = true;
                 }
                 Item::Bind(a) => self.capturing = Some(a),
@@ -438,6 +446,11 @@ impl SettingsScreen {
                 s.subtitle_box = !s.subtitle_box;
                 true
             }
+            Item::SecondScreen => {
+                s.second_screen = Some(!second_screen::on(s.second_screen));
+                second_screen::choose(s.second_screen);
+                true
+            }
             Item::DimUsedCommands => {
                 s.dim_used_commands = !s.dim_used_commands;
                 true
@@ -477,6 +490,8 @@ impl SettingsScreen {
                 s.large_subtitles = d.large_subtitles;
                 s.subtitle_box = d.subtitle_box;
                 s.dim_used_commands = d.dim_used_commands;
+                s.second_screen = d.second_screen;
+                second_screen::choose(s.second_screen);
             }
             Page::Controls => {
                 s.keys = DEFAULT_KEYS.map(String::from);
@@ -578,6 +593,7 @@ impl SettingsScreen {
             Item::Subtitles => onoff(s.subtitles),
             Item::SubtitleSize => if s.large_subtitles { "Large" } else { "Normal" }.to_string(),
             Item::SubtitleBox => onoff(s.subtitle_box),
+            Item::SecondScreen => onoff(second_screen::on(s.second_screen)),
             Item::DimUsedCommands => onoff(s.dim_used_commands),
             Item::Bind(a) => format!("{} / {}", key_label(&s.keys[a.index()]), pad_label(&s.pads[a.index()], self.pad_style)),
             Item::Reset | Item::Close => String::new(),
@@ -609,6 +625,7 @@ impl SettingsScreen {
             Item::Subtitles => "Subtitles".into(),
             Item::SubtitleSize => "Subtitle size".into(),
             Item::SubtitleBox => "Subtitle box".into(),
+            Item::SecondScreen => "Second screen log".into(),
             Item::DimUsedCommands => "Dim used commands".into(),
             Item::Bind(a) => a.label().into(),
             Item::Reset => "Reset to Default".into(),
@@ -631,7 +648,7 @@ impl SettingsScreen {
         const YELLOW: u32 = 0x00FF_FF00;
         const GREY: u32 = 0x00A0_A0A0;
         font.text_on(canvas, VIEW_W, VIEW_H, 8, 4, "SETTINGS", YELLOW);
-        let list = rows(self.page, s);
+        let list = rows(self.page, s, self.second);
         let (top, rh) = (ROWS_TOP, row_height(list.len()));
         // darker behind the rows, so they read over anything; the rest of the picture still shows the filter at work
         for py in top - 3..(top + list.len() * rh).min(VIEW_H) {
@@ -691,7 +708,7 @@ mod tests {
     }
 
     fn select(sc: &mut SettingsScreen, s: &Settings, it: Item) {
-        sc.row = rows(sc.page, s).iter().position(|&x| x == it).unwrap();
+        sc.row = rows(sc.page, s, false).iter().position(|&x| x == it).unwrap();
     }
 
     #[test]
@@ -761,7 +778,7 @@ mod tests {
         assert_eq!(sc.click(&mut s, (60, 20), false), Outcome::default());
         // and Close closes
         sc.capturing = None;
-        let n = rows(sc.page, &s).len();
+        let n = rows(sc.page, &s, false).len();
         assert!(sc.click(&mut s, (60, (18 + (n - 1) * 13) as u8), false).closed);
     }
 
@@ -793,7 +810,7 @@ mod tests {
 
     #[test]
     fn rows_appear_only_with_their_filter() {
-        let rows = |f| items(Page::Picture, f, false);
+        let rows = |f| items(Page::Picture, f, false, false);
         for f in [Filter::None, Filter::Smooth] {
             assert!(!rows(f).contains(&Item::Scanlines) && !rows(f).contains(&Item::Cable));
         }
@@ -858,10 +875,10 @@ mod tests {
         go_to(&mut sc, &mut s, Page::Game);
         assert!(!s.large_subtitles && !s.subtitle_box && s.dim_used_commands);
         // the subtitle options are there only with subtitles on
-        assert!(!rows(Page::Game, &s).contains(&Item::SubtitleSize));
+        assert!(!rows(Page::Game, &s, false).contains(&Item::SubtitleSize));
         select(&mut sc, &s, Item::Subtitles);
         sc.press(Press::Right, &mut s);
-        let on = rows(Page::Game, &s);
+        let on = rows(Page::Game, &s, false);
         assert_eq!(&on[on.len() - 5..], [Item::Subtitles, Item::SubtitleSize, Item::SubtitleBox, Item::Reset, Item::Close]);
         for it in [Item::SubtitleSize, Item::SubtitleBox, Item::DimUsedCommands] {
             select(&mut sc, &s, it);
@@ -1020,5 +1037,16 @@ mod tests {
         assert_eq!(key_label("ArrowUp"), "Up arrow");
         assert_eq!(pad_label("South", PadStyle::Generic), "Bottom");
         assert_eq!(pad_label("RightTrigger", PadStyle::Generic), "R2");
+    }
+
+    #[test]
+    fn turning_subtitles_on_keeps_the_rows_where_they_are() {
+        for second in [false, true] {
+            let (off, on) = (items(Page::Game, Filter::None, false, second), items(Page::Game, Filter::None, true, second));
+            let at = |v: &[Item]| v.iter().position(|&i| i == Item::Subtitles);
+            assert_eq!(at(&off), at(&on));
+            assert_eq!(row_height(off.len()), row_height(on.len()));
+            assert_eq!(off.contains(&Item::SecondScreen), second);
+        }
     }
 }

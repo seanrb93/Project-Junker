@@ -188,6 +188,8 @@ pub struct TextLog {
     pages: VecDeque<Vec<Line>>,
     /// the page the printer is on, if it's a page of dialogue
     current: Option<Vec<Line>>,
+    /// how many pages have ever been added
+    added: usize,
     pub font: Option<Font>,
 }
 
@@ -216,10 +218,7 @@ impl TextLog {
             page.sort_by_key(|l| l.y);
             // the same page again straight after itself (asking twice) reads no better for being there twice
             if !page.is_empty() && self.pages.back() != Some(&page) {
-                self.pages.push_back(page);
-                if self.pages.len() > MAX_PAGES {
-                    self.pages.pop_front();
-                }
+                self.add(page);
             }
         }
     }
@@ -261,10 +260,29 @@ impl TextLog {
         if page.is_empty() {
             return;
         }
+        self.add(page);
+    }
+
+    fn add(&mut self, page: Vec<Line>) {
         self.pages.push_back(page);
+        self.added += 1;
         if self.pages.len() > MAX_PAGES {
             self.pages.pop_front();
         }
+    }
+
+    pub fn added(&self) -> usize {
+        self.added
+    }
+
+    /// The newest `n` pages, or as many as are kept, oldest first.
+    pub fn last_pages(&self, n: usize) -> impl Iterator<Item = &[Line]> {
+        self.pages.iter().skip(self.pages.len().saturating_sub(n)).map(|p| &p[..])
+    }
+
+    /// The page being printed.
+    pub fn current_page(&self) -> Option<&[Line]> {
+        self.current.as_deref()
     }
 
     /// Everything to show, oldest first: each page's rows, then an empty row. `None` is an empty row.

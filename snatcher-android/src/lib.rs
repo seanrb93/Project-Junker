@@ -85,6 +85,38 @@ extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeChosen(
     }
 }
 
+/// What second screen there is (0 none, 1 external, 2 built in); returns whether to show the dialogue log on it.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeSecond(_env: *mut jni_sys::JNIEnv, _class: jni_sys::jclass, kind: jni_sys::jint) -> jni_sys::jboolean {
+    snatcher::second_screen::report(kind as u8) as jni_sys::jboolean
+}
+
+/// The dialogue log's pages from number `from` on, after how many there are and the one being printed.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeLog(env: *mut jni_sys::JNIEnv, _class: jni_sys::jclass, from: jni_sys::jint) -> jni_sys::jobjectArray {
+    let pages = snatcher::second_screen::since(from.max(0) as usize);
+    // SAFETY: the env is this call's own; the text has no NULs or characters past Latin-1, so it's as Java writes UTF-8
+    unsafe {
+        let class = ((**env).FindClass.unwrap())(env, c"java/lang/String".as_ptr());
+        if class.is_null() {
+            return std::ptr::null_mut();
+        }
+        let list = ((**env).NewObjectArray.unwrap())(env, pages.len() as jni_sys::jsize, class, std::ptr::null_mut());
+        if list.is_null() {
+            return list;
+        }
+        for (i, page) in pages.into_iter().enumerate() {
+            let s = ((**env).NewStringUTF.unwrap())(env, std::ffi::CString::new(page).unwrap_or_default().as_ptr());
+            if s.is_null() {
+                return std::ptr::null_mut();
+            }
+            ((**env).SetObjectArrayElement.unwrap())(env, list, i as jni_sys::jsize, s);
+            ((**env).DeleteLocalRef.unwrap())(env, s);
+        }
+        list
+    }
+}
+
 /// Opens Android's file picker, through the activity.
 fn ask(app: &AndroidApp) {
     let vm = app.vm_as_ptr() as *mut jni_sys::JavaVM;

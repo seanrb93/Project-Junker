@@ -1707,6 +1707,7 @@ impl Host for EmuHost {
         m.prg_ram[0x78BA] = 0;
         m.prg_ram[0x78BB] = 0;
         let s = self.shared.settings.lock().unwrap();
+        snatcher::second_screen::update(&self.log, s.second_screen);
         // a phone has both: whichever of the screen and a controller was used last aims, settled as the blaster's drawn
         if m.prg_ram[0x78F9] & 1 == 0 {
             self.touch_aims = self.shared.touch_last.load(Ordering::Relaxed);

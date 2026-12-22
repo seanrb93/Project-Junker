@@ -70,6 +70,7 @@ public class SnatcherActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         handler.post(screen);
+        handler.post(second);
     }
 
     @Override
@@ -77,6 +78,30 @@ public class SnatcherActivity extends NativeActivity {
         handler.removeCallbacks(screen);
         super.onPause();
     }
+
+    @Override
+    protected void onStop() {
+        // not in onPause: Android pauses the game for as long as the player uses something else beside it
+        handler.removeCallbacks(second);
+        secondScreen.hide();
+        super.onStop();
+    }
+
+    private final SecondScreen secondScreen = new SecondScreen(this);
+
+    /** Keeps the dialogue log on a second screen, if there is one, up to date. */
+    private final Runnable second = new Runnable() {
+        @Override
+        public void run() {
+            handler.removeCallbacks(this);
+            secondScreen.update();
+            handler.postDelayed(this, 200);
+        }
+    };
+
+    static native boolean nativeSecond(int kind);
+
+    static native String[] nativeLog(int from);
 
     private static final int CHOOSE_DISC = 1;
 
