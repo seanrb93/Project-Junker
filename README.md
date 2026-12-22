@@ -46,7 +46,7 @@ Saves and settings are kept next to the disc image.
 
 Subtitles and hints are a separate download on the Releases page: unpack `subtitles.tsv` and `hints.tsv` into the same folder as the disc image. Subtitles are off until you turn them on in the settings (F1, Game page).
 
-On Android, the CRT filter isn't available yet.
+On Android, the CRT filter isn't available yet, and controllers haven't been tested on a real device.
 
 ## Controls
 
