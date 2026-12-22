@@ -12,8 +12,8 @@ Get the latest version from the [Releases page](https://github.com/seanrb93/Snat
 
 | Version | File | Needs |
 |---|---|---|
-| Windows | `…-windows-x64.zip` | 64-bit Windows |
-| Linux | `…-linux-x64.tar.gz` | x86-64, glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39) |
+| Windows | `…-windows-x64.zip` | Windows 10 or newer, 64-bit |
+| Linux | `…-linux-x64.tar.gz` | x86-64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36) |
 | Android | `….apk` | Android 8.0 or newer |
 
 ## Getting started
@@ -40,7 +40,7 @@ Saves and settings are kept next to the disc image.
 - **Aim with the mouse** in the shooting sections
 - **Loading from Metal Gear's menu,** and auto-save to a slot you choose
 - **Dialogue log,** fast-forward, text speed and auto-advance
-- **Picture options:** a CRT filter, other filters, scaling, fullscreen and borders
+- **Picture options:** a CRT filter, other filters, scaling, fullscreen and borders made from the art on your disc
 - **Used commands dimmed,** so you can see what's left to try
 - **Optional subtitles** for voiced scenes, and **optional hints** given by Metal Gear or thought by Gillian
 
@@ -65,7 +65,7 @@ On Android, the CRT filter isn't available yet, and controllers haven't been tes
 | Fullscreen | F11 or Alt+Enter | |
 | Leave fullscreen, or quit | Esc | |
 
-With a mouse, click to choose and right-click to go back. On a touchscreen, tap to choose, and touch with a second finger or press Back to go back.
+With a mouse, click to choose and right-click to go back. On a touchscreen, tap to choose, or drag to point and lift to choose. To go back, hold still, touch with a second finger or press Back. In the shooting sections those draw the blaster, and a tap then fires. Touch with three fingers to pause, and to reach the dialogue log, fast-forward and the settings.
 
 ## Building from source
 
