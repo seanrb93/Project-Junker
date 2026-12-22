@@ -47,7 +47,6 @@ enum Item {
     Subtitles,
     SubtitleSize,
     SubtitleBox,
-    AddFiles,
     DimUsedCommands,
     Bind(Action),
     Reset,
@@ -109,7 +108,7 @@ fn items(p: Page, filter: Filter, subtitles: bool) -> Vec<Item> {
         },
         Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
         Page::Game => {
-            v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::MouseAim, Item::Rumble, Item::DimUsedCommands, Item::AddFiles, Item::Subtitles]);
+            v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::MouseAim, Item::Rumble, Item::DimUsedCommands, Item::Subtitles]);
             if subtitles {
                 v.extend([Item::SubtitleSize, Item::SubtitleBox]);
             }
@@ -126,7 +125,7 @@ const VALUE_X: usize = 128;
 
 /// The rows' spacing: closer when there are many.
 fn row_height(n: usize) -> usize {
-    if n > 13 { 11 } else { 13 }
+    if n > 12 { 11 } else { 13 }
 }
 
 fn cycle<T: Copy + PartialEq>(list: &[T], cur: T, dir: i32) -> T {
@@ -328,7 +327,6 @@ impl SettingsScreen {
             }
             Press::Confirm => match self.item(s) {
                 Item::Close => o.closed = true,
-                Item::AddFiles => crate::extras::ask(),
                 Item::Reset => {
                     self.reset(s);
                     // the page may have lost a row: stay on this one
@@ -442,7 +440,7 @@ impl SettingsScreen {
                 s.dim_used_commands = !s.dim_used_commands;
                 true
             }
-            Item::Bind(_) | Item::AddFiles | Item::Reset | Item::Close => false,
+            Item::Bind(_) | Item::Reset | Item::Close => false,
         }
     }
 
@@ -492,11 +490,6 @@ impl SettingsScreen {
 
     fn back_name(&self) -> String {
         if self.pad_style == PadStyle::Generic { "Back".into() } else { pad_label("East", self.pad_style) }
-    }
-
-    /// Says something on the help line until the next press.
-    pub fn say(&mut self, text: String) {
-        self.note = Some(text);
     }
 
     /// A key was pressed while capturing. Returns whether something changed.
@@ -585,7 +578,7 @@ impl SettingsScreen {
             Item::SubtitleBox => onoff(s.subtitle_box),
             Item::DimUsedCommands => onoff(s.dim_used_commands),
             Item::Bind(a) => format!("{} / {}", key_label(&s.keys[a.index()]), pad_label(&s.pads[a.index()], self.pad_style)),
-            Item::AddFiles | Item::Reset | Item::Close => String::new(),
+            Item::Reset | Item::Close => String::new(),
         }
     }
 
@@ -614,7 +607,6 @@ impl SettingsScreen {
             Item::Subtitles => "Subtitles".into(),
             Item::SubtitleSize => "Subtitle size".into(),
             Item::SubtitleBox => "Subtitle box".into(),
-            Item::AddFiles => "Load subtitles, hints".into(),
             Item::DimUsedCommands => "Dim used commands".into(),
             Item::Bind(a) => a.label().into(),
             Item::Reset => "Reset to Default".into(),
@@ -665,8 +657,6 @@ impl SettingsScreen {
             n.clone()
         } else if matches!(self.item(s), Item::Bind(_)) {
             format!("{}: change   {}: close", self.confirm_name(), self.back_name())
-        } else if self.item(s) == Item::AddFiles {
-            "Choose their .zip, or the .tsv files".into()
         } else {
             format!("Left/Right: change   {}: close", self.back_name())
         };
@@ -1028,16 +1018,5 @@ mod tests {
         assert_eq!(key_label("ArrowUp"), "Up arrow");
         assert_eq!(pad_label("South", PadStyle::Generic), "Bottom");
         assert_eq!(pad_label("RightTrigger", PadStyle::Generic), "R2");
-    }
-
-    #[test]
-    fn choosing_to_load_files_asks_for_them_once() {
-        let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
-        go_to(&mut sc, &mut s, Page::Game);
-        select(&mut sc, &s, Item::AddFiles);
-        assert_eq!(sc.press(Press::Right, &mut s), Outcome::default());
-        assert!(!crate::extras::asked());
-        assert_eq!(sc.press(Press::Confirm, &mut s), Outcome::default());
-        assert!(crate::extras::asked() && !crate::extras::asked());
     }
 }

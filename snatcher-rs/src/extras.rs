@@ -1,38 +1,78 @@
-//! Loading subtitles.tsv and hints.tsv, or the zip they come in, from inside the game. The settings ask, and the player
-//! is shown the platform's file picker: `ask_with_dialog` on a computer, and SnatcherActivity.java on Android, which looks
-//! a few times a second for having been asked.
+//! Loading subtitles.tsv and hints.tsv, or the zip they come in, as the game starts for the first time: see `NoDisc`, which
+//! asks. The player is shown the platform's file picker: the system's own dialog on a computer, and SnatcherActivity.java's
+//! on Android, which looks a few times a second for having been asked.
 
 use crate::hints::{self, Hints};
+use crate::settings::Settings;
 use crate::subtitles;
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static ASKED: AtomicBool = AtomicBool::new(false);
 static ANSWER: Mutex<Option<Result<Added, String>>> = Mutex::new(None);
 
-/// What was put in place.
+/// What was put in place: neither, if the player backed out.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Added {
     pub subtitles: bool,
     pub hints: bool,
 }
 
-pub fn ask() {
-    ASKED.store(true, Ordering::Relaxed);
+/// Whether to ask about them, with the disc image at `image`: once, and not if there are some there already.
+pub fn to_ask(image: &Path) -> bool {
+    let there = [subtitles::FILE_NAME, subtitles::CD_FILE_NAME, hints::FILE].iter().any(|f| image.with_file_name(f).exists());
+    let ini = image.with_file_name("snatcher.ini");
+    let asked = there || Settings::load(&ini).extras_asked;
+    // where nothing can be saved, the answer couldn't be either
+    !asked && fs::OpenOptions::new().append(true).open(&ini).is_ok()
 }
 
-/// Whether the player has asked to choose files, since this was last called.
+/// The player has answered, for good.
+pub fn settle(dir: &Path, subtitles: bool) {
+    let ini = dir.join("snatcher.ini");
+    let mut s = Settings::load(&ini);
+    s.extras_asked = true;
+    s.subtitles |= subtitles;
+    s.save(&ini);
+}
+
+/// Has the player choose files, to go in `dir`. There's always an answer.
+pub fn ask(dir: &Path) {
+    if cfg!(target_os = "android") {
+        ASKED.store(true, Ordering::Relaxed);
+    }
+    #[cfg(not(target_os = "android"))]
+    ask_with_dialog(dir);
+    let _ = dir;
+}
+
+/// Whether files have been asked for, since this was last called.
 pub fn asked() -> bool {
     ASKED.swap(false, Ordering::Relaxed)
 }
 
-/// The files chosen, to go in `dir`, or why they couldn't be read.
+/// The files chosen, to go in `dir`, or why they couldn't be read. The game shows the subtitles from then on.
 pub fn chosen(files: Result<Vec<Vec<u8>>, String>, dir: &Path) {
-    let answer = files.and_then(|f| install(&unpacked(f), dir));
+    let answer = files.and_then(|f| if f.is_empty() { Ok(Added::default()) } else { install(&unpacked(f), dir) });
+    if let Ok(a) = answer {
+        if a != Added::default() {
+            settle(dir, a.subtitles);
+        }
+    }
     *ANSWER.lock().unwrap() = Some(answer);
+}
+
+/// The files at these paths, to go in `dir`.
+pub fn chosen_paths(paths: &[PathBuf], dir: &Path) {
+    let read = |p: &PathBuf| {
+        let mut f = Vec::new();
+        fs::File::open(p).and_then(|o| o.take(MOST + 1).read_to_end(&mut f)).map_err(|_| "Couldn't read that file")?;
+        if f.len() as u64 > MOST { Err("That file's too big") } else { Ok(f) }
+    };
+    chosen(paths.iter().map(read).collect::<Result<_, _>>().map_err(String::from), dir);
 }
 
 /// What came of it, once.
@@ -42,26 +82,17 @@ pub fn answer() -> Option<Result<Added, String>> {
 
 /// Asks with the system's own file dialog, for files to go in `dir`.
 #[cfg(not(target_os = "android"))]
-pub fn ask_with_dialog(dir: &Path) {
+fn ask_with_dialog(dir: &Path) {
     use crate::no_disc::{Kinds, kinds, show_dialog};
     static KINDS: Kinds = kinds(c"Subtitles and hints", c"zip;tsv;ZIP;TSV");
     /// where the files go, while there's a dialog open
-    static DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
-    if DIR.lock().unwrap().replace(dir.into()).is_some() {
-        *ANSWER.lock().unwrap() = Some(Err("The file window is already open".into()));
-        return;
-    }
+    static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+    *DIR.lock().unwrap() = Some(dir.into());
     show_dialog(&KINDS, true, |paths| {
         let Some(dir) = DIR.lock().unwrap().take() else { return };
-        let read = |p: &std::path::PathBuf| {
-            let mut f = Vec::new();
-            fs::File::open(p).and_then(|o| o.take(MOST + 1).read_to_end(&mut f)).map_err(|_| "Couldn't read that file")?;
-            if f.len() as u64 > MOST { Err("That file's too big") } else { Ok(f) }
-        };
         match paths {
-            Ok(p) if p.is_empty() => {}
-            Ok(p) => chosen(p.iter().map(read).collect::<Result<_, _>>().map_err(String::from), &dir),
-            Err(_) => chosen(Err("There's no file dialog here".into()), &dir),
+            Ok(p) => chosen_paths(&p, &dir),
+            Err(_) => chosen(Err("There's no file dialog here. Unpack the .zip into the disc image's folder, start again, and turn subtitles on in the settings".into()), &dir),
         }
     });
 }
@@ -246,5 +277,26 @@ mod tests {
             // whatever comes out is as it went in
             assert!(unzip(&z).iter().all(|f| f == long.as_bytes() || *f == stored));
         }
+    }
+
+    #[test]
+    fn its_asked_once_unless_they_are_there() {
+        let dir = std::env::temp_dir().join(format!("snatcher_to_ask_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("a.chd");
+        let ini = dir.join("snatcher.ini");
+        assert!(to_ask(&image) && to_ask(&image));
+        fs::write(dir.join("hints.tsv"), "").unwrap();
+        assert!(!to_ask(&image));
+        fs::remove_file(dir.join("hints.tsv")).unwrap();
+        settle(&dir, false);
+        assert!(!to_ask(&image) && !Settings::load(&ini).subtitles);
+        // loading some turns the subtitles on, and that's an answer too
+        fs::remove_file(&ini).unwrap();
+        chosen(Ok(vec![b"source\tnumber\tfrom\tto\ttext\nvoice\t608\t0\t2\tA line.\n".to_vec()]), &dir);
+        assert_eq!(answer(), Some(Ok(Added { subtitles: true, hints: false })));
+        let s = Settings::load(&ini);
+        assert!(s.subtitles && s.extras_asked);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
