@@ -15,7 +15,8 @@ use snatcher::picture;
 use snatcher::sched::{self, Host};
 use snatcher::settings::{ACTIONS, Action, Settings, TextSpeed};
 use snatcher::settings_screen::{PadStyle, Press, SettingsScreen};
-use snatcher::gl_present::GlPresenter;
+use snatcher::gl_present::{GlPresenter, Screen};
+use snatcher::no_disc::NoDisc;
 use snatcher::menu_hints::MenuHints;
 use snatcher::subtitles::{self, CdTranscript, Style, Tracker, TranscriptFile};
 use snatcher::textlog::{self, TextLog};
@@ -33,7 +34,7 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-use winit::window::{Fullscreen, Icon, Window, WindowId};
+use winit::window::{Fullscreen, Icon, Window, WindowAttributes, WindowId};
 
 /// Sound kept queued ahead of the device: enough to ride out a frame's work, little enough to stay in step with the picture.
 const QUEUE_TARGET: usize = 1800;
@@ -1456,6 +1457,9 @@ fn nav_bit(k: KeyCode) -> u32 {
     }
 }
 
+/// Everything but the frame that a shown picture depends on: the frame's size and the window's, and the settings.
+type Look = (usize, usize, usize, usize, snatcher::settings::Scale, snatcher::settings::Filter, u32, u32, snatcher::settings::Cable, snatcher::settings::Border);
+
 struct App {
     shared: Arc<Shared>,
     pause_on_focus_loss: bool,
@@ -1467,8 +1471,11 @@ struct App {
     pointer_active: Instant,
     alt: bool,
     frame: Vec<u32>,
+    /// the frame before, and how it was shown: when nothing's changed, OpenGL has the result already
+    last_frame: Vec<u32>,
+    shown: Option<Look>,
     window: Option<Rc<Window>>,
-    /// the way to draw, if OpenGL 3.3 is there; `surface` otherwise
+    /// the way to draw, if OpenGL is there (3.3, or ES 3 on Android); `surface` otherwise
     gl: Option<GlPresenter>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     window_buffer: Vec<u32>,
@@ -1485,30 +1492,8 @@ struct App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let attrs = Window::default_attributes()
-            .with_title("Snatcher")
-            .with_inner_size(LogicalSize::new(320 * 3, 224 * 3))
-            .with_window_icon(Icon::from_resource(1, None).ok())
-            .with_taskbar_icon(Icon::from_resource(1, None).ok());
-        let w = match GlPresenter::create(el, attrs.clone()) {
-            Ok((w, gl)) => {
-                self.gl = Some(gl);
-                Rc::new(w)
-            }
-            Err(e) => {
-                self.report_gl_problem(&format!("no OpenGL 3.3: {}", e));
-                let w = Rc::new(el.create_window(attrs).expect("window"));
-                let ctx = softbuffer::Context::new(w.clone()).expect("softbuffer");
-                self.surface = Some(softbuffer::Surface::new(&ctx, w.clone()).expect("surface"));
-                w
-            }
-        };
-        self.window = Some(w);
-        if self.start_fullscreen {
-            self.set_fullscreen(true);
+        if self.window.is_none() {
+            self.take_screen(Screen::open(el, window_attributes()));
         }
     }
 
@@ -1623,22 +1608,51 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::Focused(focused) => {
-                self.shared.focused.store(focused, Ordering::Relaxed);
-                if !focused {
-                    // key releases won't reach us while another window is active
-                    self.shared.keys.store(0, Ordering::Relaxed);
-                    self.shared.nav_keys.store(0, Ordering::Relaxed);
-                    self.shared.mouse_buttons.store(0, Ordering::Relaxed);
-                }
-                self.shared.paused.store(!focused && self.pause_on_focus_loss, Ordering::Relaxed);
-            }
+            WindowEvent::Focused(focused) => self.focus(focused),
             _ => {}
         }
     }
 }
 
+fn window_attributes() -> WindowAttributes {
+    let attrs = Window::default_attributes().with_title("Snatcher").with_inner_size(LogicalSize::new(320 * 3, 224 * 3));
+    // Windows takes the icon from the exe's resources; elsewhere it's the picture built in
+    #[cfg(windows)]
+    let attrs = attrs.with_window_icon(Icon::from_resource(1, None).ok()).with_taskbar_icon(Icon::from_resource(1, None).ok());
+    attrs
+}
+
 impl App {
+    fn focus(&mut self, focused: bool) {
+        self.shared.focused.store(focused, Ordering::Relaxed);
+        if !focused {
+            // key releases won't reach us while another window is active
+            self.shared.keys.store(0, Ordering::Relaxed);
+            self.shared.nav_keys.store(0, Ordering::Relaxed);
+            self.shared.mouse_buttons.store(0, Ordering::Relaxed);
+        }
+        self.shared.paused.store(!focused && self.pause_on_focus_loss, Ordering::Relaxed);
+    }
+
+    /// The player may have gone to another window while the disc was copied: it's for the game to wait then, as if
+    /// they'd left it.
+    fn look_for_focus(&mut self) {
+        if self.window.as_ref().is_some_and(|w| !w.has_focus()) {
+            self.focus(false);
+        }
+    }
+
+    /// The window to play in from now on.
+    fn take_screen(&mut self, s: Screen) {
+        if let Some(e) = &s.problem {
+            self.report_gl_problem(&format!("no OpenGL: {}", e));
+        }
+        (self.gl, self.surface, self.window) = (s.gl, s.surface, Some(s.window));
+        if self.start_fullscreen {
+            self.set_fullscreen(true);
+        }
+    }
+
     fn is_fullscreen(&self) -> bool {
         self.window.as_ref().is_some_and(|w| w.fullscreen().is_some())
     }
@@ -1677,6 +1691,7 @@ impl App {
         // copy the picture and let go: the game thread needs this lock to deliver its next frame
         let (w, h) = {
             let v = self.shared.video.lock().unwrap();
+            std::mem::swap(&mut self.frame, &mut self.last_frame);
             self.frame.clear();
             self.frame.extend_from_slice(&v.pixels);
             (v.w, v.h)
@@ -1704,18 +1719,25 @@ impl App {
             self.border_new = true;
         }
         if let Some(gl) = &mut self.gl {
+            let look = (w, h, dw_u, dh_u, scale, filter, brightness, scanlines, cable, style);
+            // the aerial cable's picture is never still, whatever it shows
+            let unsteady = filter == snatcher::settings::Filter::Crt && cable == snatcher::settings::Cable::Rf;
+            let fresh = unsteady || self.shown != Some(look) || self.frame != self.last_frame;
+            self.shown = Some(look);
             let r = picture::layout(scale, dw_u, dh_u);
             gl.cable = cable.shader_value();
-            let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && r.w > 0 && r.h > 0 && gl.crt_ready() && gl.show_crt(&self.frame, w, h, r, dw_u, dh_u, brightness, bordered.then_some((&self.border_buffer[..], self.border_new)));
+            let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && r.w > 0 && r.h > 0 && gl.crt_ready() && gl.show_crt(&self.frame, fresh, w, h, r, dw_u, dh_u, brightness, bordered.then_some((&self.border_buffer[..], self.border_new)));
             // what's drawn without the CRT's shaders doesn't give them the new border
-            self.border_new &= !crt_drawn;
+            self.border_new &= !(crt_drawn && bordered);
             if !crt_drawn {
-                self.window_buffer.resize(dw_u * dh_u, 0);
-                picture::render(&mut self.window_buffer, dw_u, dh_u, &self.frame, w, h, scale, filter, brightness, scanlines);
-                if bordered {
-                    copy_border(&mut self.window_buffer, &self.border_buffer, dw_u, around);
+                if fresh {
+                    self.window_buffer.resize(dw_u * dh_u, 0);
+                    picture::render(&mut self.window_buffer, dw_u, dh_u, &self.frame, w, h, scale, filter, brightness, scanlines);
+                    if bordered {
+                        copy_border(&mut self.window_buffer, &self.border_buffer, dw_u, around);
+                    }
                 }
-                gl.show_buffer(&self.window_buffer, dw_u, dh_u);
+                gl.show_buffer(fresh.then_some(&self.window_buffer[..]), dw_u, dh_u);
             }
             if let Some(e) = gl.crt_error.clone() {
                 if !self.told_crt_error {
@@ -1841,17 +1863,14 @@ fn start_audio(shared: &Arc<Shared>) -> Option<cpal::Stream> {
     Some(stream)
 }
 
-fn find_cue() -> Option<PathBuf> {
-    if let Some(a) = std::env::args().nth(1) {
-        return Some(PathBuf::from(a));
-    }
-    let mut dirs = vec![PathBuf::from(".")];
-    if let Ok(e) = std::env::current_exe() {
-        if let Some(d) = e.parent() {
-            dirs.push(d.to_path_buf());
-        }
-    }
-    dirs.iter().find_map(|d| snatcher::disc::find_image(d))
+/// The program's own folder, and the disc images to try: the one given, or those there or in the current folder.
+fn find_images() -> (PathBuf, Vec<PathBuf>) {
+    let dir = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf())).unwrap_or_else(|| PathBuf::from("."));
+    let images = match std::env::args_os().nth(1) {
+        Some(a) => vec![PathBuf::from(a)],
+        None => [Path::new("."), &dir].iter().flat_map(|d| snatcher::disc::find_images(d)).collect(),
+    };
+    (dir, images)
 }
 
 fn message(text: &str) {
@@ -1864,18 +1883,92 @@ fn message(text: &str) {
 }
 
 fn main() {
-    let t0 = Instant::now();
-    let Some(cue) = find_cue() else {
-        message("Put this next to \"Snatcher (USA).cue\" or \"Snatcher (USA).chd\", or give the path to the .cue or .chd file as the argument.");
-        return;
-    };
-    let disc = match Disc::open(Path::new(&cue)) {
-        Ok(d) => d,
-        Err(e) => {
-            message(&format!("Can't read {}: {}", cue.display(), e));
-            return;
+    let event_loop = EventLoop::<()>::with_user_event().build().expect("event loop");
+    let (dir, images) = find_images();
+    start(images, dir, event_loop, Box::new(snatcher::no_disc::ask_with_dialog));
+}
+
+/// What the window is for: asking for the disc, until there's one, and then the game.
+struct Stages {
+    no_disc: Option<NoDisc>,
+    game: Option<(App, Option<cpal::Stream>)>,
+    proxy: EventLoopProxy<()>,
+}
+
+impl Stages {
+    fn now(&mut self) -> &mut dyn ApplicationHandler {
+        match &mut self.game {
+            Some((app, _)) => app,
+            None => self.no_disc.as_mut().expect("one or the other"),
         }
-    };
+    }
+}
+
+impl ApplicationHandler for Stages {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        self.now().resumed(el);
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, e: ()) {
+        self.now().user_event(el, e);
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+        self.now().window_event(el, id, ev);
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.now().about_to_wait(el);
+        // on Android it waits for the app to be back on the screen
+        let Some(n) = self.no_disc.as_mut().filter(|n| n.screen.is_some()) else { return };
+        let Some(image) = n.ready.take() else { return };
+        match Disc::open(&image) {
+            Ok(disc) => {
+                let screen = n.screen.take().expect("just looked");
+                self.no_disc = None;
+                let (mut app, stream) = begin(image, disc, self.proxy.clone());
+                el.set_control_flow(ControlFlow::Wait);
+                app.take_screen(screen);
+                app.look_for_focus();
+                self.game = Some((app, stream));
+            }
+            Err(e) => n.problem(format!("CAN'T READ {}: {e}", image.display())),
+        }
+    }
+}
+
+/// The game from the first of `images` that opens, in a window of `event_loop`'s, until the window closes. If none does,
+/// the player is asked for one with `ask`, to go in `dir`.
+pub fn start(images: Vec<PathBuf>, dir: PathBuf, event_loop: EventLoop<()>, ask: Box<dyn Fn()>) {
+    let proxy = event_loop.create_proxy();
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut stages = Stages { no_disc: None, game: None, proxy: proxy.clone() };
+    snatcher::no_disc::clear_up(&dir);
+    let mut problem = "NO DISC IMAGE FOUND.".to_string();
+    for image in images {
+        match Disc::open(&image) {
+            Ok(disc) => {
+                stages.game = Some(begin(image, disc, proxy));
+                break;
+            }
+            Err(e) => problem = format!("CAN'T READ {}: {e}", image.display()),
+        }
+    }
+    if stages.game.is_none() {
+        stages.no_disc = Some(NoDisc::new(dir, problem, window_attributes(), ask));
+    }
+    let _ = event_loop.run_app(&mut stages);
+    // the sound stops here; the window and its OpenGL go with the process, as the display they belong to is gone already
+    if let Some((_, stream)) = &mut stages.game {
+        drop(stream.take());
+    }
+    std::process::exit(0);
+}
+
+/// Starts the game from the disc at `cue`: its threads, and what shows it and takes the player's input. The sound plays
+/// for as long as the stream is kept.
+fn begin(cue: PathBuf, disc: Disc, proxy: EventLoopProxy<()>) -> (App, Option<cpal::Stream>) {
+    let t0 = Instant::now();
     // no console in the release build: leave a report where the player can find it
     let crash_path = cue.with_extension("crash.txt");
     std::panic::set_hook(Box::new(move |info| {
@@ -1907,9 +2000,6 @@ Details are in {}", info, crash_path.display()));
         machine.brm.load_bytes(&d);
     }
 
-    let event_loop = EventLoop::<()>::with_user_event().build().expect("event loop");
-    event_loop.set_control_flow(ControlFlow::Wait);
-    let proxy = event_loop.create_proxy();
     let shared = Arc::new(Shared {
         video: Mutex::new(Video::default()),
         keys: AtomicU32::new(0),
@@ -1954,10 +2044,8 @@ Details are in {}", info, crash_path.display()));
         })
         .expect("game thread");
 
-    let mut app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), pointer_active: Instant::now(), alt: false, frame: Vec::new(), window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), border_disc: None, border_art: None, told_crt_error: false };
-    let _ = event_loop.run_app(&mut app);
-    drop(stream);
-    std::process::exit(0);
+    let app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), pointer_active: Instant::now(), alt: false, frame: Vec::new(), last_frame: Vec::new(), shown: None, window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), border_disc: None, border_art: None, told_crt_error: false };
+    (app, stream)
 }
 
 #[cfg(test)]

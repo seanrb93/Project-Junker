@@ -7,6 +7,7 @@ pub mod hints;
 pub mod load_menu;
 pub mod hw;
 pub mod borders;
+pub mod no_disc;
 pub mod picture;
 pub mod quick_load;
 pub mod scenes;
