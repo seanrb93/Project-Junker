@@ -1,7 +1,7 @@
 //! Snatcher as an Android app: the desktop game's start-up, entered from Android's `android_main` instead of `main`.
 //!
 //! The disc image (a .cue with its .bin, or a .chd) goes in the app's own folder on the phone's storage (Android/data/<this app>/files), copied there
-//! over USB or with a file manager, with the saves, settings, subtitles.tsv, hints.tsv and borders beside it, as on
+//! over USB or with a file manager, with the saves, settings, subtitles.tsv and hints.tsv beside it, as on
 //! the desktop. Until it's there the app says where to put it.
 
 // The game's main.rs, as it is: its `main` isn't used here, and its Windows-only parts are left out by `cfg`.

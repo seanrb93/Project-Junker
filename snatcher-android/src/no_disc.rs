@@ -99,8 +99,8 @@ fn lines(dir: &Path) -> Vec<String> {
         dir.display().to_string(),
         "OVER USB OR WITH A FILE MANAGER, THEN START THE APP AGAIN.".into(),
         String::new(),
-        "SAVES, snatcher.ini, subtitles.tsv, hints.tsv".into(),
-        "AND THE borders FOLDER GO IN THE SAME PLACE.".into(),
+        "SAVES, snatcher.ini, subtitles.tsv AND hints.tsv".into(),
+        "GO IN THE SAME PLACE.".into(),
     ]
 }
 

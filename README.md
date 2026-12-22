@@ -40,7 +40,7 @@ Saves and settings are kept next to the disc image.
 - **Aim with the mouse** in the shooting sections
 - **Loading from Metal Gear's menu,** and auto-save to a slot you choose
 - **Dialogue log,** fast-forward, text speed and auto-advance
-- **Picture options:** a CRT filter, other filters, scaling, fullscreen and borders
+- **Picture options:** a CRT filter, other filters, scaling, fullscreen and borders made from the art on your disc
 - **Used commands dimmed,** so you can see what's left to try
 - **Optional subtitles** for voiced scenes, and **optional hints** given by Metal Gear or thought by Gillian
 

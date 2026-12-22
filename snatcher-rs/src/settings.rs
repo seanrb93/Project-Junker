@@ -15,21 +15,15 @@ pub enum Scale {
 pub enum Border {
     /// black
     Off,
-    /// the Snatcher blueprint with the logo (see `borders`)
+    /// the Snatcher blueprint with the logo; these are all from the disc: see `borders`
     Blueprint,
-    /// pictures supplied next to the `.cue` (see `borders::cover`)
-    Cover,
-    /// a picture of the cast supplied next to the `.cue` (see `borders::characters`)
-    Characters,
-    /// Jamie, from the disc (see `borders::jamie`)
+    /// Jamie and Gillian in the intro
     Jamie,
-    /// Mika, from the disc (see `borders::mika`)
+    /// Mika
     Mika,
-    /// Katrina, from the disc (see `borders::katrina`)
+    /// Katrina
     Katrina,
-    /// a poster supplied next to the `.cue` (see `borders::poster`)
-    Poster,
-    /// Metal Gear Mk-II, from the disc (see `borders::metal_gear`)
+    /// Metal Gear Mk-II
     MetalGear,
 }
 
@@ -248,12 +242,9 @@ fn border_name(b: Border) -> &'static str {
     match b {
         Border::Off => "off",
         Border::Blueprint => "blueprint",
-        Border::Cover => "cover",
-        Border::Characters => "characters",
         Border::Jamie => "jamie",
         Border::Mika => "mika",
         Border::Katrina => "katrina",
-        Border::Poster => "poster",
         Border::MetalGear => "metal_gear",
     }
 }
@@ -319,12 +310,9 @@ impl Settings {
                 "border" => {
                     s.border = match v {
                         "blueprint" => Border::Blueprint,
-                        "cover" => Border::Cover,
-                        "characters" => Border::Characters,
                         "jamie" => Border::Jamie,
                         "mika" => Border::Mika,
                         "katrina" => Border::Katrina,
-                        "poster" => Border::Poster,
                         "metal_gear" => Border::MetalGear,
                         _ => Border::Off,
                     }
