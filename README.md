@@ -39,13 +39,14 @@ Saves and settings are kept next to the game's copy of the disc image. On Androi
 - **Aim with the mouse** in the shooting sections
 - **Loading from Metal Gear's menu,** and auto-save to a slot you choose
 - **Dialogue log,** fast-forward, text speed and auto-advance
+- **Two screens:** on Android handhelds with a second screen, such as the AYN Thor, the dialogue log stays open on it
 - **Picture options:** a CRT filter, other filters, scaling, fullscreen and borders made from the art on your disc
 - **Used commands dimmed,** so you can see what's left to try
 - **Optional subtitles** for voiced scenes, and **optional hints** given by Metal Gear or thought by Gillian
 
 Subtitles and hints are a separate download on the Releases page: unpack `subtitles.tsv` and `hints.tsv` into the folder with the game's copy of the disc image: the program's own, or on Android the one above. Subtitles are off until you turn them on in the settings (F1, Game page).
 
-On Android, controllers haven't been tested on a real device.
+On Android, controllers and the second-screen log haven't been tested on a real device.
 
 ## Controls
 
