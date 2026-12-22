@@ -6,7 +6,7 @@
 //! skull a third of the way in.
 
 use crate::disc::Disc;
-use crate::picture::Rect;
+use crate::picture::{Rect, lerp};
 use crate::scenes;
 use crate::settings::Border;
 
@@ -121,6 +121,12 @@ fn outlined(img: &Image, ink: u32) -> Image {
     (lw, lh, out)
 }
 
+/// How far column `x` has gone from the left bar's art to the right's, of 256: above and below the picture at `r` the
+/// two meet, and they needn't fit together, so one fades into the other over the middle half.
+fn across(x: usize, r: Rect) -> u32 {
+    ((x as f32 - r.x as f32) / r.w as f32 * 512.0 - 128.0).clamp(0.0, 256.0) as u32
+}
+
 /// Fills the bars round the picture at `r` with the blueprint border.
 fn draw_blueprint(buf: &mut [u32], dw: usize, dh: usize, r: Rect, art: &Blueprint) {
     if buf.len() < dw * dh || r.w == 0 || r.h == 0 {
@@ -145,8 +151,8 @@ fn draw_blueprint(buf: &mut [u32], dw: usize, dh: usize, r: Rect, art: &Blueprin
             if inside_rows && (r.x..right).contains(&x) {
                 continue;
             }
-            let gx = if x < r.x { (x as f32 / sx) as i32 } else if x >= right { (skull_from + (x - right) as f32 / sx) as i32 } else { (x as f32 / sx) as i32 };
-            buf[y * dw + x] = sheet[row + gx.rem_euclid(bw as i32) as usize] & 0xFF_FFFF;
+            let at = |gx: f32| sheet[row + (gx.floor() as i32).rem_euclid(bw as i32) as usize];
+            buf[y * dw + x] = lerp(at(x as f32 / sx), at(skull_from + (x as f32 - right as f32) / sx), across(x, r));
         }
     }
     // only beside the picture: a tall window's bars above and below get the sheet alone
@@ -352,13 +358,14 @@ fn draw_pair(buf: &mut [u32], dw: usize, dh: usize, r: Rect, art: &Pair) {
             if inside_rows && (r.x..right).contains(&x) {
                 continue;
             }
-            let gx = if x < r.x + r.w / 2 { x as f32 / kx } else { right_from + (x as f32 - right as f32) / kx };
-            buf[y * dw + x] = back[gy * bw + (gx.max(0.0) as usize).min(bw - 1)] & 0xFF_FFFF;
+            // turned back at the left edge, as the right bar's part may start close to it
+            let at = |gx: f32| back[gy * bw + (gx.abs() as usize).min(bw - 1)];
+            buf[y * dw + x] = lerp(at(x as f32 / kx), at(right_from + (x as f32 - right as f32) / kx), across(x, r));
         }
     }
     // the close-ups, framed, in the middle of each bar
-    let margin = (18.0 * dh as f32 / 1080.0) as usize;
-    let frame = (6.0 * dh as f32 / 1080.0).max(1.0) as usize;
+    let margin = (18.0 * r.h as f32 / 1080.0) as usize;
+    let frame = (6.0 * r.h as f32 / 1080.0).max(1.0) as usize;
     for (img, face, x0, bar) in [(Some(&art.left), art.faces.0, 0, r.x), (art.right.as_ref(), art.faces.1, right, dw - right)] {
         let Some(img) = img else { continue };
         let (w, h, px) = img;
@@ -393,7 +400,7 @@ mod pair_tests {
         let pic = |w: usize, h: usize, c: u32| (w, h, vec![0xFF00_0000 | c; w * h]);
         let art = Pair { back: pic(500, 120, 1), left: pic(80, 180, 2), right: Some(pic(190, 128, 3)), faces: FACES, back_right: None, left_until: None };
         let (dw, dh) = (1920, 1080);
-        let r = crate::picture::layout(crate::settings::Scale::Fit, dw, dh);
+        let r = crate::picture::layout(crate::settings::Scale::Fit, Border::Mika, dw, dh);
         let mut buf = vec![0x0012_3456; dw * dh];
         draw_pair(&mut buf, dw, dh, r, &art);
         assert!((0..dh).all(|y| buf[y * dw + r.x..y * dw + r.x + r.w].iter().all(|&p| p == 0x0012_3456)));
@@ -410,7 +417,7 @@ mod pair_tests {
         let back = (192, 128, (0..192 * 128).map(|i| 0xFF00_0000 | (i % 192 + 1) as u32).collect());
         let art = Pair { back, left: (8, 8, vec![0xFF00_0000; 64]), right: None, faces: (0.5, 0.0), back_right: Some(0.69), left_until: None };
         let (dw, dh) = (1920, 1080);
-        let r = crate::picture::layout(crate::settings::Scale::Fit, dw, dh);
+        let r = crate::picture::layout(crate::settings::Scale::Fit, Border::Mika, dw, dh);
         let mut buf = vec![0; dw * dh];
         draw_pair(&mut buf, dw, dh, r, &art);
         // the middle of the right bar shows column 132 or so, right down the bar
@@ -418,7 +425,7 @@ mod pair_tests {
         assert!((131..=134).contains(&(buf[dh / 2 * dw + x] as usize - 1)));
         assert_eq!(buf[dw + x], buf[(dh - 2) * dw + x]);
         // the left bar reaches no further than 0.25 of the way across: on a wide window, enlarged until it fits
-        let (dw, r) = (2560, crate::picture::layout(crate::settings::Scale::Fit, 2560, dh));
+        let (dw, r) = (2560, crate::picture::layout(crate::settings::Scale::Fit, Border::Mika, 2560, dh));
         let mut buf = vec![0; dw * dh];
         draw_pair(&mut buf, dw, dh, r, &Pair { left_until: Some(0.25), ..art });
         // a row above the close-up
@@ -485,7 +492,7 @@ mod tests {
     fn the_bars_fill_from_the_sheet_and_leave_the_picture() {
         let a = art();
         let (dw, dh) = (1920, 1080);
-        let r = crate::picture::layout(crate::settings::Scale::Fit, dw, dh);
+        let r = crate::picture::layout(crate::settings::Scale::Fit, Border::Mika, dw, dh);
         let mut buf = vec![0x0012_3456; dw * dh];
         draw_blueprint(&mut buf, dw, dh, r, &a);
         assert!((0..dh).all(|y| buf[y * dw + r.x..y * dw + r.x + r.w].iter().all(|&p| p == 0x0012_3456)));

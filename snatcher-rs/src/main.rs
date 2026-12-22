@@ -1976,8 +1976,10 @@ impl ApplicationHandler for App {
                 }
                 let Some(win) = &self.window else { return };
                 let size = win.inner_size();
-                let scale = self.shared.settings.lock().unwrap().scale;
-                let r = picture::layout(scale, size.width as usize, size.height as usize);
+                let r = {
+                    let s = self.shared.settings.lock().unwrap();
+                    picture::layout(s.scale, s.border, size.width as usize, size.height as usize)
+                };
                 let (x, y) = picture::window_to_game(r, position.x, position.y);
                 self.shared.mouse_at.store((x as u32) << 8 | y as u32, Ordering::Relaxed);
             }
@@ -2016,8 +2018,11 @@ impl ApplicationHandler for App {
                 if self.touch.points(t.id) {
                     if let Some(win) = &self.window {
                         let size = win.inner_size();
-                        let scale = self.shared.settings.lock().unwrap().scale;
-                        let r = picture::layout(scale, size.width as usize, size.height as usize);
+                        let (scale, border) = {
+                            let s = self.shared.settings.lock().unwrap();
+                            (s.scale, s.border)
+                        };
+                        let r = picture::layout(scale, border, size.width as usize, size.height as usize);
                         let (x, y) = picture::window_to_game(r, t.location.x, t.location.y);
                         let was = self.shared.mouse_at.swap((x as u32) << 8 | y as u32, Ordering::Relaxed);
                         if t.phase == TouchPhase::Moved {
@@ -2143,7 +2148,7 @@ impl App {
             (s.scale, s.filter, s.brightness, s.scanlines, s.cable, s.border)
         };
         let (dw_u, dh_u) = (dw.get() as usize, dh.get() as usize);
-        let around = picture::layout(scale, dw_u, dh_u);
+        let around = picture::layout(scale, style, dw_u, dh_u);
         let bordered = style != snatcher::settings::Border::Off && (around.w < dw_u || around.h < dh_u);
         if bordered && self.border_size != (dw_u, dh_u, around, style) {
             if self.border_art.as_ref().is_none_or(|a| a.0 != style) {
@@ -2166,15 +2171,14 @@ impl App {
             let unsteady = filter == snatcher::settings::Filter::Crt && cable == snatcher::settings::Cable::Rf;
             let fresh = unsteady || self.shown != Some(look) || self.frame != self.last_frame;
             self.shown = Some(look);
-            let r = picture::layout(scale, dw_u, dh_u);
             gl.cable = cable.shader_value();
-            let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && r.w > 0 && r.h > 0 && gl.crt_ready() && gl.show_crt(&self.frame, fresh, w, h, r, dw_u, dh_u, brightness, bordered.then_some((&self.border_buffer[..], self.border_new)));
+            let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && around.w > 0 && around.h > 0 && gl.crt_ready() && gl.show_crt(&self.frame, fresh, w, h, around, dw_u, dh_u, brightness, bordered.then_some((&self.border_buffer[..], self.border_new)));
             // what's drawn without the CRT's shaders doesn't give them the new border
             self.border_new &= !(crt_drawn && bordered);
             if !crt_drawn {
                 if fresh {
                     self.window_buffer.resize(dw_u * dh_u, 0);
-                    picture::render(&mut self.window_buffer, dw_u, dh_u, &self.frame, w, h, scale, filter, brightness, scanlines);
+                    picture::render(&mut self.window_buffer, dw_u, dh_u, &self.frame, w, h, around, filter, brightness, scanlines);
                     if bordered {
                         copy_border(&mut self.window_buffer, &self.border_buffer, dw_u, around);
                     }
@@ -2194,7 +2198,7 @@ impl App {
             return;
         }
         let Ok(mut buf) = surf.buffer_mut() else { return };
-        picture::render(&mut buf, dw_u, dh_u, &self.frame, w, h, scale, filter, brightness, scanlines);
+        picture::render(&mut buf, dw_u, dh_u, &self.frame, w, h, around, filter, brightness, scanlines);
         if bordered {
             copy_border(&mut buf, &self.border_buffer, dw_u, around);
         }
