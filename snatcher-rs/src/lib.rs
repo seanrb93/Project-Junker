@@ -9,6 +9,7 @@ pub mod hw;
 pub mod borders;
 pub mod no_disc;
 pub mod second_screen;
+pub mod extras;
 pub mod picture;
 pub mod quick_load;
 pub mod scenes;

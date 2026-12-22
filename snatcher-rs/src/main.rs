@@ -682,6 +682,36 @@ impl EmuHost {
         (self.shared.keys.load(Ordering::Relaxed) | pad_actions(st, &self.settings), st)
     }
 
+    /// Subtitles or hints the player has just loaded: says so, and turns the subtitles on. The hints are read as they're
+    /// asked for.
+    fn take_extras(&mut self) {
+        let text = match snatcher::extras::answer() {
+            None => return,
+            Some(Err(e)) => e,
+            Some(Ok(added)) => {
+                if added.subtitles {
+                    let path = self.cue.with_file_name(subtitles::FILE_NAME);
+                    self.subs = TranscriptFile::new(&path);
+                    self.subs_cd = TranscriptFile::new(&path);
+                    self.settings.subtitles = true;
+                    let mut s = self.shared.settings.lock().unwrap();
+                    s.subtitles = true;
+                    s.save(&self.shared.ini_path);
+                }
+                match (added.subtitles, added.hints) {
+                    (true, true) => "Subtitles and hints loaded",
+                    (true, false) => "Subtitles loaded",
+                    _ => "Hints loaded",
+                }
+                .into()
+            }
+        };
+        match &mut self.screen {
+            Some(screen) => screen.say(text),
+            None => self.notice = Some((text, Instant::now() + Duration::from_secs(3))),
+        }
+    }
+
     /// One step of the settings screen, once a game frame. The game runs on behind it with no buttons reaching it, so
     /// that its music and voices carry on and changes to the volumes can be heard.
     fn settings_step(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
@@ -1494,6 +1524,7 @@ impl Host for EmuHost {
         self.save_screen = if snatcher::save_screen::is_the_screen(pixels, stride, h) { snatcher::save_screen::cursor(pixels, stride) } else { None };
         // only over the game itself, not another screen
         let menu_asked = self.shared.menu_asked.swap(false, Ordering::Relaxed);
+        self.take_extras();
         if self.screen.is_some() {
             self.settings_step(pixels, w, h, stride);
             self.pad = 0;
@@ -1861,6 +1892,8 @@ impl ApplicationHandler for App {
     fn suspended(&mut self, _el: &ActiveEventLoop) {
         if cfg!(target_os = "android") {
             self.shared.background.store(SAVING, Ordering::Relaxed);
+            // the settings may be open, and Android may end the app while it's away
+            self.shared.settings.lock().unwrap().save(&self.shared.ini_path);
             self.touch.cancel();
             self.shared.mouse_buttons.store(0, Ordering::Relaxed);
             self.gl = None;

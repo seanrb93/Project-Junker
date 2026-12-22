@@ -22,6 +22,8 @@ ANDROID (8.0 or newer)
   blaster, and a tap then fires.
   Touch with three fingers to pause, and for the dialogue log, fast-forward
   and settings.
+  For subtitles and hints, download their .zip, and choose it with "Load
+  subtitles, hints" on the settings' Game page.
 
 KEYS (controllers work too, on Android as well)
   Arrows  D-pad          Enter  Start         P    pause
