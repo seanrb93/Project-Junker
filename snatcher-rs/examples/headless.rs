@@ -152,7 +152,7 @@ impl Host for Out {
                 ("f_bright", Filter::None, Scale::Fit, 150),
             ] {
                 let tight: Vec<u32> = (0..h).flat_map(|y| pixels[y * stride..y * stride + w].iter().copied()).collect();
-                snatcher::picture::render(&mut big, dw, dh, &tight, w, h, sc2, f, b, 55);
+                snatcher::picture::render(&mut big, dw, dh, &tight, w, h, snatcher::picture::layout(sc2, st.border, dw, dh), f, b, 55);
                 write(name, &big, dw, dh, &self.dir);
             }
             self.title_shot = true;

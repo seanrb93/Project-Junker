@@ -1,6 +1,6 @@
 //! Puts the console's picture on the window: scaling, filters, brightness.
 
-use crate::settings::{Filter, Scale};
+use crate::settings::{Border, Filter, Scale};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rect {
@@ -11,11 +11,13 @@ pub struct Rect {
 }
 
 /// Where the picture goes in a `dw` x `dh` window. The console's picture is 4:3 whatever its width in pixels.
-pub fn layout(scale: Scale, dw: usize, dh: usize) -> Rect {
+/// With a border it leaves the sides at least the room they have on a 16:10 screen, so that a narrower window shows the
+/// border too, smaller along with the picture.
+pub fn layout(scale: Scale, border: Border, dw: usize, dh: usize) -> Rect {
     let (sw, sh) = match scale {
         Scale::Stretch => (dw, dh),
         Scale::Fit => {
-            let sh = dh.min(dw * 3 / 4);
+            let sh = dh.min(if border == Border::Off { dw * 3 / 4 } else { dw * 5 / 8 });
             (sh * 4 / 3, sh)
         }
     };
@@ -29,7 +31,7 @@ pub fn window_to_game(r: Rect, x: f64, y: f64) -> (u8, u8) {
 }
 
 #[inline]
-fn lerp(a: u32, b: u32, t: u32) -> u32 {
+pub(crate) fn lerp(a: u32, b: u32, t: u32) -> u32 {
     // red and blue together, then green
     let rb = ((a & 0xFF00FF) * (256 - t) + (b & 0xFF00FF) * t) >> 8;
     let g = ((a & 0x00FF00) * (256 - t) + (b & 0x00FF00) * t) >> 8;
@@ -242,13 +244,12 @@ fn draw_row(j: &Job, y: usize, out: &mut [u32]) {
     }
 }
 
-/// Draws the picture into a `dw` x `dh` buffer.
-pub fn render(buf: &mut [u32], dw: usize, dh: usize, src: &[u32], w: usize, h: usize, scale: Scale, filter: Filter, brightness: u32, scanlines: u32) {
+/// Draws the picture into a `dw` x `dh` buffer, at `r`.
+pub fn render(buf: &mut [u32], dw: usize, dh: usize, src: &[u32], w: usize, h: usize, r: Rect, filter: Filter, brightness: u32, scanlines: u32) {
     buf.fill(0);
     if w == 0 || h == 0 || dw == 0 || dh == 0 || src.len() < w * h {
         return;
     }
-    let r = layout(scale, dw, dh);
     let xmap: Vec<(u32, u32)> = (0..r.w)
         .map(|x| {
             if filter != Filter::Smooth {
@@ -288,13 +289,18 @@ pub fn render(buf: &mut [u32], dw: usize, dh: usize, src: &[u32], w: usize, h: u
 mod tests {
     use super::*;
 
+    /// The picture without a border.
+    fn draw(buf: &mut [u32], dw: usize, dh: usize, src: &[u32], w: usize, h: usize, scale: Scale, filter: Filter, brightness: u32, scanlines: u32) {
+        render(buf, dw, dh, src, w, h, layout(scale, Border::Off, dw, dh), filter, brightness, scanlines);
+    }
+
     fn gradient(w: usize, h: usize) -> Vec<u32> {
         (0..w * h).map(|i| (((i % w) * 255 / (w - 1)) as u32) << 16 | (((i / w) * 255 / (h - 1)) as u32) << 8).collect()
     }
 
     #[test]
     fn the_mouse_maps_onto_the_picture_wherever_it_is_in_the_window() {
-        let r = layout(Scale::Fit, 3840, 2160);
+        let r = layout(Scale::Fit, Border::Off, 3840, 2160);
         assert_eq!(window_to_game(r, 480.0, 0.0), (0, 0));
         assert_eq!(window_to_game(r, 480.0 + 1440.0, 1080.0), (128, 112));
         assert_eq!(window_to_game(r, 480.0 + 2879.0, 2159.0), (255, 223));
@@ -307,9 +313,14 @@ mod tests {
 
     #[test]
     fn layouts() {
-        assert_eq!(layout(Scale::Fit, 3840, 2160), Rect { x: 480, y: 0, w: 2880, h: 2160 });
-        assert_eq!(layout(Scale::Fit, 960, 672), Rect { x: 32, y: 0, w: 896, h: 672 });
-        assert_eq!(layout(Scale::Stretch, 1920, 1080), Rect { x: 0, y: 0, w: 1920, h: 1080 });
+        assert_eq!(layout(Scale::Fit, Border::Off, 3840, 2160), Rect { x: 480, y: 0, w: 2880, h: 2160 });
+        assert_eq!(layout(Scale::Fit, Border::Off, 960, 672), Rect { x: 32, y: 0, w: 896, h: 672 });
+        assert_eq!(layout(Scale::Stretch, Border::Mika, 1920, 1080), Rect { x: 0, y: 0, w: 1920, h: 1080 });
+        // a border changes nothing on a wide screen, and keeps its share of a narrower window
+        for (dw, dh) in [(3840, 2160), (1366, 768), (1920, 1200), (2560, 1600)] {
+            assert_eq!(layout(Scale::Fit, Border::Mika, dw, dh), layout(Scale::Fit, Border::Off, dw, dh));
+        }
+        assert_eq!(layout(Scale::Fit, Border::Mika, 960, 720), Rect { x: 80, y: 60, w: 800, h: 600 });
     }
 
     #[test]
@@ -319,8 +330,8 @@ mod tests {
             for filter in [Filter::None, Filter::Smooth, Filter::Scanlines, Filter::Crt] {
                 for (dw, dh) in [(1, 1), (7, 3), (255, 223), (256, 224), (1000, 200), (200, 1000), (1921, 1081)] {
                     let mut buf = vec![0xFFFF_FFFFu32; dw * dh];
-                    render(&mut buf, dw, dh, &src, 256, 224, scale, filter, 130, 55);
-                    let r = layout(scale, dw, dh);
+                    draw(&mut buf, dw, dh, &src, 256, 224, scale, filter, 130, 55);
+                    let r = layout(scale, Border::Off, dw, dh);
                     for y in 0..dh {
                         for x in 0..dw {
                             if !(r.x..r.x + r.w).contains(&x) || !(r.y..r.y + r.h).contains(&y) {
@@ -333,7 +344,7 @@ mod tests {
         }
         // nothing to draw yet
         let mut buf = vec![1u32; 100];
-        render(&mut buf, 10, 10, &[], 0, 0, Scale::Fit, Filter::Crt, 100, 55);
+        draw(&mut buf, 10, 10, &[], 0, 0, Scale::Fit, Filter::Crt, 100, 55);
         assert!(buf.iter().all(|&p| p == 0));
     }
 
@@ -341,7 +352,7 @@ mod tests {
     fn plain_scaling_is_exact_and_corners_land_on_corners() {
         let src: Vec<u32> = (0..4).map(|i| 0x10101 * (i + 1) * 40).collect();
         let mut buf = vec![0u32; 8 * 8];
-        render(&mut buf, 8, 8, &src, 2, 2, Scale::Stretch, Filter::None, 100, 55);
+        draw(&mut buf, 8, 8, &src, 2, 2, Scale::Stretch, Filter::None, 100, 55);
         assert_eq!(buf[0], src[0]);
         assert_eq!(buf[3], src[0]);
         assert_eq!(buf[4], src[1]);
@@ -352,10 +363,10 @@ mod tests {
     fn brightness_scales_and_clips() {
         let src = vec![0x00646464u32; 4];
         let mut buf = vec![0u32; 4];
-        render(&mut buf, 2, 2, &src, 2, 2, Scale::Stretch, Filter::None, 150, 55);
+        draw(&mut buf, 2, 2, &src, 2, 2, Scale::Stretch, Filter::None, 150, 55);
         assert_eq!(buf[0], 0x00969696);
         let src = vec![0x00C8C8C8u32; 4];
-        render(&mut buf, 2, 2, &src, 2, 2, Scale::Stretch, Filter::None, 150, 55);
+        draw(&mut buf, 2, 2, &src, 2, 2, Scale::Stretch, Filter::None, 150, 55);
         assert_eq!(buf[0], 0x00FFFFFF);
     }
 
@@ -363,14 +374,14 @@ mod tests {
     fn smooth_blends_and_scanlines_darken_only_the_gaps() {
         let src = vec![0u32, 0x00FFFFFF];
         let mut buf = vec![0u32; 8];
-        render(&mut buf, 8, 1, &src, 2, 1, Scale::Stretch, Filter::Smooth, 100, 55);
+        draw(&mut buf, 8, 1, &src, 2, 1, Scale::Stretch, Filter::Smooth, 100, 55);
         assert!((buf[3] & 255) > 40 && (buf[3] & 255) < 215, "{:x}", buf[3]);
         assert_eq!(buf[0] & 255, 0);
         assert!(buf[7] & 255 >= 250);
 
         let src = vec![0x00FFFFFFu32; 16];
         let mut buf = vec![0u32; 16 * 16];
-        render(&mut buf, 16, 16, &src, 4, 4, Scale::Stretch, Filter::Scanlines, 100, 55);
+        draw(&mut buf, 16, 16, &src, 4, 4, Scale::Stretch, Filter::Scanlines, 100, 55);
         assert_eq!(buf[0], 0x00FFFFFF);
         assert!(buf[3 * 16] & 255 < 0x80);
     }
@@ -386,7 +397,7 @@ mod tests {
         let draw = |c: u32, f: Filter| {
             let src = vec![c; w * h];
             let mut buf = vec![0u32; dw * dh];
-            render(&mut buf, dw, dh, &src, w, h, Scale::Stretch, f, 100, 55);
+            draw(&mut buf, dw, dh, &src, w, h, Scale::Stretch, f, 100, 55);
             buf
         };
         // the middle of the screen, away from the shaded edges
@@ -432,7 +443,7 @@ mod tests {
         src[17 * w + 16] = 0xFFFFFF;
         src[17 * w + 17] = 0xFFFFFF;
         let mut buf = vec![0u32; 256 * 256];
-        render(&mut buf, 256, 256, &src, w, h, Scale::Stretch, Filter::Crt, 100, 55);
+        draw(&mut buf, 256, 256, &src, w, h, Scale::Stretch, Filter::Crt, 100, 55);
         // two source pixels clear of the block, in black
         assert!(buf[(16 * 8 + 4) * 256 + 19 * 8 + 4] != 0);
         // and far away, nothing
@@ -444,7 +455,7 @@ mod tests {
         let src = vec![0x00FFFFFFu32; 16];
         let gap = |strength: u32| {
             let mut buf = vec![0u32; 16 * 16];
-            render(&mut buf, 16, 16, &src, 4, 4, Scale::Stretch, Filter::Scanlines, 100, strength);
+            draw(&mut buf, 16, 16, &src, 4, 4, Scale::Stretch, Filter::Scanlines, 100, strength);
             // the lines themselves are never touched
             assert_eq!(buf[0], 0x00FFFFFF);
             buf[3 * 16] & 255
@@ -461,7 +472,7 @@ mod tests {
         for filter in [Filter::None, Filter::Smooth, Filter::Scanlines, Filter::Crt] {
             let t = std::time::Instant::now();
             for _ in 0..10 {
-                render(&mut buf, 3840, 2160, &src, 256, 224, Scale::Fit, filter, 110, 55);
+                draw(&mut buf, 3840, 2160, &src, 256, 224, Scale::Fit, filter, 110, 55);
             }
             let ms = t.elapsed().as_secs_f64() * 100.0;
             println!("4K {:?}: {:.1} ms", filter, ms);
