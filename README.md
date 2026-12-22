@@ -1,0 +1,103 @@
+# Snatcher (Sega CD) native port
+
+The USA Sega CD version of Snatcher, running natively on Windows, Linux and Android.
+
+The game's own code has been translated, routine by routine, from the console's 68000 machine code into Rust. There is no CPU emulator and no BIOS. The console's video and sound chips are reimplemented in software.
+
+> **You need your own disc.** This project includes no game data. It plays from your own image of the USA Sega CD disc: a `.chd`, or a `.cue` with its `.bin`.
+
+## Download
+
+Get the latest version from the [Releases page](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/releases/latest).
+
+| Version | File | Needs |
+|---|---|---|
+| Windows | `…-windows-x64.zip` | 64-bit Windows |
+| Linux | `…-linux-x64.tar.gz` | x86-64, glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39) |
+| Android | `….apk` | Android 8.0 or newer |
+
+## Getting started
+
+**Windows and Linux**
+
+1. Unpack the download into a folder of its own.
+2. Put your disc image in the same folder.
+3. Run `snatcher.exe`, or `./snatcher` on Linux.
+
+Windows may warn about an unknown publisher, because the program isn't signed.
+
+**Android**
+
+1. Install the APK and start it once.
+2. Connect the phone over USB and copy your disc image to `Android/data/io.github.snatcherport/files`.
+3. Start the game again.
+
+Saves and settings are kept next to the disc image.
+
+## Features
+
+- **Play your way:** keyboard, mouse, touch or controller, with keys and buttons you can rebind
+- **Aim with the mouse** in the shooting sections
+- **Loading from Metal Gear's menu,** and auto-save to a slot you choose
+- **Dialogue log,** fast-forward, text speed and auto-advance
+- **Picture options:** a CRT filter, other filters, scaling, fullscreen and borders
+- **Used commands dimmed,** so you can see what's left to try
+- **Optional subtitles** for voiced scenes, and **optional hints** given by Metal Gear or thought by Gillian
+
+Subtitles and hints are a separate download on the Releases page: unpack `subtitles.tsv` and `hints.tsv` into the same folder as the disc image. Subtitles are off until you turn them on in the settings (F1, Game page).
+
+On Android, controllers and the CRT filter aren't available yet.
+
+## Controls
+
+| Action | Keyboard | Controller |
+|---|---|---|
+| Move | Arrow keys | D-pad or left stick |
+| Select, shoot | C | Bottom button |
+| Cancel | X | Right button |
+| Draw blaster | Z | Left button |
+| Start | Enter | Start |
+| Fast-forward | Hold Tab | Hold right trigger |
+| Dialogue log | L | Left shoulder |
+| Hint | H | Right shoulder |
+| Settings | F1 | Back, Create or Minus |
+| Pause | P | Start |
+| Fullscreen | F11 or Alt+Enter | |
+| Leave fullscreen, or quit | Esc | |
+
+With a mouse, click to choose and right-click to go back. On a touchscreen, tap to choose, and touch with a second finger or press Back to go back.
+
+## Building from source
+
+You need [Rust](https://rustup.rs), a C compiler and CMake. The branches hold different versions:
+
+| Branch | What it holds |
+|---|---|
+| [`linux-android`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/linux-android) | The full game for Windows, Linux and Android. Releases are tagged here. |
+| [`extensions`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/extensions) | The full game for Windows only |
+| [`verify-oracle`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/verify-oracle) | Tools that check the port against the original code |
+| [`main`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/main) | The first Windows version, without the features above |
+
+```sh
+git clone -b linux-android https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly.git
+cd Snatcher-Sega-CD-Disassembly/snatcher-rs
+cargo build --release
+```
+
+The program is then in `target/release`. The [detailed guide](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/snatcher-rs/README.md) covers the Linux packages to install, building the APK, and every setting.
+
+## How it's checked
+
+A separate tool runs the original machine code and the translation side by side with the same input, then compares what they show, the choices offered and the timing. In the latest comparison, across 59 scenarios:
+
+- the two made the same choices in every scenario
+- the port was typically within 3 frames of the original
+- the differences examined were animations caught at a slightly different moment
+
+Sound output isn't part of that comparison. The [working notes](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/docs/NOTES.md) explain how the game works and how the port was made.
+
+## Credits and legal
+
+- Snatcher is the property of Konami. This is an unofficial project, not affiliated with or endorsed by Konami or Sega.
+- The CRT filter is [Lola Retro](https://github.com/zoran123456/lola-retro) by Zoki, under the MIT licence, with small changes.
+- Controller support uses [SDL](https://www.libsdl.org). Each release lists all the libraries it uses in `LICENSES.txt`.
