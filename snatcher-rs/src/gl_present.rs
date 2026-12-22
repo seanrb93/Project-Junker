@@ -8,13 +8,14 @@
 
 use glow::{HasContext, PixelPackData, PixelUnpackData};
 use glutin::config::{Config, ConfigTemplateBuilder};
-use glutin::context::{ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext, Version};
+use glutin::context::{ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext, PossiblyCurrentGlContext, Version};
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
-use glutin_winit::{DisplayBuilder, GlWindow};
+use glutin_winit::{ApiPreference, DisplayBuilder, GlWindow};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::num::NonZeroU32;
+use std::rc::Rc;
 use winit::event_loop::ActiveEventLoop;
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Window, WindowAttributes};
@@ -47,7 +48,7 @@ const PASSES: [PassDef; 8] = [
     PassDef { name: "decode", source: include_str!("../shaders/lola-retro/decode.glsl"), x: Size::Source(1.0), y: Size::Source(1.0), linear: true, border: true, float: true },
     PassDef { name: "glow-h", source: include_str!("../shaders/lola-retro/glow-h.glsl"), x: Size::Source(0.125), y: Size::Source(0.5), linear: true, border: false, float: true },
     PassDef { name: "glow-v", source: include_str!("../shaders/lola-retro/glow-v.glsl"), x: Size::Source(1.0), y: Size::Source(1.0), linear: true, border: false, float: true },
-    PassDef { name: "beam", source: include_str!("../shaders/lola-retro/beam.glsl"), x: Size::Absolute(8192), y: Size::Source(2.05), linear: true, border: false, float: true },
+    PassDef { name: "beam", source: include_str!("../shaders/lola-retro/beam.glsl"), x: Size::Absolute(2048), y: Size::Source(2.05), linear: true, border: false, float: true },
     PassDef { name: "crt", source: include_str!("../shaders/lola-retro/crt.glsl"), x: Size::Viewport, y: Size::Viewport, linear: true, border: false, float: true },
     PassDef { name: "present", source: include_str!("../shaders/lola-retro/present.glsl"), x: Size::Viewport, y: Size::Viewport, linear: false, border: false, float: false },
 ];
@@ -115,18 +116,32 @@ fn pass_sizes(w: usize, h: usize, view_w: usize, view_h: usize) -> [(i32, i32); 
 struct Prog {
     program: glow::Program,
     locations: HashMap<&'static str, glow::UniformLocation>,
-    params: Vec<(String, glow::UniformLocation)>,
+}
+
+/// A shader's text with its settings' values written in, in place of the uniforms they arrive as: the compiler then
+/// leaves out everything this TV and cable don't use, which is most of it.
+fn with_values(source: &str, value: impl Fn(&str) -> Option<f32>) -> String {
+    let mut out = String::with_capacity(source.len());
+    for line in source.lines() {
+        match line.strip_prefix("uniform float ").and_then(|l| l.strip_suffix(';')).and_then(|n| Some((n, value(n)?))) {
+            Some((name, v)) => out.push_str(&format!("const float {name} = {v:?};")),
+            None => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    out
 }
 
 unsafe fn compile(gl: &glow::Context, name: &str, source: &str) -> Result<glow::Program, String> {
     unsafe {
-        // the version line has to stay first
-        let (version, rest) = source.split_once('\n').ok_or("empty shader")?;
+        // the version line has to stay first; OpenGL ES (Android) has its own numbers
+        let (_, rest) = source.split_once('\n').ok_or("empty shader")?;
+        let version = if gl.version().is_embedded { "#version 300 es" } else { "#version 330" };
         let program = gl.create_program()?;
         let mut shaders = Vec::new();
         for (kind, define) in [(glow::VERTEX_SHADER, "VERTEX"), (glow::FRAGMENT_SHADER, "FRAGMENT")] {
             let s = gl.create_shader(kind)?;
-            gl.shader_source(s, &format!("{}\n#define {}\n#line 2\n{}", version.trim_end(), define, rest));
+            gl.shader_source(s, &format!("{}\n#define {}\n#line 2\n{}", version, define, rest));
             gl.compile_shader(s);
             if !gl.get_shader_compile_status(s) {
                 return Err(format!("{} {}: {}", name, define, gl.get_shader_info_log(s)));
@@ -151,7 +166,8 @@ unsafe fn compile(gl: &glow::Context, name: &str, source: &str) -> Result<glow::
 const COMMON_UNIFORMS: [&str; 9] = ["MVPMatrix", "Texture", "OrigTexture", "LR_DecodedTexture", "LR_GlowTexture", "TextureSize", "OrigTextureSize", "OutputSize", "FrameCount"];
 
 struct Chain {
-    progs: Vec<Prog>,
+    /// the passes, built for each console and cable as they're first wanted
+    progs: HashMap<(u32, u32), Vec<Prog>>,
     params: HashMap<String, f32>,
     frame_tex: glow::Texture,
     textures: Vec<glow::Texture>,
@@ -163,6 +179,9 @@ struct Chain {
 }
 
 unsafe fn set_sampling(gl: &glow::Context, linear: bool, border: bool) {
+    // before OpenGL ES 3.2 a border is an extra; without it the picture's edge, black anyway, does
+    let v = gl.version();
+    let border = border && (!v.is_embedded || (v.major, v.minor) >= (3, 2) || gl.supported_extensions().contains("GL_EXT_texture_border_clamp") || gl.supported_extensions().contains("GL_OES_texture_border_clamp"));
     unsafe {
         let f = if linear { glow::LINEAR } else { glow::NEAREST } as i32;
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, f);
@@ -173,27 +192,26 @@ unsafe fn set_sampling(gl: &glow::Context, linear: bool, border: bool) {
     }
 }
 
+/// Makes the bound texture `w` x `h`, for pixels as 0x00RRGGBB: OpenGL ES has no name for that order, so they go in as
+/// red first and the texture swaps red and blue when read.
+unsafe fn size_for_pixels(gl: &glow::Context, w: usize, h: usize) {
+    unsafe {
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_SWIZZLE_R, glow::BLUE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_SWIZZLE_B, glow::RED as i32);
+    }
+}
+
+unsafe fn send_pixels(gl: &glow::Context, pixels: &[u32], w: usize, h: usize) {
+    unsafe {
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(Some(as_bytes(&pixels[..w * h]))));
+    }
+}
+
 impl Chain {
     unsafe fn new(gl: &glow::Context) -> Result<Chain, String> {
         unsafe {
-            let params = parameters();
-            let mut progs = Vec::new();
-            for p in &PASSES {
-                let program = compile(gl, p.name, p.source)?;
-                let mut locations = HashMap::new();
-                for n in COMMON_UNIFORMS {
-                    if let Some(l) = gl.get_uniform_location(program, n) {
-                        locations.insert(n, l);
-                    }
-                }
-                let mut ps = Vec::new();
-                for name in params.keys() {
-                    if let Some(l) = gl.get_uniform_location(program, name) {
-                        ps.push((name.clone(), l));
-                    }
-                }
-                progs.push(Prog { program, locations, params: ps });
-            }
             let mut textures = Vec::new();
             let mut fbos = Vec::new();
             for _ in 0..PASSES.len() {
@@ -201,8 +219,32 @@ impl Chain {
                 fbos.push(gl.create_framebuffer()?);
             }
             let frame_tex = gl.create_texture()?;
-            Ok(Chain { progs, params, frame_tex, textures, fbos, built_for: (0, 0, 0, 0), sizes: [(0, 0); 8], frame_count: 0 })
+            Ok(Chain { progs: HashMap::new(), params: parameters(), frame_tex, textures, fbos, built_for: (0, 0, 0, 0), sizes: [(0, 0); 8], frame_count: 0 })
         }
+    }
+
+    /// Builds the passes for this console and cable, if they aren't yet.
+    unsafe fn build(&mut self, gl: &glow::Context, console: f32, cable: f32) -> Result<(), String> {
+        let key = (console.to_bits(), cable.to_bits());
+        if self.progs.contains_key(&key) {
+            return Ok(());
+        }
+        let mut progs = Vec::new();
+        for p in &PASSES {
+            let source = with_values(p.source, |name| match name {
+                "LR_CONSOLE" => Some(console),
+                "LR_CABLE" => Some(cable),
+                _ => self.params.get(name).copied(),
+            });
+            // SAFETY: the caller's context is current
+            unsafe {
+                let program = compile(gl, p.name, &source)?;
+                let locations = COMMON_UNIFORMS.iter().filter_map(|&n| Some((n, gl.get_uniform_location(program, n)?))).collect();
+                progs.push(Prog { program, locations });
+            }
+        }
+        self.progs.insert(key, progs);
+        Ok(())
     }
 
     unsafe fn size_for(&mut self, gl: &glow::Context, w: usize, h: usize, view_w: usize, view_h: usize) -> Result<(), String> {
@@ -212,7 +254,7 @@ impl Chain {
             }
             self.sizes = pass_sizes(w, h, view_w, view_h);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.frame_tex));
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::BGRA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None));
+            size_for_pixels(gl, w, h);
             set_sampling(gl, PASSES[0].linear, PASSES[0].border);
             for i in 0..PASSES.len() {
                 let (ow, oh) = self.sizes[i];
@@ -245,16 +287,17 @@ impl Chain {
     unsafe fn run(&mut self, gl: &glow::Context, frame: &[u32], w: usize, h: usize, view_w: usize, view_h: usize, cable: f32) -> Result<(), String> {
         unsafe {
             self.size_for(gl, w, h, view_w, view_h)?;
+            let console = console_for_width(w);
+            self.build(gl, console, cable)?;
+            let progs = &self.progs[&(console.to_bits(), cable.to_bits())];
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.frame_tex));
-            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-            gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w as i32, h as i32, glow::BGRA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(Some(as_bytes(&frame[..w * h]))));
+            send_pixels(gl, frame, w, h);
             self.frame_count = self.frame_count.wrapping_add(1);
-            let console = console_for_width(w);
             for i in 0..PASSES.len() {
                 let (ow, oh) = self.sizes[i];
                 let (src_tex, src_size) = if i == 0 { (self.frame_tex, (w as i32, h as i32)) } else { (self.textures[i - 1], self.sizes[i - 1]) };
-                let prog = &self.progs[i];
+                let prog = &progs[i];
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbos[i]));
                 gl.viewport(0, 0, ow, oh);
                 gl.use_program(Some(prog.program));
@@ -272,14 +315,6 @@ impl Chain {
                 gl.uniform_2_f32(loc("OrigTextureSize"), w as f32, h as f32);
                 gl.uniform_2_f32(loc("OutputSize"), ow as f32, oh as f32);
                 gl.uniform_1_i32(loc("FrameCount"), self.frame_count);
-                for (name, l) in &prog.params {
-                    let v = match name.as_str() {
-                        "LR_CONSOLE" => console,
-                        "LR_CABLE" => cable,
-                        _ => self.params[name],
-                    };
-                    gl.uniform_1_f32(Some(l), v);
-                }
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
@@ -294,6 +329,9 @@ fn as_bytes(v: &[u32]) -> &[u8] {
 }
 
 const BLIT: &str = "#version 330
+#ifdef GL_ES
+precision highp float;
+#endif
 #if defined(VERTEX)
 in vec2 VertexCoord;
 in vec2 TexCoord;
@@ -334,16 +372,71 @@ pub struct GlPresenter {
     pub cable: f32,
 }
 
+/// A window with the way to draw on it: OpenGL, or if there's none, softbuffer.
+pub struct Screen {
+    pub gl: Option<GlPresenter>,
+    pub surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
+    pub window: Rc<Window>,
+    /// why there's no OpenGL
+    pub problem: Option<String>,
+}
+
+impl Screen {
+    pub fn open(el: &ActiveEventLoop, attrs: WindowAttributes) -> Screen {
+        match GlPresenter::create(el, attrs.clone(), cfg!(target_os = "android")) {
+            Ok((w, gl)) => Screen { gl: Some(gl), surface: None, window: Rc::new(w), problem: None },
+            Err(e) => {
+                let window = Rc::new(el.create_window(attrs).expect("window"));
+                let ctx = softbuffer::Context::new(window.clone()).expect("softbuffer");
+                let surface = softbuffer::Surface::new(&ctx, window.clone()).expect("surface");
+                Screen { gl: None, surface: Some(surface), window, problem: Some(e) }
+            }
+        }
+    }
+
+    /// Shows what `draw` makes at the window's size.
+    pub fn show(&mut self, draw: impl FnOnce(&mut [u32], usize, usize)) {
+        let size = self.window.inner_size();
+        let (Some(dw), Some(dh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
+        let (w, h) = (size.width as usize, size.height as usize);
+        if let Some(gl) = &mut self.gl {
+            let mut buf = vec![0; w * h];
+            draw(&mut buf, w, h);
+            gl.show_buffer(Some(&buf), w, h);
+        } else if let Some(s) = &mut self.surface {
+            if s.resize(dw, dh).is_ok() {
+                if let Ok(mut buf) = s.buffer_mut() {
+                    draw(&mut buf, w, h);
+                    let _ = buf.present();
+                }
+            }
+        }
+    }
+}
+
+impl Drop for GlPresenter {
+    /// A context still in use keeps hold of the window, which Android wants back when the app goes to the background.
+    fn drop(&mut self) {
+        let _ = self.context.make_not_current_in_place();
+    }
+}
+
 impl GlPresenter {
-    /// Makes the window, with OpenGL 3.3 on it.
-    pub fn create(el: &ActiveEventLoop, attrs: WindowAttributes) -> Result<(Window, GlPresenter), String> {
+    /// Makes the window, with OpenGL 3.3 on it, or OpenGL ES 3 (what Android has) if `es`.
+    pub fn create(el: &ActiveEventLoop, attrs: WindowAttributes, es: bool) -> Result<(Window, GlPresenter), String> {
         let template = ConfigTemplateBuilder::new();
         let pick = |mut configs: Box<dyn Iterator<Item = Config> + '_>| configs.next().expect("a pixel format");
-        let (window, config) = DisplayBuilder::new().with_window_attributes(Some(attrs)).build(el, template, pick).map_err(|e| e.to_string())?;
+        let (window, config) = DisplayBuilder::new().with_preference(if es { ApiPreference::PreferEgl } else { ApiPreference::default() }).with_window_attributes(Some(attrs)).build(el, template, pick).map_err(|e| e.to_string())?;
         let window = window.ok_or("no window")?;
         let handle = window.window_handle().map_err(|e| e.to_string())?.as_raw();
         let display = config.display();
-        let wanted = ContextAttributesBuilder::new().with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3)))).with_profile(GlProfile::Core).build(Some(handle));
+        let wanted = ContextAttributesBuilder::new();
+        let wanted = if es {
+            wanted.with_context_api(ContextApi::Gles(Some(Version::new(3, 0))))
+        } else {
+            wanted.with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3)))).with_profile(GlProfile::Core)
+        }
+        .build(Some(handle));
         // SAFETY: the handle is the window's, and the window outlives the context in the caller
         let context = unsafe { display.create_context(&config, &wanted) }.map_err(|e| e.to_string())?;
         let surface_attrs = window.build_surface_attributes(Default::default()).map_err(|e| e.to_string())?;
@@ -375,7 +468,9 @@ impl GlPresenter {
             gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 16, 8);
             gl.disable(glow::BLEND);
             gl.disable(glow::DEPTH_TEST);
-            gl.disable(glow::FRAMEBUFFER_SRGB);
+            if !es {
+                gl.disable(glow::FRAMEBUFFER_SRGB);
+            }
             let blit = compile(&gl, "blit", BLIT)?;
             let blit_brightness = gl.get_uniform_location(blit, "brightness");
             gl.use_program(Some(blit));
@@ -386,14 +481,7 @@ impl GlPresenter {
         }
     }
 
-    /// Whether the CRT chain is ready, building it the first time it's wanted.
-    /// For the dev tool: another value for one of the shader's settings. Call `crt_ready` first.
-    pub fn set_crt_param(&mut self, name: &str, value: f32) {
-        if let Some(c) = &mut self.chain {
-            c.params.insert(name.to_string(), value);
-        }
-    }
-
+    /// Whether the CRT chain is ready, making it the first time it's wanted.
     pub fn crt_ready(&mut self) -> bool {
         if self.chain.is_some() {
             return true;
@@ -423,8 +511,8 @@ impl GlPresenter {
         }
     }
 
-    /// Shows a picture already drawn at the window's size.
-    pub fn show_buffer(&mut self, buf: &[u32], dw: usize, dh: usize) {
+    /// Shows a picture already drawn at the window's size; the one it was last given, if there's no new one.
+    pub fn show_buffer(&mut self, buf: Option<&[u32]>, dw: usize, dh: usize) {
         self.resize(dw as u32, dh as u32);
         let gl = &self.gl;
         // SAFETY: the context is current on this thread; the slice is exactly dw x dh
@@ -432,11 +520,13 @@ impl GlPresenter {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.window_tex));
             if self.window_tex_size != (dw, dh) {
-                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, dw as i32, dh as i32, 0, glow::BGRA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None));
+                size_for_pixels(gl, dw, dh);
                 set_sampling(gl, false, false);
                 self.window_tex_size = (dw, dh);
             }
-            gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, dw as i32, dh as i32, glow::BGRA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(Some(as_bytes(&buf[..dw * dh]))));
+            if let Some(buf) = buf {
+                send_pixels(gl, buf, dw, dh);
+            }
             gl.viewport(0, 0, dw as i32, dh as i32);
             gl.use_program(Some(self.blit));
             gl.uniform_1_f32(self.blit_brightness.as_ref(), 1.0);
@@ -446,11 +536,12 @@ impl GlPresenter {
     }
 
     /// Shows a frame through the CRT chain, in that part of the window, on black or on `back` (drawn at the window's
-    /// size, and sent again when `changed`). False if the chain failed.
+    /// size, and sent again when `changed`). If the frame isn't `fresh`, it's the last one again and the chain's result
+    /// still stands: most of this game is still pictures. False if the chain failed.
     #[allow(clippy::too_many_arguments)]
-    pub fn show_crt(&mut self, frame: &[u32], w: usize, h: usize, r: Rect, dw: usize, dh: usize, brightness: u32, back: Option<(&[u32], bool)>) -> bool {
+    pub fn show_crt(&mut self, frame: &[u32], fresh: bool, w: usize, h: usize, r: Rect, dw: usize, dh: usize, brightness: u32, back: Option<(&[u32], bool)>) -> bool {
         self.resize(dw as u32, dh as u32);
-        if !self.run_crt(frame, w, h, r.w, r.h) {
+        if (fresh || self.chain.is_none()) && !self.run_crt(frame, w, h, r.w, r.h) {
             return false;
         }
         let gl = &self.gl;
@@ -464,7 +555,8 @@ impl GlPresenter {
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.back_tex));
                 if changed || self.back_size != (dw, dh) {
-                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, dw as i32, dh as i32, 0, glow::BGRA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(Some(as_bytes(&b[..dw * dh]))));
+                    size_for_pixels(gl, dw, dh);
+                    send_pixels(gl, b, dw, dh);
                     set_sampling(gl, false, false);
                     self.back_size = (dw, dh);
                 }
@@ -508,10 +600,10 @@ impl GlPresenter {
         // SAFETY: the context is current on this thread, and the buffer is the size asked for
         unsafe {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(chain.fbos[PASSES.len() - 1]));
-            self.gl.read_pixels(0, 0, w, h, glow::BGRA, glow::UNSIGNED_BYTE, PixelPackData::Slice(Some(&mut bytes)));
+            self.gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, PixelPackData::Slice(Some(&mut bytes)));
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
-        let pixels = bytes.chunks(4).map(|c| (c[2] as u32) << 16 | (c[1] as u32) << 8 | c[0] as u32).collect();
+        let pixels = bytes.chunks(4).map(|c| (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32).collect();
         Some((pixels, w as usize, h as usize))
     }
 }
@@ -540,7 +632,7 @@ mod tests {
         assert_eq!(s[2], (1280, 224));
         assert_eq!(s[3], (160, 112));
         assert_eq!(s[4], (160, 112));
-        assert_eq!(s[5], (8192, 230));
+        assert_eq!(s[5], (2048, 230));
         assert_eq!(s[6], (1280, 960));
         assert_eq!(s[7], (1280, 960));
     }

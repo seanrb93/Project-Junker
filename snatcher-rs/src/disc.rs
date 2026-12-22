@@ -47,7 +47,7 @@ struct Image {
     len: usize,
 }
 
-// read-only mapping, never unmapped
+// a read-only mapping
 unsafe impl Send for Image {}
 unsafe impl Sync for Image {}
 
@@ -56,11 +56,14 @@ unsafe impl Sync for Image {}
 unsafe extern "system" {
     fn CreateFileMappingW(file: *mut std::ffi::c_void, attrs: *mut std::ffi::c_void, protect: u32, hi: u32, lo: u32, name: *const u16) -> *mut std::ffi::c_void;
     fn MapViewOfFile(map: *mut std::ffi::c_void, access: u32, hi: u32, lo: u32, bytes: usize) -> *const u8;
+    fn UnmapViewOfFile(ptr: *const u8) -> i32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
 }
 
 #[cfg(unix)]
 unsafe extern "C" {
     fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
 }
 
 impl Image {
@@ -91,12 +94,29 @@ impl Image {
             if map.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0)
+            let ptr = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+            // the view keeps the mapping
+            CloseHandle(map);
+            ptr
         };
         if ptr.is_null() {
             return Err(io::Error::last_os_error());
         }
         Ok(Image { ptr, len })
+    }
+}
+
+impl Drop for Image {
+    fn drop(&mut self) {
+        // SAFETY: mapped by `open`, whole
+        #[cfg(unix)]
+        unsafe {
+            munmap(self.ptr as *mut _, self.len)
+        };
+        #[cfg(windows)]
+        unsafe {
+            UnmapViewOfFile(self.ptr)
+        };
     }
 }
 
@@ -107,17 +127,22 @@ impl std::ops::Deref for Image {
     }
 }
 
-/// The disc image in `dir`: a `.cue` (with its `.bin`), or else a `.chd`.
-pub fn find_image(dir: &Path) -> Option<PathBuf> {
-    let files: Vec<PathBuf> = fs::read_dir(dir).ok()?.flatten().map(|f| f.path()).collect();
-    let with = |ext: &str| files.iter().find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext))).cloned();
-    with("cue").or_else(|| with("chd"))
+/// The disc images in `dir`: any `.cue` (with its `.bin`) first, then any `.chd`.
+pub fn find_images(dir: &Path) -> Vec<PathBuf> {
+    let files: Vec<PathBuf> = fs::read_dir(dir).map(|d| d.flatten().map(|f| f.path()).collect()).unwrap_or_default();
+    let with = |ext: &'static str| files.iter().filter(move |p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext))).cloned();
+    with("cue").chain(with("chd")).collect()
+}
+
+/// The files a `.cue` names, in order.
+pub fn files_in_cue(text: &str) -> Vec<String> {
+    text.lines().filter_map(|l| l.trim().strip_prefix("FILE ")?.split('"').nth(1).map(String::from)).collect()
 }
 
 /// Where the sectors come from.
 enum Source {
-    /// a `.bin`, mapped into memory: sector n is at n * 2352
-    Bin(Image),
+    /// the `.bin`s, mapped into memory, one after the other: often one, or one a track. Sector n of each is at n * 2352
+    Bin(Vec<Image>),
     Chd(Mutex<ChdImage>),
 }
 
@@ -241,13 +266,21 @@ impl Disc {
         }
         let cue = path;
         let text = fs::read_to_string(cue)?;
-        let mut bin: Option<PathBuf> = None;
+        let mut bins: Vec<Image> = Vec::new();
+        let sectors = |bins: &[Image]| bins.iter().map(|b| (b.len() / RAW_SECTOR) as u32).sum::<u32>();
+        // the tracks' positions count from the start of the file they're in
+        let mut base = 0;
         let mut tracks: Vec<Track> = Vec::new();
         for line in text.lines() {
             let t = line.trim();
             if let Some(rest) = t.strip_prefix("FILE ") {
                 let name = rest.split('"').nth(1).unwrap_or("");
-                bin = Some(cue.parent().unwrap_or(Path::new(".")).join(name));
+                // compressed tracks would play as noise
+                if !rest.trim_end().to_ascii_uppercase().ends_with("BINARY") {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{name} isn't a BINARY file in the .cue")));
+                }
+                base = sectors(&bins);
+                bins.push(Image::open(&cue.parent().unwrap_or(Path::new(".")).join(name))?);
             } else if let Some(rest) = t.strip_prefix("TRACK ") {
                 let mut it = rest.split_whitespace();
                 let number: u8 = it.next().and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -258,7 +291,7 @@ impl Disc {
                 let idx: u32 = it.next().and_then(|n| n.parse().ok()).unwrap_or(1);
                 let msf: Vec<u32> = it.next().unwrap_or("0:0:0").split(':').filter_map(|v| v.parse().ok()).collect();
                 if msf.len() == 3 {
-                    let lba = msf_to_lba(msf[0], msf[1], msf[2]);
+                    let lba = base + msf_to_lba(msf[0], msf[1], msf[2]);
                     if let Some(tr) = tracks.last_mut() {
                         if idx == 1 {
                             tr.start_lba = lba;
@@ -269,10 +302,11 @@ impl Disc {
                 }
             }
         }
-        let bin = bin.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "cue has no FILE"))?;
-        let data = Image::open(&bin)?;
-        let total_sectors = (data.len() / RAW_SECTOR) as u32;
-        let mut d = Disc { data: Source::Bin(data), tracks, total_sectors, files: HashMap::new() };
+        if bins.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "cue has no FILE"));
+        }
+        let total_sectors = sectors(&bins);
+        let mut d = Disc { data: Source::Bin(bins), tracks, total_sectors, files: HashMap::new() };
         d.parse_iso()?;
         Ok(d)
     }
@@ -288,9 +322,16 @@ impl Disc {
     /// Raw 2352-byte sector (CD-DA PCM for audio tracks, little-endian samples).
     pub fn read_raw_sector(&self, lba: u32) -> Option<Cow<'_, [u8]>> {
         match &self.data {
-            Source::Bin(image) => {
-                let o = lba as usize * RAW_SECTOR;
-                image.get(o..o + RAW_SECTOR).map(Cow::Borrowed)
+            Source::Bin(images) => {
+                let mut o = lba as usize;
+                for image in images {
+                    let n = image.len() / RAW_SECTOR;
+                    if o < n {
+                        return Some(Cow::Borrowed(&image[o * RAW_SECTOR..][..RAW_SECTOR]));
+                    }
+                    o -= n;
+                }
+                None
             }
             Source::Chd(image) => image.lock().ok()?.sector(lba).map(Cow::Owned),
         }
@@ -308,6 +349,11 @@ impl Disc {
         }
         out.truncate(e.size as usize);
         Some(out)
+    }
+
+    /// Whether this is the disc the port is made from, by the product number in its header.
+    pub fn is_snatcher_usa(&self) -> bool {
+        self.read_data_sector(0).is_some_and(|s| s[0x180..0x190].starts_with(b"GM T-95035 -00"))
     }
 
     /// The 32 KiB system area (sectors 0..16): disc header, IP and SP.
@@ -373,11 +419,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("snatcher_find_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        assert_eq!(find_image(&dir), None);
+        assert!(find_images(&dir).is_empty());
         fs::write(dir.join("Disc.CHD"), b"").unwrap();
-        assert_eq!(find_image(&dir), Some(dir.join("Disc.CHD")));
+        assert_eq!(find_images(&dir), [dir.join("Disc.CHD")]);
         fs::write(dir.join("Disc.cue"), b"").unwrap();
-        assert_eq!(find_image(&dir), Some(dir.join("Disc.cue")));
+        assert_eq!(find_images(&dir), [dir.join("Disc.cue"), dir.join("Disc.CHD")]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

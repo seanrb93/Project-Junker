@@ -21,18 +21,17 @@ Get the latest version from the [Releases page](https://github.com/seanrb93/Snat
 **Windows and Linux**
 
 1. Unpack the download into a folder of its own.
-2. Put your disc image in the same folder.
-3. Run `snatcher.exe`, or `./snatcher` on Linux.
+2. Run `snatcher.exe`, or `./snatcher` on Linux.
+3. The first time, click to choose your disc image. The game copies it into its folder and starts.
 
 Windows may warn about an unknown publisher, because the program isn't signed.
 
 **Android**
 
-1. Install the APK and start it once.
-2. Connect the phone over USB and copy your disc image to `Android/data/io.github.snatcherport/files`.
-3. Start the game again.
+1. Copy your disc image to the phone, anywhere you like, and install the APK.
+2. Start the game and tap to choose the image: a `.chd`, or the `.cue` and `.bin` selected together. The game copies it into its own folder and starts. You can then delete the first copy.
 
-Saves and settings are kept next to the disc image.
+Saves and settings are kept next to the game's copy of the disc image. On Android that's `Android/data/io.github.snatcherport/files`, which you can reach over USB.
 
 ## Features
 
@@ -44,9 +43,9 @@ Saves and settings are kept next to the disc image.
 - **Used commands dimmed,** so you can see what's left to try
 - **Optional subtitles** for voiced scenes, and **optional hints** given by Metal Gear or thought by Gillian
 
-Subtitles and hints are a separate download on the Releases page: unpack `subtitles.tsv` and `hints.tsv` into the same folder as the disc image. Subtitles are off until you turn them on in the settings (F1, Game page).
+Subtitles and hints are a separate download on the Releases page: unpack `subtitles.tsv` and `hints.tsv` into the folder with the game's copy of the disc image: the program's own, or on Android the one above. Subtitles are off until you turn them on in the settings (F1, Game page).
 
-On Android, the CRT filter isn't available yet, and controllers haven't been tested on a real device.
+On Android, controllers haven't been tested on a real device.
 
 ## Controls
 

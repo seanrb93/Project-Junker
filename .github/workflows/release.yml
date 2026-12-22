@@ -72,7 +72,7 @@ jobs:
           apt-get update
           apt-get install -y ca-certificates curl build-essential cmake pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
             libxi-dev libxss-dev libxfixes-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev \
-            libgl-dev libasound2-dev libpulse-dev libudev-dev
+            libgl-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST"
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
       # all but the one that times drawing: these machines are too slow for it
