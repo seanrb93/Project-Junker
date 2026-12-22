@@ -188,7 +188,8 @@ fn pad_nav(st: PadState) -> u32 {
     v
 }
 
-/// Controllers, through SDL: its own only subsystem here is the gamepad one, and only the game thread touches it.
+/// Controllers, through SDL: its own only subsystem here is the gamepad one, and only one thread touches it:
+/// the window's until there's a game (`Stages`), and then the game's.
 struct Pads {
     open: Vec<*mut sdl::SDL_Gamepad>,
     countdown: u32,
@@ -217,6 +218,19 @@ fn pad_style_of(t: sdl::SDL_GamepadType) -> PadStyle {
         | sdl::SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR => PadStyle::Switch,
         sdl::SDL_GAMEPAD_TYPE_GAMECUBE => PadStyle::GameCube,
         _ => PadStyle::Generic,
+    }
+}
+
+impl Drop for Pads {
+    /// SDL's gamepads are let go of altogether, so that another thread can start them again.
+    fn drop(&mut self) {
+        // SAFETY: open controllers, on the thread that opened them
+        unsafe {
+            for &g in &self.open {
+                sdl::SDL_CloseGamepad(g);
+            }
+            sdl::SDL_QuitSubSystem(sdl::SDL_INIT_GAMEPAD);
+        }
     }
 }
 
@@ -680,46 +694,6 @@ impl EmuHost {
             self.shared.touch_last.store(false, Ordering::Relaxed);
         }
         (self.shared.keys.load(Ordering::Relaxed) | pad_actions(st, &self.settings), st)
-    }
-
-    /// Subtitles or hints the player has just loaded: says so, and turns the subtitles on. The hints are read as they're
-    /// asked for.
-    fn take_extras(&mut self) {
-        #[cfg(not(target_os = "android"))]
-        if snatcher::extras::asked() {
-            snatcher::extras::ask_with_dialog(self.cue.parent().unwrap_or(std::path::Path::new(".")));
-        }
-        // the dialog on Linux answers through SDL's events, which reading the controllers sees to if there's support for them
-        #[cfg(target_os = "linux")]
-        if self.pads.is_none() {
-            // SAFETY: from the thread that asks
-            unsafe { sdl3_sys::everything::SDL_PumpEvents() };
-        }
-        let text = match snatcher::extras::answer() {
-            None => return,
-            Some(Err(e)) => e,
-            Some(Ok(added)) => {
-                if added.subtitles {
-                    let path = self.cue.with_file_name(subtitles::FILE_NAME);
-                    self.subs = TranscriptFile::new(&path);
-                    self.subs_cd = TranscriptFile::new(&path);
-                    self.settings.subtitles = true;
-                    let mut s = self.shared.settings.lock().unwrap();
-                    s.subtitles = true;
-                    s.save(&self.shared.ini_path);
-                }
-                match (added.subtitles, added.hints) {
-                    (true, true) => "Subtitles and hints loaded",
-                    (true, false) => "Subtitles loaded",
-                    _ => "Hints loaded",
-                }
-                .into()
-            }
-        };
-        match &mut self.screen {
-            Some(screen) => screen.say(text),
-            None => self.notice = Some((text, Instant::now() + Duration::from_secs(3))),
-        }
     }
 
     /// One step of the settings screen, once a game frame. The game runs on behind it with no buttons reaching it, so
@@ -1534,7 +1508,6 @@ impl Host for EmuHost {
         self.save_screen = if snatcher::save_screen::is_the_screen(pixels, stride, h) { snatcher::save_screen::cursor(pixels, stride) } else { None };
         // only over the game itself, not another screen
         let menu_asked = self.shared.menu_asked.swap(false, Ordering::Relaxed);
-        self.take_extras();
         if self.screen.is_some() {
             self.settings_step(pixels, w, h, stride);
             self.pad = 0;
@@ -2401,10 +2374,13 @@ fn main() {
     start(images, dir, event_loop, Box::new(snatcher::no_disc::ask_with_dialog));
 }
 
-/// What the window is for: asking for the disc, until there's one, and then the game.
+/// What the window is for: asking for the disc, until there's one, and for subtitles and hints, and then the game.
 struct Stages {
     no_disc: Option<NoDisc>,
     game: Option<(App, Option<cpal::Stream>)>,
+    /// for as long as there's no game, and what was held on them
+    pads: Option<Pads>,
+    held: u32,
     proxy: EventLoopProxy<()>,
 }
 
@@ -2436,6 +2412,12 @@ impl ApplicationHandler for Stages {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.now().about_to_wait(el);
+        if let (Some(n), Some(p)) = (&mut self.no_disc, &mut self.pads) {
+            let nav = pad_nav(p.read());
+            let new = nav & !std::mem::replace(&mut self.held, nav);
+            n.pad(new & (NAV_UP | NAV_DOWN) != 0, new & NAV_CONFIRM != 0);
+            el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)));
+        }
         // on Android it waits for the app to be back on the screen
         let Some(n) = self.no_disc.as_mut().filter(|n| n.screen.is_some()) else { return };
         let Some(image) = n.ready.take() else { return };
@@ -2443,6 +2425,7 @@ impl ApplicationHandler for Stages {
             Ok(disc) => {
                 let screen = n.screen.take().expect("just looked");
                 self.no_disc = None;
+                self.pads = None;
                 let (mut app, stream) = begin(image, disc, self.proxy.clone());
                 el.set_control_flow(ControlFlow::Wait);
                 app.take_screen(screen);
@@ -2455,15 +2438,20 @@ impl ApplicationHandler for Stages {
 }
 
 /// The game from the first of `images` that opens, in a window of `event_loop`'s, until the window closes. If none does,
-/// the player is asked for one with `ask`, to go in `dir`.
+/// the player is asked for one with `ask`, to go in `dir`. They're asked about subtitles and hints too, the first time.
 pub fn start(images: Vec<PathBuf>, dir: PathBuf, event_loop: EventLoop<()>, ask: Box<dyn Fn()>) {
     let proxy = event_loop.create_proxy();
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut stages = Stages { no_disc: None, game: None, proxy: proxy.clone() };
+    let mut stages = Stages { no_disc: None, game: None, pads: None, held: u32::MAX, proxy: proxy.clone() };
     snatcher::no_disc::clear_up(&dir);
     let mut problem = "NO DISC IMAGE FOUND.".to_string();
+    let mut there = None;
     for image in images {
         match Disc::open(&image) {
+            Ok(_) if snatcher::extras::to_ask(&image) => {
+                there = Some(image);
+                break;
+            }
             Ok(disc) => {
                 stages.game = Some(begin(image, disc, proxy));
                 break;
@@ -2472,7 +2460,12 @@ pub fn start(images: Vec<PathBuf>, dir: PathBuf, event_loop: EventLoop<()>, ask:
         }
     }
     if stages.game.is_none() {
-        stages.no_disc = Some(NoDisc::new(dir, problem, window_attributes(), ask));
+        let mut n = NoDisc::new(dir, problem, window_attributes(), ask);
+        if let Some(image) = there {
+            n.found(image);
+        }
+        stages.no_disc = Some(n);
+        stages.pads = Pads::new();
     }
     let _ = event_loop.run_app(&mut stages);
     // the sound stops here; the window and its OpenGL go with the process, as the display they belong to is gone already
@@ -2610,6 +2603,8 @@ mod tests {
     #[cfg(not(target_os = "android"))]
     #[test]
     fn controller_inputs_reach_the_pad() {
+        // as the window's thread does while there's no game, before the game's own
+        std::thread::spawn(|| Pads::new().expect("SDL").read()).join().unwrap();
         let mut pads = Pads::new().expect("SDL");
         let binds = Settings::default();
         pads.read();

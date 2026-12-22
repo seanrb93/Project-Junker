@@ -93,13 +93,13 @@ public class SnatcherActivity extends NativeActivity {
 
     private final SecondScreen secondScreen = new SecondScreen(this);
 
-    /** Keeps the dialogue log on a second screen, if there is one, up to date, and sees if the settings want files. */
+    /** Keeps the dialogue log on a second screen, if there is one, up to date, and sees if the game wants files. */
     private final Runnable second = new Runnable() {
         @Override
         public void run() {
             handler.removeCallbacks(this);
             secondScreen.update();
-            if (nativeWantsExtras() && !choosing) {
+            if (nativeWantsExtras()) {
                 chooseExtras();
             }
             handler.postDelayed(this, 200);
@@ -141,13 +141,9 @@ public class SnatcherActivity extends NativeActivity {
         }
     }
 
-    /** from asking for the files until they've been read */
-    private volatile boolean choosing;
-
     /** Asks for subtitles.tsv and hints.tsv, or the .zip they come in. */
     private void chooseExtras() {
-        choosing = openPicker(CHOOSE_EXTRAS);
-        if (!choosing) {
+        if (!openPicker(CHOOSE_EXTRAS)) {
             nativeExtras("", new byte[0][], "This device has no file picker");
         }
     }
@@ -166,7 +162,8 @@ public class SnatcherActivity extends NativeActivity {
                 try (InputStream in = getContentResolver().openInputStream(u)) {
                     byte[] file = in == null ? null : read(in);
                     if (file == null) {
-                        continue;
+                        nativeExtras("", new byte[0][], "That file's too big");
+                        return;
                     }
                     files.add(file);
                     total += file.length;
@@ -196,18 +193,13 @@ public class SnatcherActivity extends NativeActivity {
 
     private static native boolean nativeWantsExtras();
 
-    /** Hands the game what was in the files, and the folder they go in, or why they couldn't be read. */
+    /** Hands the game what was in the files, none if the player backed out, and the folder they go in, or why they couldn't be read. */
     private static native void nativeExtras(String dir, byte[][] files, String error);
 
     @Override
     protected void onActivityResult(final int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == CHOOSE_EXTRAS) {
-            // a second tap made while the picker was coming up
-            nativeWantsExtras();
-            choosing = result == RESULT_OK;
-        }
-        if (request != CHOOSE_DISC && !choosing) {
+        if (request != CHOOSE_DISC && request != CHOOSE_EXTRAS) {
             return;
         }
         final List<Uri> uris = new ArrayList<>();
@@ -227,11 +219,7 @@ public class SnatcherActivity extends NativeActivity {
                 if (request == CHOOSE_DISC) {
                     openChosen(uris);
                 } else {
-                    try {
-                        readExtras(uris);
-                    } finally {
-                        choosing = false;
-                    }
+                    readExtras(uris);
                 }
             }
         }).start();
