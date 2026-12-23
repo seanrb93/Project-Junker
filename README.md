@@ -4,7 +4,7 @@ The USA Sega CD version of Snatcher, running natively on Windows, Linux and Andr
 
 The game's own code has been translated, routine by routine, from the console's 68000 machine code into Rust. There is no CPU emulator and no BIOS. The console's video and sound chips are reimplemented in software.
 
-> **You need your own disc.** This project includes no game data. It plays from your own image of the USA Sega CD disc: a `.chd`, or a `.cue` with its `.bin`.
+> **You need your own disc.** The game itself isn't included. This plays it from your own image of the USA Sega CD disc: a `.chd`, or a `.cue` with its `.bin`.
 
 ## Download
 
@@ -42,9 +42,9 @@ Saves and settings are kept next to the game's copy of the disc image. On Androi
 - **Two screens:** on Android handhelds with a second screen, such as the AYN Thor, the dialogue log stays open on it
 - **Picture options:** a CRT filter, other filters, scaling, fullscreen and borders made from the art on your disc
 - **Used commands dimmed,** so you can see what's left to try
-- **Optional subtitles** for voiced scenes, and **optional hints** given by Metal Gear or thought by Gillian
+- **Subtitles** for voiced scenes, which you can turn off, and **hints** when you ask, given by Metal Gear or thought by Gillian
 
-Subtitles and hints are a separate download on the Releases page. Download the `.zip` before you first start the game, which asks for it after the disc image. There's no need to unpack it, and it turns subtitles on too. The game only asks once: to add them later, unpack the two `.tsv` files into the folder with the game's copy of the disc image, and turn subtitles on in the settings.
+Subtitles and hints are built in. Subtitles start on; turn them off on the settings' Game page. If you've played an earlier version, your own setting is kept, so they may be off. To use your own text instead, put a `subtitles.tsv` or `hints.tsv` in the folder with the game's copy of the disc image.
 
 On Android, controllers and the second-screen log haven't been tested on a real device.
 
