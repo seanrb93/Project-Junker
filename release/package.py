@@ -1,13 +1,11 @@
 """Packages the three builds for a release, with the licences of the libraries in them, and writes its notes.
 
 usage: python package.py <version> <last release's tag> <folder of builds> <folder to write>
-The builds are windows/snatcher.exe, linux/snatcher, android/Snatcher.apk and, if there is one, extras/*.zip (the
-subtitles and hints). The notes go beside the folder written, as <folder>-notes.md.
+The builds are windows/snatcher.exe, linux/snatcher and android/Snatcher.apk. The notes go beside the folder written, as <folder>-notes.md.
 """
 import hashlib
 import io
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -74,16 +72,11 @@ def main():
             i.size, i.mode, i.mtime = len(data), mode, int(time.time())
             t.addfile(i, io.BytesIO(data))
     shutil.copyfile(built / "android" / "Snatcher.apk", dist / f"{base}-android.apk")
-    extras = list((built / "extras").glob("*.zip"))
-    if extras:
-        shutil.copyfile(extras[0], dist / f"{base}-subtitles-and-hints.zip")
     (dist / "LICENSES.txt").write_bytes(texts["LICENSES.txt"].encode())
     sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in sorted(dist.iterdir()))
     (dist / "SHA256SUMS.txt").write_bytes(sums.encode())
 
     notes = (HERE / "notes.md").read_text(encoding="utf8")
-    # the parts about the subtitles and hints go when there are none
-    notes = re.sub(r"<!-- extras -->\n(.*?)<!-- /extras -->\n", r"\1" if extras else "", notes, flags=re.S)
     notes = notes.replace("{version}", version).replace("{last}", last).replace("{changes}", changes(last))
     dist.with_name(dist.name + "-notes.md").write_bytes(notes.encode())
 

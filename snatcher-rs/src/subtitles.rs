@@ -1,5 +1,5 @@
-//! Subtitles for the voice clips, from a transcript the player keeps next to the game as `subtitles.tsv`. The disc has
-//! no text for most of its speech, so the transcript isn't the game's and doesn't ship with the port.
+//! Subtitles for the voice clips, from a transcript: `subtitles.tsv` next to the disc image, or else the one built into
+//! releases (build.rs; it isn't in the repository). The disc has no text for most of its speech, so this isn't the game's.
 //!
 //! The transcript is tab-separated with a header row: the clip number first, its length in seconds second, and the
 //! line itself in the last column. Clip numbers are the entries of the voice table PCMLT_01.BIN.
@@ -26,6 +26,9 @@ use std::time::SystemTime;
 /// The files' names, in the folder of the disc image.
 pub const FILE_NAME: &str = "subtitles.tsv";
 pub const CD_FILE_NAME: &str = "subtitles_cd.tsv";
+
+/// What's used where there's no file: empty in a program built without (build.rs).
+pub const BUILT_IN: &str = include_str!(concat!(env!("OUT_DIR"), "/subtitles.tsv"));
 
 /// One clip's line.
 #[derive(Clone, Debug, PartialEq)]
@@ -200,11 +203,6 @@ impl Load for CdTranscript {
     }
 }
 
-/// Whether a file is the one with both kinds of line, and has some.
-pub fn has_both_kinds(s: &str) -> bool {
-    combined(s, "voice").is_some() && (Transcript::load(s).is_some() || CdTranscript::load(s).is_some())
-}
-
 /// The game's font has the printable ASCII characters only.
 fn clean(s: &str) -> String {
     let s = s.trim().replace('\u{2026}', "...").replace(['\u{2018}', '\u{2019}'], "'").replace(['\u{201C}', '\u{201D}'], "\"");
@@ -212,10 +210,12 @@ fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The transcript file, read again whenever it changes, so edits show without restarting.
+/// The transcript file, read again whenever it changes, so edits show without restarting; the built-in one while there's
+/// no file.
 pub struct TranscriptFile<T = Transcript> {
     path: PathBuf,
-    stamp: Option<SystemTime>,
+    /// the file's, or that there was none, when it was last read
+    stamp: Option<Option<SystemTime>>,
     pub transcript: Option<T>,
 }
 
@@ -228,11 +228,11 @@ impl<T: Load> TranscriptFile<T> {
 
     pub fn refresh(&mut self) {
         let stamp = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
-        if stamp == self.stamp && (stamp.is_some() || self.transcript.is_none()) {
+        if self.stamp == Some(stamp) {
             return;
         }
-        self.stamp = stamp;
-        self.transcript = std::fs::read_to_string(&self.path).ok().and_then(|s| T::load(&s));
+        self.stamp = Some(stamp);
+        self.transcript = if stamp.is_some() { std::fs::read_to_string(&self.path).ok().and_then(|s| T::load(s.trim_start_matches('\u{feff}'))) } else { T::load(BUILT_IN) };
     }
 }
 
@@ -713,5 +713,27 @@ mod tests {
         assert!(px == before);
         // and it keeps the subtitles out, as text does
         assert_eq!(free_area(&px, w, h, w), None);
+    }
+
+    #[test]
+    fn a_file_is_used_before_whats_built_in() {
+        let dir = std::env::temp_dir().join(format!("snatcher_built_in_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        let built_in = !BUILT_IN.is_empty();
+        let mut f: TranscriptFile = TranscriptFile::new(&path);
+        let cd: TranscriptFile<CdTranscript> = TranscriptFile::new(&path);
+        // built in, it's whole
+        assert_eq!((f.transcript.as_ref().is_some_and(|t| t.lines.len() > 500), cd.transcript.is_some()), (built_in, built_in));
+        std::fs::write(&path, "\u{feff}source\tnumber\tfrom\tto\ttext\nvoice\t608\t0\t2\tA line.\n").unwrap();
+        f.refresh();
+        assert_eq!(f.transcript.as_ref().unwrap().lines.len(), 1);
+        std::fs::remove_file(&path).unwrap();
+        f.refresh();
+        assert_eq!(f.transcript.is_some(), built_in);
+        assert_eq!(crate::hints::there(&dir), built_in);
+        std::fs::write(dir.join(crate::hints::FILE), "").unwrap();
+        assert!(crate::hints::there(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

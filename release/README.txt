@@ -1,6 +1,6 @@
 SNATCHER (Sega CD, USA) - native port
 
-This is a program that plays the game from your own disc. No game data is
+This is a program that plays the game from your own disc. The game itself isn't
 included: you need your own image of the USA Sega CD disc, as a .chd, or
 a .cue with its .bin.
 
@@ -30,10 +30,9 @@ KEYS (controllers work too, on Android as well)
 
 Saves and settings are kept next to the game's copy of the disc image.
 
-Subtitles and hints aren't in this package. Download their .zip, and choose it
-when the game asks, after the disc image. It only asks once: to add them later,
-unpack subtitles.tsv and hints.tsv into the folder with the saves, and turn
-subtitles on in the settings.
+Subtitles start on. Turn them off in the settings, on the Game page. If you've
+played an earlier version your own setting is kept, so they may be off. For a
+hint, choose HINT in Metal Gear's menu, THINK where he isn't there, or press H.
 
 The program's licence is in LICENSE.txt, and those of the libraries it uses are
 in LICENSES.txt.

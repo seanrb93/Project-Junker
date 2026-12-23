@@ -131,36 +131,6 @@ extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeFont(env: 
     }
 }
 
-/// Whether the player has just asked to load subtitles or hints.
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeWantsExtras(_env: *mut jni_sys::JNIEnv, _class: jni_sys::jclass) -> jni_sys::jboolean {
-    snatcher::extras::asked() as jni_sys::jboolean
-}
-
-/// What was in the files they chose, to go in the folder `dir`; `error` if that couldn't be read.
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_snatcherport_SnatcherActivity_nativeExtras(
-    env: *mut jni_sys::JNIEnv,
-    _class: jni_sys::jclass,
-    dir: jni_sys::jstring,
-    files: jni_sys::jobjectArray,
-    error: jni_sys::jstring,
-) {
-    // SAFETY: a JNIEnv from a Java call into this library, and an array of byte arrays; each is copied at its own length
-    unsafe {
-        let mut all = Vec::new();
-        for i in 0..((**env).GetArrayLength.unwrap())(env, files) {
-            let f = ((**env).GetObjectArrayElement.unwrap())(env, files, i);
-            let mut bytes = vec![0u8; ((**env).GetArrayLength.unwrap())(env, f) as usize];
-            ((**env).GetByteArrayRegion.unwrap())(env, f, 0, bytes.len() as jni_sys::jsize, bytes.as_mut_ptr().cast());
-            ((**env).DeleteLocalRef.unwrap())(env, f);
-            all.push(bytes);
-        }
-        let error = text(env, error);
-        snatcher::extras::chosen(if error.is_empty() { Ok(all) } else { Err(error) }, &PathBuf::from(text(env, dir)));
-    }
-}
-
 /// Opens Android's file picker, through the activity.
 fn ask(app: &AndroidApp) {
     let vm = app.vm_as_ptr() as *mut jni_sys::JavaVM;

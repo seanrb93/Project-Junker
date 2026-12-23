@@ -191,8 +191,6 @@ pub struct Settings {
     pub large_subtitles: bool,
     /// a dark box behind them
     pub subtitle_box: bool,
-    /// the player has been asked at the start about loading subtitles and hints
-    pub extras_asked: bool,
     /// Android: the dialogue log on a second screen; None until the player chooses (see `second_screen`)
     pub second_screen: Option<bool>,
     /// menu items that have nothing new to say are dimmed
@@ -232,10 +230,10 @@ impl Default for Settings {
             // a touchscreen has no other way to shoot
             mouse_aim: cfg!(target_os = "android"),
             rumble: true,
-            subtitles: false,
+            // on where they're built in
+            subtitles: !crate::subtitles::BUILT_IN.is_empty(),
             large_subtitles: false,
             subtitle_box: false,
-            extras_asked: false,
             second_screen: None,
             dim_used_commands: true,
             keys: DEFAULT_KEYS.map(String::from),
@@ -366,7 +364,6 @@ impl Settings {
                 "rumble" => s.rumble = v.parse().unwrap_or(s.rumble),
                 "subtitles" => s.subtitles = v.parse().unwrap_or(s.subtitles),
                 "large_subtitles" => s.large_subtitles = v.parse().unwrap_or(s.large_subtitles),
-                "extras_asked" => s.extras_asked = v.parse().unwrap_or(s.extras_asked),
                 "subtitle_box" => s.subtitle_box = v.parse().unwrap_or(s.subtitle_box),
                 "second_screen" => s.second_screen = v.parse().ok().or(s.second_screen),
                 "dim_used_commands" => s.dim_used_commands = v.parse().unwrap_or(s.dim_used_commands),
@@ -431,7 +428,7 @@ impl Settings {
         for a in ACTIONS {
             o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
         }
-        o += &format!("\nextras_asked = {}\npad_layout = 3\n", self.extras_asked);
+        o += "\npad_layout = 3\n";
         for a in ACTIONS {
             o += &format!("pad.{} = {}\n", a.ini_name(), self.pads[a.index()]);
         }

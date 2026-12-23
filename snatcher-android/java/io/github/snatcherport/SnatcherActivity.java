@@ -20,10 +20,6 @@ import android.view.WindowManager;
 import org.libsdl.app.SDL;
 import org.libsdl.app.SDLControllerManager;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -93,15 +89,12 @@ public class SnatcherActivity extends NativeActivity {
 
     private final SecondScreen secondScreen = new SecondScreen(this);
 
-    /** Keeps the dialogue log on a second screen, if there is one, up to date, and sees if the game wants files. */
+    /** Keeps the dialogue log on a second screen, if there is one, up to date. */
     private final Runnable second = new Runnable() {
         @Override
         public void run() {
             handler.removeCallbacks(this);
             secondScreen.update();
-            if (nativeWantsExtras()) {
-                chooseExtras();
-            }
             handler.postDelayed(this, 200);
         }
     };
@@ -113,93 +106,31 @@ public class SnatcherActivity extends NativeActivity {
     /** The game's own letters, 8 rows of pixels each from code 32, or null until the game has loaded them. */
     static native byte[] nativeFont();
 
-    private static final int CHOOSE_DISC = 1, CHOOSE_EXTRAS = 2;
+    private static final int CHOOSE_DISC = 1;
 
     /** Asks for the disc image, or its .cue and .bin together. The game calls this from its own thread. */
     public void chooseDisc() {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (!openPicker(CHOOSE_DISC)) {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                // no type of file is registered for disc images
+                i.setType("*/*");
+                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try {
+                    startActivityForResult(i, CHOOSE_DISC);
+                } catch (ActivityNotFoundException e) {
                     nativeChosen(new String[0], new int[0], "THIS DEVICE HAS NO FILE PICKER.");
                 }
             }
         });
     }
 
-    private boolean openPicker(int request) {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        // no type of file is registered for disc images, and .tsv files get all sorts
-        i.setType("*/*");
-        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        try {
-            startActivityForResult(i, request);
-            return true;
-        } catch (ActivityNotFoundException e) {
-            return false;
-        }
-    }
-
-    /** Asks for subtitles.tsv and hints.tsv, or the .zip they come in. */
-    private void chooseExtras() {
-        if (!openPicker(CHOOSE_EXTRAS)) {
-            nativeExtras("", new byte[0][], "This device has no file picker");
-        }
-    }
-
-    /** Far more than either file needs: a disc image picked by mistake isn't read to its end, nor a folder of photos. */
-    private static final int MOST = 4 << 20;
-
-    private void readExtras(List<Uri> uris) {
-        List<byte[]> files = new ArrayList<>();
-        int total = 0;
-        try {
-            for (Uri u : uris) {
-                if (total > 4 * MOST) {
-                    break;
-                }
-                try (InputStream in = getContentResolver().openInputStream(u)) {
-                    byte[] file = in == null ? null : read(in);
-                    if (file == null) {
-                        nativeExtras("", new byte[0][], "That file's too big");
-                        return;
-                    }
-                    files.add(file);
-                    total += file.length;
-                }
-            }
-        } catch (Exception e) {
-            nativeExtras("", new byte[0][], "Couldn't read that file");
-            return;
-        }
-        // where the disc image is: see android_main
-        File dir = getExternalFilesDir(null);
-        nativeExtras((dir == null ? getFilesDir() : dir).getPath(), files.toArray(new byte[0][]), null);
-    }
-
-    /** All there is, or null if it's more than MOST. */
-    private static byte[] read(InputStream in) throws IOException {
-        ByteArrayOutputStream all = new ByteArrayOutputStream();
-        byte[] some = new byte[1 << 16];
-        for (int n; (n = in.read(some)) > 0; ) {
-            if (all.size() + n > MOST) {
-                return null;
-            }
-            all.write(some, 0, n);
-        }
-        return all.toByteArray();
-    }
-
-    private static native boolean nativeWantsExtras();
-
-    /** Hands the game what was in the files, none if the player backed out, and the folder they go in, or why they couldn't be read. */
-    private static native void nativeExtras(String dir, byte[][] files, String error);
-
     @Override
-    protected void onActivityResult(final int request, int result, Intent data) {
+    protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != CHOOSE_DISC && request != CHOOSE_EXTRAS) {
+        if (request != CHOOSE_DISC) {
             return;
         }
         final List<Uri> uris = new ArrayList<>();
@@ -216,11 +147,7 @@ public class SnatcherActivity extends NativeActivity {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                if (request == CHOOSE_DISC) {
-                    openChosen(uris);
-                } else {
-                    readExtras(uris);
-                }
+                openChosen(uris);
             }
         }).start();
     }
@@ -246,7 +173,7 @@ public class SnatcherActivity extends NativeActivity {
             for (ParcelFileDescriptor f : files) {
                 try {
                     f.close();
-                } catch (IOException ignored) {
+                } catch (java.io.IOException ignored) {
                     // it was only being read
                 }
             }

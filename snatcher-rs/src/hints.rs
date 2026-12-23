@@ -1,6 +1,6 @@
 //! Hints: what to do where you are, one step at a time, given in the game's own way: HINT in Metal Gear's menu, THINK
-//! where he isn't (see `game::sub_d::hint_item`), or the hints button, from a `hints.tsv` you supply next to the `.cue`
-//! (none is included). Tab-separated, with columns headed `file` (the script file the hint belongs to: SPnn, as a number),
+//! where he isn't (see `game::sub_d::hint_item`), or the hints button, from `hints.tsv` next to the disc image, or
+//! else the one built into releases (build.rs; it isn't in the repository). Tab-separated, with columns headed `file` (the script file the hint belongs to: SPnn, as a number),
 //! `metal` (the hint as Metal Gear tells Gillian) and `gillian` (as Gillian thinks it to himself); a file's hints in the
 //! order they're needed. A single `hint` column does for both. Other columns are ignored.
 //!
@@ -18,6 +18,19 @@ use crate::textlog::Font;
 use std::collections::HashMap;
 
 pub const FILE: &str = "hints.tsv";
+
+/// What's used where there's no file: empty in a program built without (build.rs).
+const BUILT_IN: &str = include_str!(concat!(env!("OUT_DIR"), "/hints.tsv"));
+
+/// The hints for a game whose disc image is in `dir`: the file there, or else the built-in ones.
+pub fn load(dir: &std::path::Path) -> Hints {
+    std::fs::read_to_string(dir.join(FILE)).map_or_else(|_| Hints::parse(BUILT_IN), |t| Hints::parse(t.trim_start_matches('\u{feff}')))
+}
+
+/// Whether there are any to load.
+pub fn there(dir: &std::path::Path) -> bool {
+    !BUILT_IN.is_empty() || dir.join(FILE).exists()
+}
 
 /// One step, as each of them says it.
 #[derive(Clone, Debug, PartialEq)]
