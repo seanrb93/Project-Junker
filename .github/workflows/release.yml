@@ -25,6 +25,12 @@ concurrency: release-${{ github.ref }}
 
 env:
   RUST: "1.99.0"
+  # the subtitles and hints, which are built in but aren't in the repository: the zip that came with this release. To
+  # change them, add a new zip to a release, and give its name and sum here
+  TEXTS: v1.0.9/snatcher-v1.0.9-subtitles-and-hints.zip
+  TEXTS_SHA256: 9b1f3ea33f6182f90bd75b66c1425e3ccca4cdf242f2fb79c8de656603a63e2b
+  # where the jobs put them, seen from snatcher-rs (its build.rs)
+  SNATCHER_TEXTS: ../texts
 
 jobs:
   version:
@@ -38,6 +44,13 @@ jobs:
       - id: v
         run: python3 release/version.py >> "$GITHUB_OUTPUT"
       - run: echo "Building ${{ steps.v.outputs.version }}, after ${{ steps.v.outputs.last }}"
+      - name: Subtitles and hints
+        run: |
+          curl -fsSL --retry 3 -o texts.zip "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TEXTS"
+          echo "$TEXTS_SHA256  texts.zip" | sha256sum -c
+          unzip texts.zip subtitles.tsv hints.tsv -d texts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: texts, path: texts, if-no-files-found: error }
 
   windows:
     needs: version
@@ -49,6 +62,8 @@ jobs:
       CMAKE_TOOLCHAIN_FILE: ${{ github.workspace }}\release\static.cmake
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: texts, path: texts }
       - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       # all but the one that times drawing: these machines are too slow for it
       - run: cargo test --release --locked -- --skip fast_enough_at_4k
@@ -68,6 +83,8 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: texts, path: texts }
       - run: |
           apt-get update
           apt-get install -y ca-certificates curl build-essential cmake pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
@@ -88,6 +105,8 @@ jobs:
       SIGNER: 3339bc9da8f355df1704c99373ff2def407fd6a31f0c67b717f19fb288ee91f2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: texts, path: texts }
       - name: Signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
@@ -129,12 +148,6 @@ jobs:
       - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: built }
-      # the subtitles and hints aren't in the repository: each release passes on the last one's, if it has them
-      - run: |
-          assets=$(gh release view "$LAST" --json assets -q '.assets[].name')
-          if grep -q -- '-subtitles-and-hints.zip$' <<< "$assets"; then
-            gh release download "$LAST" --pattern '*-subtitles-and-hints.zip' --dir built/extras
-          fi
       - run: python3 release/package.py "$VERSION" "$LAST" built dist
       - run: cat dist-notes.md && ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
