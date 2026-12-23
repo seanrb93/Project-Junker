@@ -1,3 +1,6 @@
+//! Puts the subtitles and hints in the program: subtitles.tsv and hints.tsv from the folder SNATCHER_TEXTS names, seen from
+//! this one, or nothing if it isn't set. They aren't in the repository.
+//!
 //! Embeds assets/snatcher.ico in the game's exe as resource 1. Writes the compiled resource file directly, so no
 //! resource compiler is needed; the MSVC linker takes a .res file as it is.
 
@@ -30,6 +33,15 @@ fn resource(o: &mut Vec<u8>, kind: u16, name: u16, data: &[u8]) {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=SNATCHER_TEXTS");
+    for name in ["subtitles.tsv", "hints.tsv"] {
+        let text = std::env::var("SNATCHER_TEXTS").map_or(String::new(), |folder| {
+            let file = PathBuf::from(folder).join(name);
+            println!("cargo:rerun-if-changed={}", file.display());
+            std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()))
+        });
+        std::fs::write(PathBuf::from(std::env::var("OUT_DIR").unwrap()).join(name), text.trim_start_matches('\u{feff}')).expect("write text");
+    }
     const ICO: &str = "assets/snatcher.ico";
     println!("cargo:rerun-if-changed={ICO}");
     println!("cargo:rerun-if-changed=build.rs");

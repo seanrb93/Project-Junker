@@ -1,5 +1,5 @@
 //! The screen shown while there's no disc image to play: it asks for one, copies it next to the game and hands over
-//! to it. Then, the first time, it asks about subtitles and hints (`extras`). The game's own font comes from the disc, so this has a small one of its own.
+//! to it. The game's own font comes from the disc, so this has a small one of its own.
 //!
 //! How the player is asked is the platform's: `ask_with_dialog` on a computer, SnatcherActivity.java on Android. Both
 //! answer through `chosen`, once each time they're asked, from whatever thread they like.
@@ -17,7 +17,6 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{WindowAttributes, WindowId};
 
 use crate::disc::{Disc, files_in_cue};
-use crate::extras;
 use crate::gl_present::Screen;
 
 /// Files the player chose, by name: several for a `.cue` and its `.bin`. None at all if they changed their mind.
@@ -134,45 +133,25 @@ fn copy(from: &mut File, to: &Path, copied: &AtomicU64) -> std::io::Result<()> {
 /// Asks with the system's own file dialog. A second one doesn't open over the first: see `NoDisc::ask`.
 #[cfg(not(target_os = "android"))]
 pub fn ask_with_dialog() {
-    static DISCS: Kinds = kinds(c"Disc images", c"chd;cue;CHD;CUE");
-    show_dialog(&DISCS, false, |paths| {
-        chosen(match paths {
-            Ok(p) => open_paths(&p),
-            Err(e) => Err(format!("NO FILE DIALOG HERE ({e}).")),
-        })
-    });
-}
-
-/// The kinds of file a dialog offers.
-#[cfg(not(target_os = "android"))]
-pub struct Kinds(sdl3_sys::everything::SDL_DialogFileFilter);
-// SAFETY: two pointers to constant text
-#[cfg(not(target_os = "android"))]
-unsafe impl Sync for Kinds {}
-
-#[cfg(not(target_os = "android"))]
-pub const fn kinds(name: &'static std::ffi::CStr, pattern: &'static std::ffi::CStr) -> Kinds {
-    Kinds(sdl3_sys::everything::SDL_DialogFileFilter { name: name.as_ptr(), pattern: pattern.as_ptr() })
-}
-
-/// The system's file dialog, for one file or `several`. `answer` is given the paths, none if the player backed out, on
-/// whatever thread the system likes; on Linux only while this thread goes on calling SDL_PumpEvents.
-#[cfg(not(target_os = "android"))]
-pub fn show_dialog(kinds: &'static Kinds, several: bool, answer: fn(Result<Vec<PathBuf>, String>)) {
     use sdl3_sys::everything as sdl;
     use std::ffi::{CStr, c_char, c_int, c_void};
 
-    unsafe extern "C" fn answered(answer: *mut c_void, list: *const *const c_char, _: c_int) {
-        // SAFETY: the function given below; and SDL's list of C strings, ending in a null, or null if there's no dialog
+    struct Filter(sdl::SDL_DialogFileFilter);
+    // SAFETY: two pointers to constant text
+    unsafe impl Sync for Filter {}
+    static FILTER: Filter = Filter(sdl::SDL_DialogFileFilter { name: c"Disc images".as_ptr(), pattern: c"chd;cue;CHD;CUE".as_ptr() });
+
+    unsafe extern "C" fn answer(_: *mut c_void, list: *const *const c_char, _: c_int) {
+        // SAFETY: SDL's list of C strings, ending in a null; null itself if there's no dialog
         unsafe {
-            let answer: fn(Result<Vec<PathBuf>, String>) = std::mem::transmute(answer);
             if list.is_null() {
-                answer(Err(CStr::from_ptr(sdl::SDL_GetError()).to_string_lossy().into_owned()));
+                chosen(Err(format!("NO FILE DIALOG HERE ({}).", CStr::from_ptr(sdl::SDL_GetError()).to_string_lossy())));
                 return;
             }
             let mut paths = Vec::new();
             while !(*list.add(paths.len())).is_null() {
                 let p = CStr::from_ptr(*list.add(paths.len()));
+                // any bytes make a name there
                 #[cfg(unix)]
                 let p: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(p.to_bytes());
                 #[cfg(not(unix))]
@@ -181,11 +160,11 @@ pub fn show_dialog(kinds: &'static Kinds, several: bool, answer: fn(Result<Vec<P
             }
             // zenity's way of saying Cancel
             paths.retain(|p| !p.as_os_str().is_empty());
-            answer(Ok(paths));
+            chosen(open_paths(&paths));
         }
     }
-    // SAFETY: the kinds are static, and the callback is given the function it needs
-    unsafe { sdl::SDL_ShowOpenFileDialog(Some(answered), answer as *mut c_void, std::ptr::null_mut(), &kinds.0, 1, std::ptr::null(), several) };
+    // SAFETY: the filter is static, and the callback needs nothing else
+    unsafe { sdl::SDL_ShowOpenFileDialog(Some(answer), std::ptr::null_mut(), std::ptr::null_mut(), &FILTER.0, 1, std::ptr::null(), false) };
 }
 
 /// 5x7 letters, digits and a little punctuation: a row a byte, the top five bits of each used. Paths are case
@@ -267,24 +246,17 @@ fn glyph(c: char) -> [u8; 7] {
         '\\' => [0x80, 0x80, 0x40, 0x20, 0x10, 0x08, 0x08],
         '%' => [0xC8, 0xC8, 0x10, 0x20, 0x40, 0x98, 0x98],
         '+' => [0, 0x20, 0x20, 0xF8, 0x20, 0x20, 0],
-        '?' => [0x70, 0x88, 0x08, 0x10, 0x20, 0, 0x20],
         '&' => [0x60, 0x90, 0xA0, 0x40, 0xA8, 0x90, 0x68],
         _ => [0; 7],
     }
 }
 
-/// The most letters in a row.
-const COLS: usize = 60;
-const ROW: usize = 10;
-
-/// The size letters are drawn at for `rows` of them in a window `w` x `h`: clear of the sides, where Android's own buttons
-/// may be.
-fn scale(w: usize, h: usize, rows: usize) -> usize {
-    (w * 4 / 5 / (COLS * 6)).min(h / (rows * ROW)).max(1)
-}
-
-/// The lines, wrapped where they don't fit.
-fn wrapped(text: &[String]) -> Vec<String> {
+/// The lines in white on black, as large as the widest fits in `w`, wrapped where they don't.
+fn draw(buf: &mut [u32], w: usize, h: usize, text: &[String]) {
+    buf.fill(0);
+    // clear of the edges, where Android's own buttons may be
+    let cols = 60usize;
+    let scale = (w * 4 / 5 / (cols * 6)).max(1);
     let mut rows: Vec<String> = Vec::new();
     for l in text {
         if l.is_empty() {
@@ -295,7 +267,7 @@ fn wrapped(text: &[String]) -> Vec<String> {
         let mut row = String::new();
         for c in l.chars() {
             row.push(c);
-            if row.chars().count() >= COLS {
+            if row.chars().count() >= cols {
                 let cut = row.rfind(['/', '\\', ' ']).map_or(row.len(), |i| i + 1);
                 let rest = row.split_off(cut);
                 rows.push(std::mem::replace(&mut row, rest));
@@ -303,34 +275,8 @@ fn wrapped(text: &[String]) -> Vec<String> {
         }
         rows.push(row);
     }
-    rows
-}
-
-/// What the player can choose, as the last of the lines: this many rows from one to the next, so that there's room for a
-/// finger.
-const CHOICES: [&str; 2] = ["CHOOSE THE FILE", "PLAY WITHOUT THEM"];
-const APART: usize = 4;
-
-/// The choice at height `y` in a window `w` x `h` showing `text`.
-fn choice_at(text: &[String], w: usize, h: usize, y: f64) -> Option<usize> {
-    let n = wrapped(text).len();
-    let row = (ROW * scale(w, h, n)) as f64;
-    let top = (h.saturating_sub(n * row as usize) / 2) as f64;
-    // each has the rows next to it, half way to the other
-    let from = top + (n - 1 - APART) as f64 * row - (APART - 1) as f64 / 2.0 * row;
-    let i = ((y - from) / (APART as f64 * row)).floor();
-    (0.0..CHOICES.len() as f64).contains(&i).then_some(i as usize)
-}
-
-/// The lines in white on black, as large as the widest fits in `w`; the choice the cursor is on, if there's one, in yellow.
-fn draw(buf: &mut [u32], w: usize, h: usize, text: &[String], choice: Option<usize>) {
-    buf.fill(0);
-    let rows = wrapped(text);
-    let scale = scale(w, h, rows.len());
-    let lit = choice.map(|c| rows.len() - 1 - (CHOICES.len() - 1 - c) * APART);
-    let top = h.saturating_sub(rows.len() * ROW * scale) / 2;
+    let top = h.saturating_sub(rows.len() * 10 * scale) / 2;
     for (r, row) in rows.iter().enumerate() {
-        let colour = if lit == Some(r) { 0x00FF_FF00 } else { 0x00FF_FFFF };
         let left = w.saturating_sub(row.chars().count() * 6 * scale) / 2;
         for (i, c) in row.chars().enumerate() {
             for (y, bits) in glyph(c).iter().enumerate() {
@@ -341,9 +287,9 @@ fn draw(buf: &mut [u32], w: usize, h: usize, text: &[String], choice: Option<usi
                     for dy in 0..scale {
                         for dx in 0..scale {
                             let px = left + (i * 6 + x) * scale + dx;
-                            let py = top + (r * ROW + y) * scale + dy;
+                            let py = top + (r * 10 + y) * scale + dy;
                             if px < w && py < h {
-                                buf[py * w + px] = colour;
+                                buf[py * w + px] = 0x00FF_FFFF;
                             }
                         }
                     }
@@ -369,39 +315,19 @@ pub struct NoDisc {
     /// there's an answer to come
     asked: bool,
     copying: Option<Copying>,
+    focused: bool,
+    /// the button went down on this window, not on a dialog over it
+    down: bool,
     dropped: Vec<PathBuf>,
     attrs: WindowAttributes,
     pub screen: Option<Screen>,
-    /// the image, while the player is asked about subtitles and hints
-    image: Option<PathBuf>,
-    /// the choice the cursor is on, and the pointer's height
-    choice: usize,
-    pointer: f64,
-    /// the button went down on this window, not on a dialog over it
-    down: bool,
-    /// the finger that went down since the question came up, and the choice under it
-    finger: Option<(u64, Option<usize>)>,
-    focused: bool,
     /// the image, once it's there to play
     pub ready: Option<PathBuf>,
 }
 
 impl NoDisc {
     pub fn new(dir: PathBuf, problem: String, attrs: WindowAttributes, ask: Box<dyn Fn()>) -> NoDisc {
-        NoDisc { dir, problem, ask, asked: false, copying: None, dropped: Vec::new(), attrs, screen: None, image: None, choice: 0, pointer: 0.0, down: false, finger: None, focused: true, ready: None }
-    }
-
-    /// There's a disc image: on to the next question, or the game.
-    pub fn found(&mut self, image: PathBuf) {
-        if extras::to_ask(&image) {
-            self.problem.clear();
-            self.image = Some(image);
-            // a press begun before the question doesn't answer it
-            (self.down, self.finger) = (false, None);
-            self.redraw();
-        } else {
-            self.ready = Some(image);
-        }
+        NoDisc { dir, problem, ask, asked: false, copying: None, focused: true, down: false, dropped: Vec::new(), attrs, screen: None, ready: None }
     }
 
     pub fn problem(&mut self, text: String) {
@@ -421,17 +347,6 @@ impl NoDisc {
         }
         l.push(self.problem.clone());
         l.push(String::new());
-        if self.image.is_some() {
-            l.push("DO YOU WANT SUBTITLES AND HINTS?".into());
-            l.push(String::new());
-            l.push("THE DISC HAS NONE. THEY'RE A SEPARATE DOWNLOAD, A .zip,".into());
-            l.push("FROM THE PAGE THIS GAME CAME FROM. NO NEED TO UNPACK IT.".into());
-            for c in CHOICES {
-                l.extend(vec![String::new(); APART - 1]);
-                l.push(c.into());
-            }
-            return l;
-        }
         if cfg!(target_os = "android") {
             l.push("TAP THE SCREEN TO CHOOSE YOUR DISC IMAGE:".into());
             l.push("Snatcher (USA), AS A .chd OR THE .cue AND .bin TOGETHER.".into());
@@ -454,65 +369,14 @@ impl NoDisc {
         }
     }
 
-    fn choice_under(&self, y: f64) -> Option<usize> {
-        self.image.as_ref()?;
-        let size = self.screen.as_ref()?.window.inner_size();
-        choice_at(&self.lines(), size.width as usize, size.height as usize, y)
-    }
-
-    fn other_choice(&mut self) {
-        self.choice = 1 - self.choice;
-        self.redraw();
-    }
-
-    /// What was just pressed on a controller: up or down, or the button that confirms. They're heard even while another
-    /// program is in front.
-    pub fn pad(&mut self, up_or_down: bool, confirm: bool) {
-        if self.focused && up_or_down {
-            self.other_choice();
+    /// The button that confirms was pressed on a controller: they're heard even while another program is in front.
+    pub fn pad_confirm(&mut self) {
+        if self.focused {
+            self.ask();
         }
-        if self.focused && confirm {
-            self.pressed(None);
-        }
-    }
-
-    /// The player pressed Enter or, at height `y`, the button or the screen.
-    fn pressed(&mut self, y: Option<f64>) {
-        let Some(image) = &self.image else { return self.ask() };
-        if self.asked {
-            return;
-        }
-        if let Some(y) = y {
-            let Some(c) = self.choice_under(y) else { return };
-            self.choice = c;
-        }
-        let dir = image.parent().unwrap_or(Path::new("."));
-        if self.choice == 0 {
-            extras::ask(dir);
-            self.asked = true;
-        } else {
-            extras::settle(dir, false);
-            self.ready = self.image.take();
-        }
-        self.redraw();
-    }
-
-    /// What came of asking about subtitles and hints.
-    fn loaded(&mut self, answer: Result<extras::Added, String>) {
-        self.asked = false;
-        match answer {
-            Ok(a) if a == extras::Added::default() => {}
-            Ok(_) => self.ready = self.image.take(),
-            Err(e) => self.problem = format!("{}.", e.to_uppercase()),
-        }
-        self.redraw();
     }
 
     fn answered(&mut self, answer: Result<Files, String>) {
-        // a dialog left open from before an image was dropped on the window
-        if self.image.is_some() {
-            return;
-        }
         self.asked = false;
         match answer {
             Ok(files) if files.is_empty() || self.copying.is_some() => {}
@@ -560,13 +424,7 @@ impl ApplicationHandler for NoDisc {
             unsafe { sdl3_sys::everything::SDL_PumpEvents() };
         }
         // they come one by one, but a .cue and its .bin belong together
-        if self.image.is_some() && self.asked {
-            // the dialog that's open is what answers
-            self.dropped.clear();
-        }
-        if let (Some(image), false) = (&self.image, self.dropped.is_empty()) {
-            extras::chosen_paths(&std::mem::take(&mut self.dropped), image.parent().unwrap_or(Path::new(".")));
-        } else if !self.dropped.is_empty() {
+        if !self.dropped.is_empty() {
             chosen(open_paths(&std::mem::take(&mut self.dropped)));
         }
         let answer = CHOSEN.lock().unwrap().take();
@@ -574,17 +432,12 @@ impl ApplicationHandler for NoDisc {
             self.answered(a);
             self.redraw();
         }
-        if self.image.is_some() {
-            if let Some(a) = extras::answer() {
-                self.loaded(a);
-            }
-        }
         if self.copying.is_some() {
             self.redraw();
         }
         if let Some(c) = self.copying.take_if(|c| c.thread.is_finished()) {
             match c.thread.join() {
-                Ok(Ok(image)) => self.found(image),
+                Ok(Ok(image)) => self.ready = Some(image),
                 Ok(Err(e)) => self.problem = e,
                 Err(_) => self.problem = "THE COPYING STOPPED.".into(),
             }
@@ -596,47 +449,27 @@ impl ApplicationHandler for NoDisc {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(_) => self.redraw(),
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => self.down = true,
-            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
-                if std::mem::take(&mut self.down) {
-                    self.pressed(Some(self.pointer));
-                }
-            }
             WindowEvent::Focused(on) => {
                 self.focused = on;
                 self.down = false;
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.pointer = position.y;
-                if let Some(c) = self.choice_under(self.pointer) {
-                    self.choice = c;
-                    self.redraw();
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => self.down = true,
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                if std::mem::take(&mut self.down) {
+                    self.ask();
                 }
             }
-            WindowEvent::Touch(t) => match t.phase {
-                TouchPhase::Started => self.finger = Some((t.id, self.choice_under(t.location.y))),
-                TouchPhase::Ended => {
-                    if let Some((_, from)) = self.finger.take_if(|f| f.0 == t.id) {
-                        if from == self.choice_under(t.location.y) {
-                            self.pressed(Some(t.location.y));
-                        }
-                    }
-                }
-                TouchPhase::Cancelled => self.finger = None,
-                TouchPhase::Moved => {}
-            },
+            WindowEvent::Touch(t) if t.phase == TouchPhase::Ended => self.ask(),
             WindowEvent::DroppedFile(p) => self.dropped.push(p),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed && !event.repeat => match event.logical_key {
-                Key::Named(NamedKey::Enter | NamedKey::Space) => self.pressed(None),
-                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => self.other_choice(),
+                Key::Named(NamedKey::Enter | NamedKey::Space) => self.ask(),
                 Key::Named(NamedKey::Escape | NamedKey::BrowserBack) => el.exit(),
                 _ => {}
             },
             WindowEvent::RedrawRequested => {
                 let text = self.lines();
-                let choice = self.image.as_ref().map(|_| self.choice);
                 if let Some(s) = &mut self.screen {
-                    s.show(|buf, w, h| draw(buf, w, h, &text, choice));
+                    s.show(|buf, w, h| draw(buf, w, h, &text));
                 }
             }
             _ => {}
@@ -719,27 +552,5 @@ mod tests {
         assert!(go(&["a.chd"]).contains("READ"));
         assert!(names(&to).is_empty());
         fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn a_press_on_a_choice_makes_it() {
-        let mut n = NoDisc::new(PathBuf::new(), String::new(), WindowAttributes::default(), Box::new(|| {}));
-        n.image = Some(PathBuf::from("a.chd"));
-        let text = n.lines();
-        assert!(text.iter().all(|l| l.len() < COLS));
-        for (w, h) in [(960, 720), (2424, 1080), (400, 300), (5120, 1440)] {
-            // where the yellow is with the cursor on each is what a press there chooses
-            for c in 0..CHOICES.len() {
-                let mut buf = vec![0; w * h];
-                draw(&mut buf, w, h, &text, Some(c));
-                let ys: Vec<usize> = (0..h).filter(|y| buf[y * w..][..w].contains(&0x00FF_FF00)).collect();
-                assert!(ys.len() == 7 * scale(w, h, text.len()));
-                let xs = (0..w).filter(|x| ys.iter().any(|y| buf[y * w + x] == 0x00FF_FF00));
-                let (from, to) = (xs.clone().min().unwrap(), xs.max().unwrap());
-                assert!(to - from > (CHOICES[c].len() * 6 - 6) * scale(w, h, text.len()));
-                assert!(ys.iter().all(|&y| choice_at(&text, w, h, y as f64) == Some(c)));
-            }
-            assert_eq!(choice_at(&text, w, h, 0.0), None);
-        }
     }
 }

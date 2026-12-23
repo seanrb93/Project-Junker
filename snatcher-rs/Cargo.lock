@@ -1758,7 +1758,6 @@ version = "0.1.0"
 dependencies = [
  "chd",
  "cpal",
- "flate2",
  "glow",
  "glutin",
  "glutin-winit",

@@ -191,8 +191,6 @@ pub struct Settings {
     pub large_subtitles: bool,
     /// a dark box behind them
     pub subtitle_box: bool,
-    /// the player has been asked at the start about loading subtitles and hints
-    pub extras_asked: bool,
     /// menu items that have nothing new to say are dimmed
     pub dim_used_commands: bool,
     // controls, in `Action` order
@@ -226,10 +224,10 @@ impl Default for Settings {
             auto_save_slot: 0,
             mouse_aim: false,
             rumble: true,
-            subtitles: false,
+            // on where they're built in
+            subtitles: !crate::subtitles::BUILT_IN.is_empty(),
             large_subtitles: false,
             subtitle_box: false,
-            extras_asked: false,
             dim_used_commands: true,
             keys: DEFAULT_KEYS.map(String::from),
             pads: DEFAULT_PADS.map(String::from),
@@ -359,7 +357,6 @@ impl Settings {
                 "rumble" => s.rumble = v.parse().unwrap_or(s.rumble),
                 "subtitles" => s.subtitles = v.parse().unwrap_or(s.subtitles),
                 "large_subtitles" => s.large_subtitles = v.parse().unwrap_or(s.large_subtitles),
-                "extras_asked" => s.extras_asked = v.parse().unwrap_or(s.extras_asked),
                 "subtitle_box" => s.subtitle_box = v.parse().unwrap_or(s.subtitle_box),
                 "dim_used_commands" => s.dim_used_commands = v.parse().unwrap_or(s.dim_used_commands),
                 "auto_advance" => {
@@ -419,7 +416,7 @@ impl Settings {
         for a in ACTIONS {
             o += &format!("key.{} = {}\n", a.ini_name(), self.keys[a.index()]);
         }
-        o += &format!("\nextras_asked = {}\npad_layout = 3\n", self.extras_asked);
+        o += "\npad_layout = 3\n";
         for a in ACTIONS {
             o += &format!("pad.{} = {}\n", a.ini_name(), self.pads[a.index()]);
         }

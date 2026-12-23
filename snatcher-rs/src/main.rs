@@ -908,8 +908,7 @@ impl EmuHost {
     fn give_hint(&mut self, who: u8, pixels: &[u32], w: usize, h: usize, stride: usize) {
         let Some(font) = self.log.font.clone() else { return };
         // read each time, so that edits show
-        let path = self.cue.parent().unwrap_or(std::path::Path::new(".")).join(snatcher::hints::FILE);
-        let hints = std::fs::read_to_string(&path).map(|t| snatcher::hints::Hints::parse(&t)).unwrap_or_default();
+        let hints = snatcher::hints::load(self.cue.parent().unwrap_or(std::path::Path::new(".")));
         let file = self.script_file.filter(|&f| hints.for_file(f).is_some()).or(self.last_place);
         // the first step not done yet; with no conditions, the next one, but only once the story has moved on since
         // the last, so asking again and again can't run ahead of it
@@ -1340,7 +1339,7 @@ impl Host for EmuHost {
         self.story_bits.clear();
         self.story_bits.extend_from_slice(&m.prg_ram[snatcher::hints::BITS_AT..][..snatcher::hints::BITS_LEN]);
         // HINT and THINK in the menus, once there are hints to give
-        m.hint_menus = self.cue.parent().is_some_and(|d| d.join(snatcher::hints::FILE).exists());
+        m.hint_menus = self.cue.parent().is_some_and(snatcher::hints::there);
         match m.hint_request.take() {
             Some(snatcher::game::sub_d::HINT_LOAD) => self.load_asked = true,
             Some(who) => self.hint_asked = Some(who),
@@ -1907,7 +1906,7 @@ fn main() {
     start(images, dir, event_loop, Box::new(snatcher::no_disc::ask_with_dialog));
 }
 
-/// What the window is for: asking for the disc, until there's one, and for subtitles and hints, and then the game.
+/// What the window is for: asking for the disc, until there's one, and then the game.
 struct Stages {
     no_disc: Option<NoDisc>,
     game: Option<(App, Option<cpal::Stream>)>,
@@ -1944,7 +1943,9 @@ impl ApplicationHandler for Stages {
         if let (Some(n), Some(p)) = (&mut self.no_disc, &mut self.pads) {
             let nav = pad_nav(p.read());
             let new = nav & !std::mem::replace(&mut self.held, nav);
-            n.pad(new & (NAV_UP | NAV_DOWN) != 0, new & NAV_CONFIRM != 0);
+            if new & NAV_CONFIRM != 0 {
+                n.pad_confirm();
+            }
             el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)));
         }
         // on Android it waits for the app to be back on the screen
@@ -1967,20 +1968,15 @@ impl ApplicationHandler for Stages {
 }
 
 /// The game from the first of `images` that opens, in a window of `event_loop`'s, until the window closes. If none does,
-/// the player is asked for one with `ask`, to go in `dir`. They're asked about subtitles and hints too, the first time.
+/// the player is asked for one with `ask`, to go in `dir`.
 pub fn start(images: Vec<PathBuf>, dir: PathBuf, event_loop: EventLoop<()>, ask: Box<dyn Fn()>) {
     let proxy = event_loop.create_proxy();
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut stages = Stages { no_disc: None, game: None, pads: None, held: u32::MAX, proxy: proxy.clone() };
     snatcher::no_disc::clear_up(&dir);
     let mut problem = "NO DISC IMAGE FOUND.".to_string();
-    let mut there = None;
     for image in images {
         match Disc::open(&image) {
-            Ok(_) if snatcher::extras::to_ask(&image) => {
-                there = Some(image);
-                break;
-            }
             Ok(disc) => {
                 stages.game = Some(begin(image, disc, proxy));
                 break;
@@ -1989,11 +1985,7 @@ pub fn start(images: Vec<PathBuf>, dir: PathBuf, event_loop: EventLoop<()>, ask:
         }
     }
     if stages.game.is_none() {
-        let mut n = NoDisc::new(dir, problem, window_attributes(), ask);
-        if let Some(image) = there {
-            n.found(image);
-        }
-        stages.no_disc = Some(n);
+        stages.no_disc = Some(NoDisc::new(dir, problem, window_attributes(), ask));
         stages.pads = Pads::new();
     }
     let _ = event_loop.run_app(&mut stages);

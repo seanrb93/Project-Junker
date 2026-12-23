@@ -572,7 +572,7 @@ impl SettingsScreen {
             },
             Item::MouseAim => onoff(s.mouse_aim),
             Item::Rumble => onoff(s.rumble),
-            Item::Subtitles if s.subtitles && self.subtitles_missing => "On (no subtitles.tsv)".to_string(),
+            Item::Subtitles if s.subtitles && self.subtitles_missing => "On (none in subtitles.tsv)".to_string(),
             Item::Subtitles => onoff(s.subtitles),
             Item::SubtitleSize => if s.large_subtitles { "Large" } else { "Normal" }.to_string(),
             Item::SubtitleBox => onoff(s.subtitle_box),
@@ -856,6 +856,7 @@ mod tests {
         go_to(&mut sc, &mut s, Page::Game);
         assert!(!s.large_subtitles && !s.subtitle_box && s.dim_used_commands);
         // the subtitle options are there only with subtitles on
+        s.subtitles = false;
         assert!(!rows(Page::Game, &s).contains(&Item::SubtitleSize));
         select(&mut sc, &s, Item::Subtitles);
         sc.press(Press::Right, &mut s);
@@ -874,20 +875,25 @@ mod tests {
     }
 
     #[test]
-    fn subtitles_start_off_are_saved_and_reset() {
+    fn subtitles_are_saved_and_reset() {
         let (mut sc, mut s) = (SettingsScreen::new(), Settings::default());
+        // on to start with where they're built in
+        let at_first = s.subtitles;
+        assert_eq!(at_first, !crate::subtitles::BUILT_IN.is_empty());
+        s.subtitles = false;
         go_to(&mut sc, &mut s, Page::Game);
         select(&mut sc, &s, Item::Subtitles);
-        assert!(!s.subtitles);
         assert!(sc.press(Press::Right, &mut s).changed);
         assert!(s.subtitles);
         assert_eq!(sc.value(Item::Subtitles, &s), "On");
         sc.subtitles_missing = true;
-        assert_eq!(sc.value(Item::Subtitles, &s), "On (no subtitles.tsv)");
+        assert_eq!(sc.value(Item::Subtitles, &s), "On (none in subtitles.tsv)");
         assert!(Settings::parse(&s.to_text()).subtitles);
+        s.subtitles = !at_first;
+        assert_eq!(Settings::parse(&s.to_text()).subtitles, !at_first);
         select(&mut sc, &s, Item::Reset);
         sc.press(Press::Confirm, &mut s);
-        assert!(!s.subtitles);
+        assert_eq!(s.subtitles, at_first);
     }
 
     #[test]
