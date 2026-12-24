@@ -36,12 +36,8 @@ On top of the original game, the port adds subtitles for the voiced scenes, opti
     <td width="50%" valign="top"><img src="docs/screenshots/log.png" alt="The dialogue log, with voiced lines in light blue"><br><b>Dialogue log</b> of what's been said, including subtitled speech</td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><img src="docs/screenshots/shooting.png" alt="The shooting range, with targets on a three by three grid"><br><b>Shooting sections,</b> which you can aim with the mouse</td>
     <td width="50%" valign="top"><img src="docs/screenshots/settings.png" alt="The Game page of the settings screen"><br><b>Settings</b> inside the game</td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/screenshots/no-filter.png" alt="A street in the intro, with sharp pixels"><br><b>No filter</b></td>
-    <td width="50%" valign="top"><img src="docs/screenshots/crt.jpg" alt="The same street, with a curved screen and scanlines"><br><b>CRT filter</b></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/crt.jpg" alt="A street in the intro, with a curved screen and scanlines"><br><b>CRT filter</b> for the look of an old TV</td>
   </tr>
   <tr>
     <td colspan="2" align="center"><img src="docs/screenshots/border.png" alt="Widescreen, with Jamie and Gillian on either side of the picture"><br><b>Borders</b> for widescreen displays, made from the art on your disc</td>
@@ -50,12 +46,14 @@ On top of the original game, the port adds subtitles for the voiced scenes, opti
 
 ## Features
 
+These are the port's additions to the original game.
+
 **Playing**
 
 - Keyboard, mouse, touch and controller support, with keys and buttons you can rebind
-- Optional mouse aiming in the shooting sections, and controller rumble on shots and hits
+- Aiming with the mouse, if you turn it on, and controller rumble on shots and hits
 - Fast-forward, adjustable text speed and auto-advance
-- Loading from Metal Gear's menu, and auto-save to a slot you choose
+- Loading a save mid-game from Metal Gear's menu, and auto-save to a slot you choose
 
 **Following the story**
 
@@ -68,7 +66,7 @@ On top of the original game, the port adds subtitles for the voiced scenes, opti
 
 - CRT, scanline and smooth filters, 4:3 or stretched scaling, brightness and fullscreen
 - Five borders for widescreen displays, made from the art on your disc
-- Separate volumes for CD music, synthesised sound and voices, in stereo or mono
+- Separate volumes for CD music, synthesised sound and voices
 
 **On Android**
 
