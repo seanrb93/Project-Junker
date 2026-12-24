@@ -1,21 +1,21 @@
 <div align="center">
 
-# Snatcher (Sega CD) native port
+# Project Junker
 
-A native port of the Sega CD version of Snatcher for Windows, Linux and Android.
+An unofficial native port of Snatcher (Sega CD) for Windows, Linux and Android.
 
 [![Latest release](https://img.shields.io/github/v/release/seanrb93/Snatcher-Sega-CD-Disassembly?label=release)](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/seanrb93/Snatcher-Sega-CD-Disassembly/release.yml?branch=linux-android&label=build)](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/actions/workflows/release.yml)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Android-blue)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
 
-<img src="docs/screenshots/title.png" width="640" alt="The gold Snatcher title screen">
+<img src="docs/logo.svg" width="720" alt="Project Junker">
 
 </div>
 
 ## Overview
 
-This project is a native port of the USA Sega CD release of Snatcher. The original 68000 machine code has been translated into Rust, and the console's video and sound hardware is reimplemented in software. No emulator or BIOS is required.
+Project Junker is a native port of the USA Sega CD release of Snatcher. The original 68000 machine code has been translated into Rust, and the console's video and sound hardware is reimplemented in software. No emulator or BIOS is required.
 
 The port also adds subtitles, hints, modern controls and display options.
 
@@ -34,7 +34,6 @@ The disc image is copied into the game's data folder on first launch. It is not 
 ## Contents
 
 - [Features](#features)
-- [Screenshots](#screenshots)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Controls](#controls)
@@ -69,26 +68,6 @@ The disc image is copied into the game's data folder on first launch. It is not 
 - Dialogue log on the second screen of dual-screen Android handhelds, such as the AYN Thor
 
 Controller and dual-screen support have not yet been tested on Android hardware.
-
-## Screenshots
-
-<table>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/screenshots/subtitles.png" alt="Mika at the reception desk, with a subtitle beside Gillian's portrait"><br>Subtitles for voiced scenes</td>
-    <td width="50%" valign="top"><img src="docs/screenshots/commands.png" alt="The command menu at Junker Headquarters, with the first command greyed out"><br>Exhausted commands shown in grey</td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/screenshots/hint.png" alt="Gillian thinking over what to do next"><br>In-game hints</td>
-    <td width="50%" valign="top"><img src="docs/screenshots/log.png" alt="The dialogue log, with voiced lines in light blue"><br>Dialogue log</td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/screenshots/settings.png" alt="The Game page of the settings screen"><br>Settings menu</td>
-    <td width="50%" valign="top"><img src="docs/screenshots/crt.jpg" alt="A street in the intro, with a curved screen and scanlines"><br>CRT filter</td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/border.png" alt="Widescreen, with Jamie and Gillian on either side of the picture"><br>Borders</td>
-  </tr>
-</table>
 
 ## Requirements
 
@@ -205,7 +184,7 @@ Technical details are documented in the [development notes](https://github.com/s
 
 This project is released under the [MIT licence](LICENSE). The licence does not cover Snatcher itself.
 
-Snatcher, including the artwork and text shown in the screenshots, is the property of Konami. This is an unofficial project and is not affiliated with or endorsed by Konami or Sega.
+Snatcher is the property of Konami. This is an unofficial project and is not affiliated with or endorsed by Konami or Sega.
 
 ## Credits
 
