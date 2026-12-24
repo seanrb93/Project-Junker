@@ -3,6 +3,10 @@ name = "snatcher"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "project-junker"
+path = "src/main.rs"
+
 [dependencies]
 # controllers
 sdl3-sys = { version = "0.7.3", features = ["build-from-source-static"] }

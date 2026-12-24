@@ -1,17 +1,22 @@
-SNATCHER (Sega CD, USA) - native port
+PROJECT JUNKER - unofficial native port of Snatcher (Sega CD, USA)
 
 This is a program that plays the game from your own disc. The game itself isn't
 included: you need your own image of the USA Sega CD disc, as a .chd, or
 a .cue with its .bin.
 
+UPDATING FROM v1.0.10 OR EARLIER (when the program was called snatcher)
+  On Windows and Linux, put the new program in the same folder as the old one to
+  keep your saves and settings, then delete the old program. On Android, install
+  over the old app.
+
 WINDOWS (10 or newer, 64-bit)
-  Put snatcher.exe in a folder of its own and run it. The first time, click to
+  Put project-junker.exe in a folder of its own and run it. The first time, click to
   choose your disc image: the game copies it beside itself and starts.
 
 LINUX (x86-64, glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36...)
-  The same, with ./snatcher. If no file dialog opens, copy the disc image
+  The same, with ./project-junker. If no file dialog opens, copy the disc image
   beside the program.
-  Or: ./snatcher "path/to/Snatcher (USA).cue"
+  Or: ./project-junker "path/to/Snatcher (USA).cue"
 
 ANDROID (8.0 or newer)
   Install the APK, start it, and tap to choose your disc image: a .chd, or the

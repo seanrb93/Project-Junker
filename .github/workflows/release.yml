@@ -69,7 +69,7 @@ jobs:
       - run: cargo test --release --locked -- --skip fast_enough_at_4k
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: windows, path: snatcher-rs/target/release/snatcher.exe, if-no-files-found: error }
+        with: { name: windows, path: snatcher-rs/target/release/project-junker.exe, if-no-files-found: error }
 
   linux:
     needs: version
@@ -96,7 +96,7 @@ jobs:
       - run: cargo test --release --locked -- --skip fast_enough_at_4k
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: linux, path: snatcher-rs/target/release/snatcher, if-no-files-found: error }
+        with: { name: linux, path: snatcher-rs/target/release/project-junker, if-no-files-found: error }
 
   android:
     needs: version
@@ -154,7 +154,7 @@ jobs:
         with: { name: packages, path: dist }
       - name: Publish
         if: github.ref == 'refs/heads/linux-android'
-        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Snatcher v$VERSION" --notes-file dist-notes.md dist/*
+        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Project Junker v$VERSION" --notes-file dist-notes.md dist/*
       - name: Try publishing
         if: github.ref != 'refs/heads/linux-android'
         run: |

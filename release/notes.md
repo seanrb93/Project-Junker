@@ -1,4 +1,4 @@
-The native port of Snatcher (Sega CD, USA) for Windows, Linux and Android.
+Project Junker, the unofficial native port of Snatcher (Sega CD, USA), for Windows, Linux and Android.
 
 ## Changes since {last}
 {changes}
@@ -8,11 +8,13 @@ The native port of Snatcher (Sega CD, USA) for Windows, Linux and Android.
 
 | Version | File | Needs |
 |---|---|---|
-| Windows | `snatcher-v{version}-windows-x64.zip` | Windows 10 or newer, 64-bit |
-| Linux | `snatcher-v{version}-linux-x64.tar.gz` | x86-64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36) |
-| Android | `snatcher-v{version}-android.apk` | Android 8.0 or newer, ARM64 or x86-64 |
+| Windows | `project-junker-v{version}-windows-x64.zip` | Windows 10 or newer, 64-bit |
+| Linux | `project-junker-v{version}-linux-x64.tar.gz` | x86-64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36) |
+| Android | `project-junker-v{version}-android.apk` | Android 8.0 or newer, ARM64 or x86-64 |
 
 **Windows and Linux:** unpack, run it, and choose your disc image when it asks. It's copied beside the program.
+
+**Updating from v1.0.10 or earlier:** the program was called `snatcher` until then. On Windows and Linux, put the new one in the same folder as the old one to keep your saves and settings, then delete the old one. On Android, install over the old app.
 
 **Android:** install the APK, over the last version if you have it, start it, and choose your disc image when it asks: a `.chd`, or the `.cue` and `.bin` selected together. It's copied to `Android/data/io.github.snatcherport/files`.
 

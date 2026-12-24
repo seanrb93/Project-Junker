@@ -200,7 +200,7 @@ def main():
     res_flat = work / "res.zip"
     icon_dir = work / "res" / "mipmap"
     icon_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(HERE.parent / "snatcher-rs" / "assets" / "snatcher_icon.png", icon_dir / "ic_launcher.png")
+    shutil.copyfile(HERE.parent / "snatcher-rs" / "assets" / "icon.png", icon_dir / "ic_launcher.png")
     run([tool(build_tools, "aapt2"), "compile", "--dir", work / "res", "-o", res_flat])
     base = work / "base.apk"
     run([tool(build_tools, "aapt2"), "link", "-o", base, "--manifest", HERE / "AndroidManifest.xml", "-I", platform_dir / "android.jar",

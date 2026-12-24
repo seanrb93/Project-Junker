@@ -1,7 +1,7 @@
 """Packages the three builds for a release, with the licences of the libraries in them, and writes its notes.
 
 usage: python package.py <version> <last release's tag> <folder of builds> <folder to write>
-The builds are windows/snatcher.exe, linux/snatcher and android/Snatcher.apk. The notes go beside the folder written, as <folder>-notes.md.
+The builds are windows/project-junker.exe, linux/project-junker and android/Snatcher.apk. The notes go beside the folder written, as <folder>-notes.md.
 """
 import hashlib
 import io
@@ -59,16 +59,16 @@ def main():
     version, last, built, dist = sys.argv[1], sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4])
     shutil.rmtree(dist, ignore_errors=True)
     dist.mkdir(parents=True)
-    base = f"snatcher-v{version}"
+    base = f"project-junker-v{version}"
     texts = {"README.txt": (HERE / "README.txt").read_text(encoding="utf8"), "LICENSE.txt": (ROOT / "LICENSE").read_text(encoding="utf8"), "LICENSES.txt": licences()}
 
     with zipfile.ZipFile(dist / f"{base}-windows-x64.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        z.write(built / "windows" / "snatcher.exe", "snatcher/snatcher.exe")
+        z.write(built / "windows" / "project-junker.exe", "project-junker/project-junker.exe")
         for name, text in texts.items():
-            z.writestr(f"snatcher/{name}", text.replace("\n", "\r\n"))
+            z.writestr(f"project-junker/{name}", text.replace("\n", "\r\n"))
     with tarfile.open(dist / f"{base}-linux-x64.tar.gz", "w:gz") as t:
-        for name, data, mode in [("snatcher", (built / "linux" / "snatcher").read_bytes(), 0o755)] + [(n, x.encode(), 0o644) for n, x in texts.items()]:
-            i = tarfile.TarInfo(f"snatcher/{name}")
+        for name, data, mode in [("project-junker", (built / "linux" / "project-junker").read_bytes(), 0o755)] + [(n, x.encode(), 0o644) for n, x in texts.items()]:
+            i = tarfile.TarInfo(f"project-junker/{name}")
             i.size, i.mode, i.mtime = len(data), mode, int(time.time())
             t.addfile(i, io.BytesIO(data))
     shutil.copyfile(built / "android" / "Snatcher.apk", dist / f"{base}-android.apk")
