@@ -4,8 +4,8 @@
 
 An unofficial native port of Snatcher (Sega CD) for Windows, Linux and Android.
 
-[![Latest release](https://img.shields.io/github/v/release/seanrb93/Snatcher-Sega-CD-Disassembly?label=release)](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/releases/latest)
-[![Build](https://img.shields.io/github/actions/workflow/status/seanrb93/Snatcher-Sega-CD-Disassembly/release.yml?branch=linux-android&label=build)](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/seanrb93/Project-Junker?label=release)](https://github.com/seanrb93/Project-Junker/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/seanrb93/Project-Junker/release.yml?branch=linux-android&label=build)](https://github.com/seanrb93/Project-Junker/actions/workflows/release.yml)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Android-blue)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
 
@@ -81,7 +81,7 @@ Controller and dual-screen support have not yet been tested on Android hardware.
 
 ## Installation
 
-Downloads for all platforms are on the [releases page](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/releases/latest).
+Downloads for all platforms are on the [releases page](https://github.com/seanrb93/Project-Junker/releases/latest).
 
 ### Windows and Linux
 
@@ -158,29 +158,29 @@ Check the [game data files](#game-data-files) location for your platform. Do not
 Building requires [Rust](https://rustup.rs), a C compiler and CMake.
 
 ```sh
-git clone -b linux-android https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly.git
-cd Snatcher-Sega-CD-Disassembly/snatcher-rs
+git clone -b linux-android https://github.com/seanrb93/Project-Junker.git
+cd Project-Junker/snatcher-rs
 cargo build --release
 ```
 
 The compiled program is placed in `target/release`. Subtitle and hint text is not part of the source code and is only included in official releases.
 
-The [build guide](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/snatcher-rs/README.md) covers Linux dependencies and the Android build.
+The [build guide](https://github.com/seanrb93/Project-Junker/blob/linux-android/snatcher-rs/README.md) covers Linux dependencies and the Android build.
 
 ### Branches
 
 | Branch | Contents |
 |---|---|
-| [`linux-android`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/linux-android) | Full version for all platforms, used for releases |
-| [`extensions`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/extensions) | Full version for Windows only |
-| [`verify-oracle`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/verify-oracle) | Tools for comparing the port with the original code |
-| [`main`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/main) | Initial Windows version, without the added features |
+| [`linux-android`](https://github.com/seanrb93/Project-Junker/tree/linux-android) | Full version for all platforms, used for releases |
+| [`extensions`](https://github.com/seanrb93/Project-Junker/tree/extensions) | Full version for Windows only |
+| [`verify-oracle`](https://github.com/seanrb93/Project-Junker/tree/verify-oracle) | Tools for comparing the port with the original code |
+| [`main`](https://github.com/seanrb93/Project-Junker/tree/main) | Initial Windows version, without the added features |
 
 ## Accuracy
 
 The port has been tested against the original machine code by running both with identical input. Across 59 test scenarios, the available choices matched in every case, and timing was typically within 3 frames of the original. Audio output was not included in these tests.
 
-Technical details are documented in the [development notes](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/docs/NOTES.md).
+Technical details are documented in the [development notes](https://github.com/seanrb93/Project-Junker/blob/linux-android/docs/NOTES.md).
 
 ## Licence
 
