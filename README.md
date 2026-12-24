@@ -20,7 +20,55 @@ This project is a native port of the USA Sega CD release of Snatcher. The origin
 The port also adds subtitles, hints, modern controls and display options.
 
 > [!IMPORTANT]
-> The game itself is not included. A disc image of the USA Sega CD version is required to play.
+> The game itself is not included. You must provide a disc image of the USA Sega CD version to play. Only images you have the right to use should be used.
+
+## Quick start
+
+1. Download the latest release for your platform.
+2. Extract it to a folder of your own, or install the APK on Android.
+3. Start the program and select a disc image.
+4. Use a `.chd` image, or a `.cue` file and its `.bin` file.
+
+The disc image is copied into the game's data folder on first launch. It is not needed as a separate file after that.
+
+## Contents
+
+- [Features](#features)
+- [Screenshots](#screenshots)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Controls](#controls)
+- [Troubleshooting](#troubleshooting)
+- [Building from source](#building-from-source)
+- [Accuracy](#accuracy)
+- [Licence](#licence)
+- [Credits](#credits)
+
+## Features
+
+**Gameplay**
+
+- Keyboard, mouse, touchscreen and controller support, with rebindable controls
+- Optional mouse aiming in shooting sections
+- Controller rumble
+- Fast-forward, adjustable text speed and auto-advance
+- Auto-save and loading from Metal Gear's menu
+
+**Story**
+
+- Subtitles for voiced scenes, with adjustable size and background
+- Hints on request through Metal Gear's menu or Gillian's thoughts
+- Scrollable dialogue log
+- Exhausted commands shown in grey
+
+**Display and audio**
+
+- CRT, scanline and smoothing filters
+- Five widescreen borders, created from the artwork on the disc
+- Separate volume controls for music, sound effects and voices
+- Dialogue log on the second screen of dual-screen Android handhelds, such as the AYN Thor
+
+Controller and dual-screen support have not yet been tested on Android hardware.
 
 ## Screenshots
 
@@ -42,35 +90,9 @@ The port also adds subtitles, hints, modern controls and display options.
   </tr>
 </table>
 
-## Features
-
-**Gameplay**
-
-- Keyboard, mouse, touchscreen and controller support, with rebindable controls
-- Optional mouse aiming in shooting sections
-- Controller rumble
-- Fast-forward, adjustable text speed and auto-advance
-- Auto-save, and loading from Metal Gear's menu
-
-**Story**
-
-- Subtitles for voiced scenes, with adjustable size and background
-- Hints on request through Metal Gear's menu or Gillian's thoughts
-- Scrollable dialogue log
-- Exhausted commands shown in grey
-
-**Display and audio**
-
-- CRT, scanline and smoothing filters
-- Five widescreen borders, created from the artwork on the disc
-- Separate volume controls for music, sound effects and voices
-- Dialogue log on the second screen of dual-screen Android handhelds, such as the AYN Thor
-
-Controllers and dual-screen support have not yet been tested on Android hardware.
-
 ## Requirements
 
-**Disc image:** the USA Sega CD version of Snatcher, as a `.chd` file or a `.cue` file with its `.bin`. Other versions are not supported.
+**Disc image:** the USA Sega CD version of Snatcher, as a `.chd` file or a `.cue` file with its `.bin` file. Other versions are not supported.
 
 | Platform | Minimum version |
 |---|---|
@@ -88,27 +110,26 @@ Downloads for all platforms are on the [releases page](https://github.com/seanrb
 2. Run `snatcher.exe` on Windows, or `./snatcher` on Linux.
 3. Select the disc image when prompted. This is only needed on first launch.
 
-Windows may show an unknown publisher warning, as the program is not signed.
+Windows may show an unknown publisher warning because the program is not signed.
 
 If no file window opens on Linux, place the disc image in the same folder as the program and restart it.
 
 ### Android
 
 1. Copy the disc image to the device and install the APK.
-2. Open the app and select the disc image when prompted. For `.cue` and `.bin` images, select both files together.
+2. Open the app and select the disc image when prompted.
+3. For `.cue` and `.bin` images, select both files together.
 
-### Files
+### Game data files
 
-The selected disc image is copied to the game's folder on first launch, and the selected file is not needed afterwards. Saves and settings are stored in the same place:
+Saves and settings are stored beside the copied disc image. Custom subtitles and hints can be added as `subtitles.tsv` or `hints.tsv` in the same folder.
 
 | Platform | Location |
 |---|---|
-| Windows, Linux | The folder containing the program |
+| Windows, Linux | The folder containing `snatcher.exe` or `snatcher` |
 | Android | `Android/data/io.github.snatcherport/files` |
 
-Custom subtitles and hints can be used by placing a `subtitles.tsv` or `hints.tsv` file in this folder.
-
-Settings from earlier versions are kept, so subtitles may need to be enabled after updating from a version before v1.0.10.
+Settings from earlier versions are kept. Subtitles may need to be enabled after updating from a version before v1.0.10.
 
 ## Controls
 
@@ -133,6 +154,24 @@ Hints are also available in the game's menus, under **HINT** or **THINK**.
 
 On Windows and Linux, drawing the blaster, aiming and shooting with the mouse require **Aim with mouse** to be enabled in the settings.
 
+## Troubleshooting
+
+### The wrong disc or disc format
+
+Only the USA Sega CD release is supported. Use a `.chd` or a `.cue` image that references the correct `.bin` file. A `.cue` without its matching `.bin`, or a disc image from another region, will not start.
+
+### No disc picker opens on Linux
+
+Keep the disc image beside the `snatcher` executable and restart the program. A `.chd` or `.cue` can be placed there for the next launch.
+
+### The disc image is copied again
+
+The game copies the selected image into its data folder on first launch. If it keeps asking for the image, confirm that the program still has write access to its folder or to the Android app data folder.
+
+### Saves or settings are missing
+
+Check the [game data files](#game-data-files) location for your platform. Do not move a save independently of the disc image and application data folder unless you understand how the save format is stored.
+
 ## Building from source
 
 Building requires [Rust](https://rustup.rs), a C compiler and CMake.
@@ -143,7 +182,7 @@ cd Snatcher-Sega-CD-Disassembly/snatcher-rs
 cargo build --release
 ```
 
-The compiled program is placed in `target/release`. Subtitle and hint text is not part of the source code and is only included in the official releases.
+The compiled program is placed in `target/release`. Subtitle and hint text is not part of the source code and is only included in official releases.
 
 The [build guide](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/snatcher-rs/README.md) covers Linux dependencies and the Android build.
 
