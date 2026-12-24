@@ -2,141 +2,140 @@
 
 # Snatcher (Sega CD) native port
 
-**The USA Sega CD version of Snatcher, running natively on Windows, Linux and Android.**
+A native port of the Sega CD version of Snatcher for Windows, Linux and Android.
 
 [![Latest release](https://img.shields.io/github/v/release/seanrb93/Snatcher-Sega-CD-Disassembly?label=release)](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/seanrb93/Snatcher-Sega-CD-Disassembly/release.yml?branch=linux-android&label=build)](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/actions/workflows/release.yml)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Android-blue)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
 
-[Download](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/releases/latest) · [Features](#features) · [Getting started](#getting-started) · [Controls](#controls) · [Building](#building-from-source)
-
 <img src="docs/screenshots/title.png" width="640" alt="The gold Snatcher title screen">
 
 </div>
 
-## About
+## Overview
 
-The game's own code has been translated, routine by routine, from the console's 68000 machine code into Rust. There is no CPU emulator and no BIOS. The console's video and sound chips are reimplemented in software.
+This project is a native port of the USA Sega CD release of Snatcher. The original 68000 machine code has been translated into Rust, and the console's video and sound hardware is reimplemented in software. No emulator or BIOS is required.
 
-On top of the original game, the port adds subtitles for the voiced scenes, optional hints, a dialogue log, modern controls and a choice of picture filters.
+The port also adds subtitles, hints, modern controls and display options.
 
 > [!IMPORTANT]
-> **You need your own disc.** The game itself isn't included. The port plays from your own image of the USA Sega CD disc: a `.chd`, or a `.cue` with its `.bin`.
+> The game itself is not included. A disc image of the USA Sega CD version is required to play.
 
 ## Screenshots
 
 <table>
   <tr>
-    <td width="50%" valign="top"><img src="docs/screenshots/subtitles.png" alt="Mika at the reception desk, with a subtitle beside Gillian's portrait"><br><b>Subtitles</b> for voiced scenes</td>
-    <td width="50%" valign="top"><img src="docs/screenshots/commands.png" alt="The command menu at Junker Headquarters, with the first command greyed out"><br><b>Used commands dimmed,</b> so you can see what's left to try</td>
+    <td width="50%" valign="top"><img src="docs/screenshots/subtitles.png" alt="Mika at the reception desk, with a subtitle beside Gillian's portrait"><br>Subtitles for voiced scenes</td>
+    <td width="50%" valign="top"><img src="docs/screenshots/commands.png" alt="The command menu at Junker Headquarters, with the first command greyed out"><br>Exhausted commands shown in grey</td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><img src="docs/screenshots/hint.png" alt="Gillian thinking over what to do next"><br><b>Hints</b> in the game's own style, only when you ask</td>
-    <td width="50%" valign="top"><img src="docs/screenshots/log.png" alt="The dialogue log, with voiced lines in light blue"><br><b>Dialogue log</b> of what's been said, including subtitled speech</td>
+    <td width="50%" valign="top"><img src="docs/screenshots/hint.png" alt="Gillian thinking over what to do next"><br>In-game hints</td>
+    <td width="50%" valign="top"><img src="docs/screenshots/log.png" alt="The dialogue log, with voiced lines in light blue"><br>Dialogue log</td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><img src="docs/screenshots/settings.png" alt="The Game page of the settings screen"><br><b>Settings</b> inside the game</td>
-    <td width="50%" valign="top"><img src="docs/screenshots/crt.jpg" alt="A street in the intro, with a curved screen and scanlines"><br><b>CRT filter</b> for the look of an old TV</td>
+    <td width="50%" valign="top"><img src="docs/screenshots/settings.png" alt="The Game page of the settings screen"><br>Settings menu</td>
+    <td width="50%" valign="top"><img src="docs/screenshots/crt.jpg" alt="A street in the intro, with a curved screen and scanlines"><br>CRT filter</td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/border.png" alt="Widescreen, with Jamie and Gillian on either side of the picture"><br><b>Borders</b> for widescreen displays, made from the art on your disc</td>
+    <td colspan="2" align="center"><img src="docs/screenshots/border.png" alt="Widescreen, with Jamie and Gillian on either side of the picture"><br>Widescreen border</td>
   </tr>
 </table>
 
 ## Features
 
-These are the port's additions to the original game.
+**Gameplay**
 
-**Playing**
-
-- Keyboard, mouse, touch and controller support, with keys and buttons you can rebind
-- Aiming with the mouse, if you turn it on, and controller rumble on shots and hits
+- Keyboard, mouse, touchscreen and controller support, with rebindable controls
+- Optional mouse aiming in shooting sections
+- Controller rumble
 - Fast-forward, adjustable text speed and auto-advance
-- Loading a save mid-game from Metal Gear's menu, and auto-save to a slot you choose
+- Auto-save, and loading from Metal Gear's menu
 
-**Following the story**
+**Story**
 
-- Subtitles for voiced scenes, with a larger size and a dark box if you want them
-- Hints when you ask, given by Metal Gear or thought by Gillian
-- A dialogue log you can scroll back through
-- Used commands dimmed once they have nothing new to say
+- Subtitles for voiced scenes, with adjustable size and background
+- Hints on request through Metal Gear's menu or Gillian's thoughts
+- Scrollable dialogue log
+- Exhausted commands shown in grey
 
-**Picture and sound**
+**Display and audio**
 
-- CRT, scanline and smooth filters, 4:3 or stretched scaling, brightness and fullscreen
-- Five borders for widescreen displays, made from the art on your disc
-- Separate volumes for CD music, synthesised sound and voices
+- CRT, scanline and smoothing filters
+- Five widescreen borders, created from the artwork on the disc
+- Separate volume controls for music, sound effects and voices
+- Dialogue log on the second screen of dual-screen Android handhelds, such as the AYN Thor
 
-**On Android**
+Controllers and dual-screen support have not yet been tested on Android hardware.
 
-- Tap, drag and two-finger controls, with no buttons covering the picture
-- On handhelds with a second screen, such as the AYN Thor, the dialogue log stays open on it
+## Requirements
 
-Controllers and the second-screen log haven't been tested on a real Android device.
+**Disc image:** the USA Sega CD version of Snatcher, as a `.chd` file or a `.cue` file with its `.bin`. Other versions are not supported.
 
-### Subtitles and hints
+| Platform | Minimum version |
+|---|---|
+| Windows | Windows 10, 64-bit |
+| Linux | Ubuntu 22.04, Debian 12, Fedora 36 or equivalent (x86-64, glibc 2.35) |
+| Android | Android 8.0, 64-bit |
 
-Both are built into the releases. Subtitles start on; turn them off on the settings' Game page. If you've played an earlier version, your own setting is kept, so they may be off. To use your own text instead, put a `subtitles.tsv` or `hints.tsv` in the folder with the game's copy of the disc image.
+## Installation
 
-## Download
+Downloads for all platforms are on the [releases page](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/releases/latest).
 
-Get the latest version from the [Releases page](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/releases/latest).
+### Windows and Linux
 
-| Version | File | Needs |
-|---|---|---|
-| Windows | `…-windows-x64.zip` | Windows 10 or newer, 64-bit |
-| Linux | `…-linux-x64.tar.gz` | x86-64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36) |
-| Android | `….apk` | Android 8.0 or newer, 64-bit |
+1. Extract the download to its own folder.
+2. Run `snatcher.exe` on Windows, or `./snatcher` on Linux.
+3. Select the disc image when prompted. This is only needed on first launch.
 
-## Getting started
+Windows may show an unknown publisher warning, as the program is not signed.
 
-**Windows and Linux**
+If no file window opens on Linux, place the disc image in the same folder as the program and restart it.
 
-1. Unpack the download into a folder of its own.
-2. Run `snatcher.exe`, or `./snatcher` on Linux.
-3. The first time, click to choose your disc image. The game copies it into its folder and starts.
+### Android
 
-Windows may warn about an unknown publisher, because the program isn't signed.
+1. Copy the disc image to the device and install the APK.
+2. Open the app and select the disc image when prompted. For `.cue` and `.bin` images, select both files together.
 
-**Android**
+### Files
 
-1. Copy your disc image to the phone, anywhere you like, and install the APK.
-2. Start the game and tap to choose the image: a `.chd`, or the `.cue` and `.bin` selected together. The game copies it into its own folder and starts. You can then delete the first copy.
+The selected disc image is copied to the game's folder on first launch, and the selected file is not needed afterwards. Saves and settings are stored in the same place:
 
-Saves and settings are kept next to the game's copy of the disc image. On Android that's `Android/data/io.github.snatcherport/files`, which you can reach over USB.
+| Platform | Location |
+|---|---|
+| Windows, Linux | The folder containing the program |
+| Android | `Android/data/io.github.snatcherport/files` |
+
+Custom subtitles and hints can be used by placing a `subtitles.tsv` or `hints.tsv` file in this folder.
+
+Settings from earlier versions are kept, so subtitles may need to be enabled after updating from a version before v1.0.10.
 
 ## Controls
 
-| Action | Keyboard | Controller |
-|---|---|---|
-| Move | Arrow keys | D-pad or left stick |
-| Select, shoot | C | Bottom button |
-| Cancel | X | Right button |
-| Draw blaster | Z | Left button |
-| Start | Enter | Start |
-| Fast-forward | Hold Tab | Hold right trigger |
-| Dialogue log | L | Left shoulder |
-| Hint | H | Right shoulder |
-| Settings | F1 | Back, Create or Minus |
-| Pause | P | Start |
-| Fullscreen | F11 or Alt+Enter | |
-| Leave fullscreen, or quit | Esc | |
+These are the default controls.
 
-With a mouse, click to choose and right-click to go back. To aim with it in the shooting sections, turn on **Aim with mouse** on the settings' Game page: the left button then fires and the right draws the blaster.
+| Action | Keyboard | Controller | Mouse | Touchscreen |
+|---|---|---|---|---|
+| Move | Arrow keys | D-pad or left stick | Move pointer | Drag |
+| Select, shoot | C | Bottom button | Left click | Tap, or lift after dragging |
+| Cancel | X | Right button | Right click | Hold, second finger or Back |
+| Draw blaster | Z | Left button | Right click | Hold, second finger or Back |
+| Start | Enter | Start | | |
+| Pause | P | Start | | Three fingers |
+| Fast-forward | Hold Tab | Hold right trigger | | Three-finger menu |
+| Dialogue log | L | Left shoulder | | Three-finger menu |
+| Hint | H | Right shoulder | | |
+| Settings | F1 | Back, Create or Minus | | Three-finger menu |
+| Fullscreen | F11 or Alt+Enter | | | |
+| Exit fullscreen, quit | Esc | | | |
 
-On a touchscreen, tap to choose, or drag to point and lift to choose. To go back, hold still, touch with a second finger or press Back. In the shooting sections those draw the blaster, and a tap then fires. Touch with three fingers to pause, and to reach the dialogue log, fast-forward and the settings.
+Hints are also available in the game's menus, under **HINT** or **THINK**.
+
+On Windows and Linux, drawing the blaster, aiming and shooting with the mouse require **Aim with mouse** to be enabled in the settings.
 
 ## Building from source
 
-You need [Rust](https://rustup.rs), a C compiler and CMake. The branches hold different versions:
-
-| Branch | What it holds |
-|---|---|
-| [`linux-android`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/linux-android) | The full game for Windows, Linux and Android. Releases are tagged here. |
-| [`extensions`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/extensions) | The full game for Windows only |
-| [`verify-oracle`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/verify-oracle) | Tools that check the port against the original code |
-| [`main`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/main) | The first Windows version, without the features above |
+Building requires [Rust](https://rustup.rs), a C compiler and CMake.
 
 ```sh
 git clone -b linux-android https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly.git
@@ -144,27 +143,34 @@ cd Snatcher-Sega-CD-Disassembly/snatcher-rs
 cargo build --release
 ```
 
-The program is then in `target/release`. The subtitle and hint texts aren't in the repository, so a program you build yourself has none unless you supply your own. The [detailed guide](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/snatcher-rs/README.md) covers the Linux packages to install, building the APK, and every setting.
+The compiled program is placed in `target/release`. Subtitle and hint text is not part of the source code and is only included in the official releases.
 
-## How it's checked
+The [build guide](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/snatcher-rs/README.md) covers Linux dependencies and the Android build.
 
-A separate tool runs the original machine code and the translation side by side with the same input, then compares what they show, the choices offered and the timing. In the latest comparison, across 59 scenarios:
+### Branches
 
-- the two made the same choices in every scenario
-- the port was typically within 3 frames of the original
-- the differences examined were animations caught at a slightly different moment
+| Branch | Contents |
+|---|---|
+| [`linux-android`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/linux-android) | Full version for all platforms, used for releases |
+| [`extensions`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/extensions) | Full version for Windows only |
+| [`verify-oracle`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/verify-oracle) | Tools for comparing the port with the original code |
+| [`main`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/main) | Initial Windows version, without the added features |
 
-Sound output isn't part of that comparison. The [working notes](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/docs/NOTES.md) explain how the game works and how the port was made.
+## Accuracy
+
+The port has been tested against the original machine code by running both with identical input. Across 59 test scenarios, the available choices matched in every case, and timing was typically within 3 frames of the original. Audio output was not included in these tests.
+
+Technical details are documented in the [development notes](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/docs/NOTES.md).
 
 ## Licence
 
-This project's own work is under the [MIT licence](LICENSE): anyone can use, change and share it, including commercially, as long as the licence notice stays with it. It comes with no warranty.
+This project is released under the [MIT licence](LICENSE). The licence does not cover Snatcher itself.
 
-The licence covers only what the project's author can license. It gives no rights to Snatcher itself, including its code, story, script, art and music, which belong to Konami. The libraries and the CRT filter keep their own licences.
+Snatcher, including the artwork and text shown in the screenshots, is the property of Konami. This is an unofficial project and is not affiliated with or endorsed by Konami or Sega.
 
-## Credits and legal
+## Credits
 
-- The screenshots show Snatcher, whose art and text belong to Konami. They were captured from this port.
-- Snatcher is the property of Konami. This is an unofficial project, not affiliated with or endorsed by Konami or Sega.
-- The CRT filter is [Lola Retro](https://github.com/zoran123456/lola-retro) by Zoki, under the MIT licence, with small changes.
-- Controller support uses [SDL](https://www.libsdl.org). Each release lists all the libraries it uses in `LICENSES.txt`.
+- [Lola Retro](https://github.com/zoran123456/lola-retro) by Zoki: CRT filter, MIT licence, with minor changes
+- [SDL](https://www.libsdl.org): controller support
+
+All other libraries are listed in `LICENSES.txt`, included with each release.
