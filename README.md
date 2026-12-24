@@ -38,7 +38,7 @@ The port also adds subtitles, hints, modern controls and display options.
     <td width="50%" valign="top"><img src="docs/screenshots/crt.jpg" alt="A street in the intro, with a curved screen and scanlines"><br>CRT filter</td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/border.png" alt="Widescreen, with Jamie and Gillian on either side of the picture"><br>Widescreen border</td>
+    <td colspan="2" align="center"><img src="docs/screenshots/border.png" alt="Widescreen, with Jamie and Gillian on either side of the picture"><br>Borders</td>
   </tr>
 </table>
 
