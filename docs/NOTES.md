@@ -3,7 +3,7 @@
 Facts here were checked against the disc, the code or the reference emulator unless marked *unverified*.
 
 ## Layout of this project
-- `game/` (ignored by git): where the game is played from: `snatcher.exe` copied from the build, the user's disc image
+- `game/` (ignored by git): where the game is played from: `project-junker.exe` copied from the build, the user's disc image
   (`Snatcher (USA).bin/.cue`, read at runtime), saves, `snatcher.ini`, `subtitles.tsv` and `hints.tsv`.
   The port ships no game data. Nothing of the user's is kept in `target/`, so `cargo clean` is safe.
 - `work/`: extracted files, memory images, Ghidra project and exports, reference captures (not source).
