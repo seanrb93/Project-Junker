@@ -5,7 +5,6 @@ Facts here were checked against the disc, the code or the reference emulator unl
 ## Layout of this project
 - `Snatcher (USA).bin/.cue`: the user's disc image, read at runtime. The port ships no game data.
 - `work/`: extracted files, memory images, Ghidra project and exports, reference captures (not source).
-- `tools/`: `libretro_ref.py` (original game in Genesis Plus GX, headless), `dis68k.py`, `covmap.py`, Ghidra script.
 - `snatcher-rs/src/hw/`: native hardware replacement (VDP, gate array, CD, backup RAM).
 - `snatcher-rs/examples/oracle.rs`: dev-only runner: ORIGINAL 68k code on the native hardware model.
 
@@ -46,7 +45,7 @@ code reached through word-offset jump tables isn't discovered. Use oracle covera
   Free blocks start at `$7D`; one extra block per second file; flag≠0 means 0x20 data bytes per block.
 
 - CD time matters: DATA_D1 (attract/intro) is driven by the CD audio position via `$787A`. CDBSTAT block format is in
-  `Cd::status_block`, taken from reference captures (`tools/ref_cdstat.py`).
+  `Cd::status_block`, taken from reference captures.
 - Status words: `$0808` seek for ROM, `$0101` reading, `$0500` paused (also automatically after the last sector),
   `$0800` seek for audio, `$0100` playing. Seek latency is approximate (*unverified against hardware*).
 - `$5F10` waits for the next INT2 (flag `$5EA4`), sector rate is 75/s (one per 209 lines).
@@ -90,8 +89,8 @@ Lessons from the first playtest:
 - All clocks derive from `MASTER_CLOCK` and `LINE_MCLK` (a line is 488 4/7 main cycles). The mixer only emits a sample when all four sources have one, so a source
   running even 0.13% fast (PCM did) builds up latency for as long as the game runs: voices drifted out of sync.
 
-Sound is checked note by note with `tools/chip_test.py`: it builds a small Mega Drive test program (no game data) that plays the game's own instruments, a logged
-register set, and synthetic cases on the reference, plays the same writes through `examples/chiptest.rs`, and compares waveforms. That found: the YM2612's 9-bit DAC with its
+Sound was checked note by note with a comparison tool (since removed): it built a small Mega Drive test program (no game data) that plays the game's own instruments, a logged
+register set, and synthetic cases on the reference, played the same writes through the port's chips, and compared waveforms. That found: the YM2612's 9-bit DAC with its
 offset around zero (the "ladder effect", which quiet notes depend on), the PSG's period (N, not N+1), and the output filter (one pole about 10.7 kHz, calibrated to the reference emulator, not measured on a console).
 
 RF5C164 end marker: a step that reads $FF only reloads the address from the loop start, with no advance. The sound driver ($15974) decides a sample has finished when the play position equals
@@ -99,7 +98,7 @@ its stop address exactly, and script command $1016C waits for that with a 3600-f
 Replaying from a real save: `SAV=<file> CDLOG=1 headless ...` with a pad script.
 
 ## Status
-- Everything is translated: IP, overlay at `$FFE100`, FM/PSG driver, SP, SUBCODE, DATA_D0/D1/D2/Y16. Sub translators' guide: `docs/TRANSLATING.md`.
+- Everything is translated: IP, overlay at `$FFE100`, FM/PSG driver, SP, SUBCODE, DATA_D0/D1/D2/Y16.
 - Game binary: `src/main.rs` (winit, softbuffer, cpal). `examples/headless.rs` runs the same scheduler with a scripted pad and dumps frames and audio.
 - Sound: YM2612 (`hw/ym2612.rs`), PSG (`hw/psg.rs`), mixer with CD audio (`hw/audio.rs`). Written from documented chip behaviour; levels compared with the
   reference by RMS and peak only, not sample by sample.
