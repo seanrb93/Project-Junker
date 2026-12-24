@@ -336,7 +336,7 @@ impl NoDisc {
     }
 
     fn lines(&self) -> Vec<String> {
-        let mut l = vec!["SNATCHER".to_string(), String::new()];
+        let mut l = vec!["PROJECT JUNKER".to_string(), String::new()];
         if let Some(c) = &self.copying {
             let n = c.copied.load(Ordering::Relaxed);
             l.push(match (n * 100).checked_div(c.total) {

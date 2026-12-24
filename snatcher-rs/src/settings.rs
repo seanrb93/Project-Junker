@@ -400,7 +400,7 @@ impl Settings {
     }
 
     pub fn to_text(&self) -> String {
-        let mut o = String::from("# Snatcher settings. Most of these are on the settings screen (F1, or the controller's Back button, which is Create on PlayStation and Minus on Switch).\n# Delete this file to get the defaults back.\n\n");
+        let mut o = String::from("# Project Junker settings. Most of these are on the settings screen (F1, or the controller's Back button, which is Create on PlayStation and Minus on Switch).\n# Delete this file to get the defaults back.\n\n");
         o += "# How many times faster than a real CD drive data loads (1 = as on the console).\n";
         o += &format!("load_speed = {}\n", self.load_speed);
         o += "# Stop the game while its window isn't the active one.\n";

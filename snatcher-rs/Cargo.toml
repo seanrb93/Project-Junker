@@ -3,6 +3,10 @@ name = "snatcher"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "project-junker"
+path = "src/main.rs"
+
 [dependencies]
 chd = "0.4.0"
 cpal = "0.18.2"
