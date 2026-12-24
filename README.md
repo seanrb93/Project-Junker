@@ -8,7 +8,7 @@ The game's own code has been translated, routine by routine, from the console's 
 
 ## Download
 
-Get the latest version from the [Releases page](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/releases/latest).
+Get the latest version from the [Releases page](https://github.com/seanrb93/Project-Junker/releases/latest).
 
 | Version | File | Needs |
 |---|---|---|
@@ -73,18 +73,18 @@ You need [Rust](https://rustup.rs), a C compiler and CMake. The branches hold di
 
 | Branch | What it holds |
 |---|---|
-| [`linux-android`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/linux-android) | The full game for Windows, Linux and Android. Releases are tagged here. |
-| [`extensions`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/extensions) | The full game for Windows only |
-| [`verify-oracle`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/verify-oracle) | Tools that check the port against the original code |
-| [`main`](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/tree/main) | The first Windows version, without the features above |
+| [`linux-android`](https://github.com/seanrb93/Project-Junker/tree/linux-android) | The full game for Windows, Linux and Android. Releases are tagged here. |
+| [`extensions`](https://github.com/seanrb93/Project-Junker/tree/extensions) | The full game for Windows only |
+| [`verify-oracle`](https://github.com/seanrb93/Project-Junker/tree/verify-oracle) | Tools that check the port against the original code |
+| [`main`](https://github.com/seanrb93/Project-Junker/tree/main) | The first Windows version, without the features above |
 
 ```sh
-git clone -b linux-android https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly.git
-cd Snatcher-Sega-CD-Disassembly/snatcher-rs
+git clone -b linux-android https://github.com/seanrb93/Project-Junker.git
+cd Project-Junker/snatcher-rs
 cargo build --release
 ```
 
-The program is then in `target/release`. The [detailed guide](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/snatcher-rs/README.md) covers the Linux packages to install, building the APK, and every setting.
+The program is then in `target/release`. The [detailed guide](https://github.com/seanrb93/Project-Junker/blob/linux-android/snatcher-rs/README.md) covers the Linux packages to install, building the APK, and every setting.
 
 ## How it's checked
 
@@ -94,7 +94,7 @@ A separate tool runs the original machine code and the translation side by side 
 - the port was typically within 3 frames of the original
 - the differences examined were animations caught at a slightly different moment
 
-Sound output isn't part of that comparison. The [working notes](https://github.com/seanrb93/Snatcher-Sega-CD-Disassembly/blob/linux-android/docs/NOTES.md) explain how the game works and how the port was made.
+Sound output isn't part of that comparison. The [working notes](https://github.com/seanrb93/Project-Junker/blob/linux-android/docs/NOTES.md) explain how the game works and how the port was made.
 
 ## Licence
 
