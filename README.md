@@ -86,7 +86,7 @@ Downloads for all platforms are on the [releases page](https://github.com/seanrb
 ### Windows and Linux
 
 1. Extract the download to its own folder.
-2. Run `snatcher.exe` on Windows, or `./snatcher` on Linux.
+2. Run `project-junker.exe` on Windows, or `./project-junker` on Linux.
 3. Select the disc image when prompted. This is only needed on first launch.
 
 Windows may show an unknown publisher warning because the program is not signed.
@@ -105,8 +105,10 @@ Saves and settings are stored beside the copied disc image. Custom subtitles and
 
 | Platform | Location |
 |---|---|
-| Windows, Linux | The folder containing `snatcher.exe` or `snatcher` |
+| Windows, Linux | The folder containing `project-junker.exe` or `project-junker` |
 | Android | `Android/data/io.github.snatcherport/files` |
+
+The program was called `snatcher` up to v1.0.10. To keep saves and settings on Windows or Linux, place the new program in the same folder as the old one.
 
 Settings from earlier versions are kept. Subtitles may need to be enabled after updating from a version before v1.0.10.
 
@@ -141,7 +143,7 @@ Only the USA Sega CD release is supported. Use a `.chd` or a `.cue` image that r
 
 ### No disc picker opens on Linux
 
-Keep the disc image beside the `snatcher` executable and restart the program. A `.chd` or `.cue` can be placed there for the next launch.
+Keep the disc image beside the `project-junker` executable and restart the program. A `.chd` or `.cue` can be placed there for the next launch.
 
 ### The disc image is copied again
 

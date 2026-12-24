@@ -1,4 +1,4 @@
-//! Embeds assets/snatcher.ico in the game's exe as resource 1. Writes the compiled resource file directly, so no
+//! Embeds assets/icon.ico in the game's exe as resource 1. Writes the compiled resource file directly, so no
 //! resource compiler is needed; the MSVC linker takes a .res file as it is.
 
 use std::path::PathBuf;
@@ -30,7 +30,7 @@ fn resource(o: &mut Vec<u8>, kind: u16, name: u16, data: &[u8]) {
 }
 
 fn main() {
-    const ICO: &str = "assets/snatcher.ico";
+    const ICO: &str = "assets/icon.ico";
     println!("cargo:rerun-if-changed={ICO}");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
@@ -60,5 +60,5 @@ fn main() {
 
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("snatcher.res");
     std::fs::write(&out, res).expect("write resource");
-    println!("cargo:rustc-link-arg-bin=snatcher={}", out.display());
+    println!("cargo:rustc-link-arg-bin=project-junker={}", out.display());
 }

@@ -175,7 +175,7 @@ impl ApplicationHandler for App {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("Snatcher")
+            .with_title("Project Junker")
             .with_inner_size(LogicalSize::new(320 * 3, 224 * 3))
             .with_window_icon(Icon::from_resource(1, None).ok())
             .with_taskbar_icon(Icon::from_resource(1, None).ok());
@@ -301,7 +301,7 @@ fn message(text: &str) {
         fn MessageBoxA(hwnd: *mut std::ffi::c_void, text: *const u8, caption: *const u8, kind: u32) -> i32;
     }
     let t = format!("{}\0", text);
-    unsafe { MessageBoxA(std::ptr::null_mut(), t.as_ptr(), b"Snatcher\0".as_ptr(), 0x10) };
+    unsafe { MessageBoxA(std::ptr::null_mut(), t.as_ptr(), b"Project Junker\0".as_ptr(), 0x10) };
 }
 
 fn main() {
