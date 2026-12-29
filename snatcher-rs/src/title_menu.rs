@@ -6,7 +6,6 @@
 
 use crate::hw::Machine;
 use crate::stage::SpritePatch;
-use crate::stage::rgb;
 
 const LEFT: usize = 88;
 /// Screen row of the menu's first line, NEW GAME.
@@ -156,7 +155,8 @@ impl TitleMenu {
         self.has_saves = w(0x7898) == 1;
         self.game_on_new_game = !self.has_saves || w(0x7F78) == 3;
         let line_y = if self.has_saves { FIRST_LINE + 32 } else { FIRST_LINE + 16 };
-        let shade = |c: u8| rgb(m.stage.colours[16 + c as usize]);
+        let colours = m.stage.line(0).colours;
+        let shade = |c: u8| colours[16 + c as usize];
         let (word, width) = settings_word(&m.stage.art, self.on_settings);
         for (y, row) in word.iter().enumerate() {
             for (x, &c) in row.iter().enumerate().take(width + 2) {

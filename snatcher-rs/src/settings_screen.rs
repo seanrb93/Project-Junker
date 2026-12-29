@@ -32,6 +32,7 @@ enum Item {
     Brightness,
     Scanlines,
     Cable,
+    SmoothFades,
     Fullscreen,
     Master,
     CdMusic,
@@ -108,7 +109,7 @@ fn items(p: Page, filter: Filter, subtitles: bool, second: bool) -> Vec<Item> {
                 Filter::Crt => v.push(Item::Cable),
                 _ => {}
             }
-            v.extend([Item::Brightness, Item::Fullscreen]);
+            v.extend([Item::Brightness, Item::SmoothFades, Item::Fullscreen]);
         },
         Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
         Page::Game => {
@@ -394,6 +395,10 @@ impl SettingsScreen {
                 s.scanlines = nv;
                 ch
             }
+            Item::SmoothFades => {
+                s.smooth_fades = !s.smooth_fades;
+                true
+            }
             Item::Fullscreen => {
                 s.fullscreen = !s.fullscreen;
                 true
@@ -469,6 +474,7 @@ impl SettingsScreen {
                 s.brightness = d.brightness;
                 s.scanlines = d.scanlines;
                 s.cable = d.cable;
+                s.smooth_fades = d.smooth_fades;
                 s.fullscreen = d.fullscreen;
             }
             Page::Sound => {
@@ -559,6 +565,7 @@ impl SettingsScreen {
                 Cable::TvShow => "TV show",
             }
             .to_string(),
+            Item::SmoothFades => onoff(s.smooth_fades),
             Item::Fullscreen => onoff(s.fullscreen),
             Item::Master => format!("{}", s.master),
             Item::CdMusic => format!("{}", s.cd_music),
@@ -609,6 +616,7 @@ impl SettingsScreen {
             Item::Brightness => "Brightness".into(),
             Item::Scanlines => "Scanlines".into(),
             Item::Cable => "Cable".into(),
+            Item::SmoothFades => "Smoother fades".into(),
             Item::Fullscreen => "Fullscreen".into(),
             Item::Master => "Master".into(),
             Item::CdMusic => "CD music".into(),

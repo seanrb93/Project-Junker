@@ -148,9 +148,11 @@ fn mailbox_frame_own(m: &mut Machine, r: &mut Regs) {
         bset(m, 0xFFE0E0, 0);
         r.dw(0, 0x1F);
         copy_longs(m, r, 0x236100, 0xFFFF_EB80, 0x1F);
+        m.take_fades(0);
     }
     if bclr(m, MB + 4, 1) {
         copy_longs(m, r, 0x236180, 0xFFFF_EC00, 0x1F);
+        m.take_fades(1);
     }
     if m.rw(MB + 0x2E) != 0 {
         m.ww(MB + 0x2E, 0);

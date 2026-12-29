@@ -451,6 +451,24 @@ fn vsync_thread(shared: Arc<Shared>, _follow_display: bool) {
     shared.refreshes_per_frame.store(0, Ordering::Relaxed);
 }
 
+/// How far the game has got ahead of its time, and behind it, by following the display; in seconds. A display can change
+/// its rate at any moment, and it takes a second or two to measure the new one.
+#[derive(Clone, Copy, Default)]
+struct Drift {
+    ahead: f64,
+    behind: f64,
+}
+
+impl Drift {
+    /// After a frame that took `took` seconds: whether the display no longer fits. The 1% is more than
+    /// `refreshes_per_frame` lets through, so a display that fits never adds up to anything.
+    fn too_far(&mut self, took: f64) -> bool {
+        self.ahead = (self.ahead + FRAME_SECONDS * 0.99 - took).max(-FRAME_SECONDS);
+        self.behind = (self.behind + took - FRAME_SECONDS * 1.01).max(-FRAME_SECONDS);
+        self.ahead > FRAME_SECONDS * 2.0 || self.behind > FRAME_SECONDS * 4.0
+    }
+}
+
 /// Counts the display's refreshes and measures its rate. Windows releases `DwmFlush` once per composed refresh.
 #[cfg(windows)]
 fn vsync_thread(shared: Arc<Shared>, follow_display: bool) {
@@ -518,6 +536,7 @@ struct EmuHost {
     /// SNATCHER_STATS=file: frame times, for measuring the pace
     stats: Option<(Instant, u32, std::fs::File)>,
     last_vsync: u64,
+    drift: Drift,
     pads: Option<Pads>,
     pad: u16,
     /// held until every button is up: whatever closed a screen mustn't also reach the game
@@ -1468,6 +1487,7 @@ impl EmuHost {
                 self.next_frame = now;
             }
             self.last_vsync = *self.shared.vsync.lock().unwrap();
+            self.drift = Drift::default();
             return;
         }
         let mut c = self.shared.vsync.lock().unwrap();
@@ -1482,7 +1502,13 @@ impl EmuHost {
             c = self.shared.vsync_tick.wait_timeout(c, give_up - now).unwrap().0;
         }
         self.last_vsync = *c;
-        self.next_frame = Instant::now();
+        let now = Instant::now();
+        let took = (now - self.next_frame).as_secs_f64();
+        self.next_frame = now;
+        if self.drift.too_far(took) {
+            // the display has changed its rate: keep to the clock until the new one is known
+            self.shared.refreshes_per_frame.store(0, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1773,6 +1799,7 @@ impl Host for EmuHost {
             self.slot_before = s.auto_save_slot as u8;
         }
         m.auto_save_slot = if leaving { self.slot_before } else { s.auto_save_slot as u8 };
+        m.stage.smooth_fades = s.smooth_fades;
         // asked here rather than remembered from the last attempt: the settings can say at once what a slot will do
         self.auto_save_no_slot = m.brm.auto_save_slot(m.auto_save_slot).is_none();
         self.auto_save_overwrites = m.brm.auto_save_overwrites(m.auto_save_slot);
@@ -2558,7 +2585,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, touch_aims: false, touch_fast: false, slot_before: 0, fast_forward_speed, clicks: VecDeque::new(), late_click: LateClick::default(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host, background_frames: 0, resume_written: false });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, drift: Drift::default(), pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), taps: 0, subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, touch_aims: false, touch_fast: false, slot_before: 0, fast_forward_speed, clicks: VecDeque::new(), late_click: LateClick::default(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host, background_frames: 0, resume_written: false });
             let mut host = host;
             // the app was ended in the background after saving there: that save, back as LOAD would bring it
             let resume = host.save_path.with_extension("resume");
@@ -2765,6 +2792,20 @@ mod tests {
         for (hz, want) in [(60.0, 1), (59.94, 1), (59.92, 1), (120.0, 2), (119.88, 2), (180.0, 3), (240.0, 4), (360.0, 6), (165.0, 0), (144.0, 0), (75.0, 0), (100.0, 0), (50.0, 0)] {
             assert_eq!(refreshes_per_frame(1.0 / hz), want, "{} Hz", hz);
         }
+    }
+
+    #[test]
+    fn a_display_that_changes_its_rate_is_noticed_and_one_that_fits_never_is() {
+        let run = |took: &dyn Fn(u32) -> f64, frames| {
+            let mut d = Drift::default();
+            (0..frames).find(|&n| d.too_far(took(n)))
+        };
+        // 60 Hz, steady, and with every other frame late by most of a refresh
+        assert_eq!(run(&|_| 1.0 / 60.0, 200_000), None);
+        assert_eq!(run(&|n| if n % 2 == 0 { 0.030 } else { 0.0034 }, 200_000), None);
+        // to 165 Hz, and from 120 Hz to 60
+        assert!(run(&|_| 1.0 / 165.0, 100).is_some_and(|n| n < 6));
+        assert!(run(&|_| 1.0 / 30.0, 100).is_some_and(|n| n < 7));
     }
 
     #[test]

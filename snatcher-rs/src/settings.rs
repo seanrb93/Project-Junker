@@ -168,6 +168,8 @@ pub struct Settings {
     /// percent: how dark the gaps between the Scanlines filter's lines are
     pub scanlines: u32,
     pub cable: Cable,
+    /// draw what lies between the steps of the game's fades
+    pub smooth_fades: bool,
     pub fullscreen: bool,
     // sound, 0 to 10
     pub master: u32,
@@ -216,6 +218,7 @@ impl Default for Settings {
             brightness: 100,
             scanlines: 55,
             cable: Cable::Composite,
+            smooth_fades: false,
             fullscreen: false,
             master: 10,
             cd_music: 10,
@@ -351,6 +354,7 @@ impl Settings {
                         _ => s.cable,
                     }
                 }
+                "smooth_fades" => s.smooth_fades = v.parse().unwrap_or(s.smooth_fades),
                 "fullscreen" => s.fullscreen = v.parse().unwrap_or(s.fullscreen),
                 "volume_master" => s.master = num(s.master, 0, 10),
                 "volume_cd_music" => s.cd_music = num(s.cd_music, 0, 10),
@@ -417,7 +421,7 @@ impl Settings {
         o += &format!("fast_forward_speed = {}\n", self.fast_forward_speed);
         o += "# Follow the display's refresh when it's a multiple of the game's 59.92 Hz, such as 60, 120 or 240 Hz.\n";
         o += &format!("follow_display = {}\n\n", self.follow_display);
-        o += &format!("scale = {}\nborder = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nfullscreen = {}\n\n", scale_name(self.scale), border_name(self.border), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.fullscreen);
+        o += &format!("scale = {}\nborder = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nsmooth_fades = {}\nfullscreen = {}\n\n", scale_name(self.scale), border_name(self.border), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.smooth_fades, self.fullscreen);
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
         o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\n{MOUSE_AIM} = {}\nrumble = {}\nsubtitles = {}\nlarge_subtitles = {}\nsubtitle_box = {}\ndim_used_commands = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble, self.subtitles, self.large_subtitles, self.subtitle_box, self.dim_used_commands);
@@ -483,6 +487,7 @@ mod tests {
         s.filter = Filter::Crt;
         s.brightness = 120;
         s.fullscreen = true;
+        s.smooth_fades = true;
         s.master = 7;
         s.cd_music = 0;
         s.fm_psg = 3;

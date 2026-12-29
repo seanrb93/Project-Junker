@@ -54,8 +54,8 @@ fn hint_cram_stream(m: &mut Machine) {
         let a0 = m.rl(0xFFE03C);
         for k in 0..2 {
             let v = m.rl(a0 + k * 4);
-            m.put_colour(at + k as usize * 2, (v >> 16) as u16);
-            m.put_colour(at + k as usize * 2 + 1, v as u16);
+            m.put_colour_from(at + k as usize * 2, (v >> 16) as u16, a0 + k * 4);
+            m.put_colour_from(at + k as usize * 2 + 1, v as u16, a0 + k * 4 + 2);
         }
         let hi = m.rw(0xFFE038).wrapping_add(8);
         m.ww(0xFFE038, hi);

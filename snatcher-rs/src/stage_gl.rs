@@ -3,7 +3,7 @@
 //! One shader draws everything: for each pixel it looks up both layers and the sprites, by the same rules as
 //! `stage::paint`. What changes partway down the screen is given line by line; art changing there splits the drawing.
 
-use crate::stage::{H, LEVELS, Picture, W};
+use crate::stage::{H, Picture, W};
 use glow::HasContext;
 
 const VERTEX: &str = "
@@ -85,9 +85,8 @@ void main() {
         int s = sprite(at, look >> 1, sf);
         c = s != 0 && sf ? s : f != 0 && ff ? f : b != 0 && bf ? b : s != 0 ? s : f != 0 ? f : b;
     }
-    int v = int(texelFetch(colours, ivec2(c, at.y), 0).r);
-    int level[8] = int[8](LEVELS);
-    result = vec4(float(level[v >> 1 & 7]), float(level[v >> 5 & 7]), float(level[v >> 9 & 7]), 255.0) / 255.0;
+    uint v = texelFetch(colours, ivec2(c, at.y), 0).r;
+    result = vec4(float(v >> 16 & 255u), float(v >> 8 & 255u), float(v & 255u), 255.0) / 255.0;
 }
 ";
 
@@ -102,9 +101,8 @@ pub struct StageGl {
 unsafe fn compile(gl: &glow::Context) -> Result<glow::Program, String> {
     unsafe {
         let head = if gl.version().is_embedded { "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp usampler2D;\n" } else { "#version 330\n" };
-        let levels = LEVELS.map(|l| l.to_string()).join(", ");
         let program = gl.create_program()?;
-        for (kind, source) in [(glow::VERTEX_SHADER, VERTEX.to_string()), (glow::FRAGMENT_SHADER, FRAGMENT.replace("LEVELS", &levels))] {
+        for (kind, source) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)] {
             let s = gl.create_shader(kind)?;
             gl.shader_source(s, &format!("{head}{source}"));
             gl.compile_shader(s);
@@ -156,7 +154,7 @@ impl StageGl {
                 Ok(t)
             };
             // the sprites can't change more often than once a line
-            let textures = [texture(0, glow::R8UI, 256, 256)?, texture(1, glow::R16UI, 64, H)?, texture(2, glow::R16UI, 8, H)?, texture(3, glow::R8UI, 512, H)?];
+            let textures = [texture(0, glow::R8UI, 256, 256)?, texture(1, glow::R32UI, 64, H)?, texture(2, glow::R16UI, 8, H)?, texture(3, glow::R8UI, 512, H)?];
             let target = texture(4, glow::RGBA8, W, H)?;
             let fbo = gl.create_framebuffer()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
@@ -186,7 +184,7 @@ impl StageGl {
 
     /// Draws the frame into `out`, 0x00RRGGBB. False if the GPU didn't, as after its driver restarted.
     pub fn draw(&mut self, p: &Picture, out: &mut [u32]) -> bool {
-        let mut colours = Vec::with_capacity(H * 128);
+        let mut colours = Vec::with_capacity(H * 256);
         let mut lines = Vec::with_capacity(H * 16);
         for (y, (l, shape, back_map)) in p.lines.iter().enumerate() {
             let set = p.sprites.iter().rposition(|s| s.0 <= y).unwrap_or(0).min(self.sprite_sets - 1);
@@ -201,7 +199,7 @@ impl StageGl {
         }
         unsafe {
             self.gl.use_program(Some(self.program));
-            self.send(1, 0, 64, p.lines.len(), glow::UNSIGNED_SHORT, &colours);
+            self.send(1, 0, 64, p.lines.len(), glow::UNSIGNED_INT, &colours);
             self.send(2, 0, 8, p.lines.len(), glow::UNSIGNED_SHORT, &lines);
             for (i, (_, s)) in p.sprites.iter().take(self.sprite_sets).enumerate() {
                 self.send(3, i, 512, 1, glow::UNSIGNED_BYTE, s);
@@ -343,7 +341,7 @@ mod tests {
                 if y == 0 || rnd(40) == 0 {
                     s.shown = rnd(8) != 0;
                     s.lift = [rnd(2048) as u16, rnd(2048) as u16];
-                    s.colours[rnd(64) as usize] = rnd(0x1000) as u16 & 0xEEE;
+                    s.set_colour(rnd(64) as usize, rnd(0x1000) as u16 & 0xEEE, 128);
                     s.put(rnd(0x10000) as usize, rnd(256) as u8);
                 }
                 if y == 0 || rnd(100) == 0 {

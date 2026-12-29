@@ -58,6 +58,56 @@ pub struct SpritePatch {
 /// 64 sprites of 8 bytes, as the game writes them: top, size and next, attributes, left.
 pub type Sprites = [u8; 512];
 
+/// A step of one of the game's fades, as one colour took it. The game fades in up to 8 steps, some of them nearly a
+/// second long.
+#[derive(Clone, Copy, Default)]
+struct Step {
+    /// each has its own number, so that none counts twice
+    id: u32,
+    old: u16,
+    new: u16,
+    /// frames until the next
+    every: u16,
+}
+
+/// The game keeps two sets of 64 colours, the second for the lower part of the screen. How one of them is shown: it
+/// glides to the game's colour over the length of the step, so it's there when the next one comes.
+#[derive(Clone, Copy, Default)]
+struct Shade {
+    /// the game's colour
+    raw: u16,
+    /// the last step seen
+    seen: u32,
+    from: u32,
+    age: u16,
+    every: u16,
+}
+
+impl Shade {
+    fn set(&mut self, raw: u16, step: Step, smooth: bool) {
+        // where the game hasn't changed the colour, it goes on as it was
+        if raw != self.raw || !smooth {
+            let from = if self.raw == step.old { self.lit() } else { rgb(step.old) };
+            // a colour the step didn't make isn't part of a fade
+            let faded = smooth && step.id != self.seen && step.new == raw;
+            (self.raw, self.from, self.age, self.every) = (raw, from, 0, if faded { step.every } else { 0 });
+        }
+        self.seen = step.id;
+    }
+
+    fn lit(&self) -> u32 {
+        let to = rgb(self.raw);
+        if self.age >= self.every {
+            return to;
+        }
+        let (done, all) = (self.age as u32, self.every as u32);
+        [16, 8, 0].iter().fold(0, |c, s| c | (((self.from >> s & 255) * (all - done) + (to >> s & 255) * done + all / 2) / all) << s)
+    }
+}
+
+/// Where a colour not from either set comes from.
+const NO_SET: u8 = 255;
+
 /// Everything about one line of the picture that can differ from the next line's, but for `art` and the sprites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Line {
@@ -66,7 +116,8 @@ pub struct Line {
     pub lift: [u16; 2],
     /// how far right the front and back layers are moved
     pub slide: [u16; 2],
-    pub colours: [u16; 64],
+    /// 0x00RRGGBB
+    pub colours: [u32; 64],
 }
 
 #[derive(Clone)]
@@ -94,6 +145,18 @@ pub struct Stage {
     pub between_frames: bool,
     /// what's left of the time the chip would have been busy with the last clear or load
     pub busy: u32,
+    /// the player's choice: draw what lies between the steps of the game's fades
+    pub smooth_fades: bool,
+    /// `colours` as shown, and where each is from in the game's two sets
+    lit: [u32; 64],
+    source: [u8; 64],
+    shades: [Shade; 128],
+    /// the last step each of the two sets' colours took, and the same for the ones the sub CPU is making
+    steps: [Step; 128],
+    next_steps: [Step; 128],
+    /// the step the sub CPU is taking
+    pass: Step,
+    step_count: u32,
     /// which 256-byte pieces of `art` changed since they were last taken
     pub touched: [bool; 256],
     pub(crate) sprites_new: bool,
@@ -125,6 +188,14 @@ impl Stage {
             busy: 0,
             touched: [true; 256],
             sprites_new: true,
+            smooth_fades: false,
+            lit: [0; 64],
+            source: [NO_SET; 64],
+            shades: [Shade::default(); 128],
+            steps: [Step::default(); 128],
+            next_steps: [Step::default(); 128],
+            pass: Step::default(),
+            step_count: 0,
         }
     }
 
@@ -133,8 +204,42 @@ impl Stage {
         self.touched[(at >> 8) & 0xFF] = true;
     }
 
+    fn step(&mut self, every: u16) -> Step {
+        self.step_count += 1;
+        Step { id: self.step_count, every, ..Step::default() }
+    }
+
+    /// Colour `i` is now `c`, from the game's sets at `source`, or from neither.
+    pub(crate) fn set_colour(&mut self, i: usize, c: u16, source: usize) {
+        self.colours[i] = c;
+        if source >= 128 {
+            self.source[i] = NO_SET;
+            self.lit[i] = rgb(c);
+            return;
+        }
+        self.source[i] = source as u8;
+        let s = &mut self.shades[source];
+        s.set(c, self.steps[source], self.smooth_fades);
+        self.lit[i] = s.lit();
+    }
+
+    /// The fades move on by a frame.
+    fn next_frame(&mut self) {
+        for s in self.shades.iter_mut() {
+            s.age = s.age.saturating_add(1);
+            if !self.smooth_fades {
+                s.every = 0;
+            }
+        }
+        for i in 0..64 {
+            if let Some(s) = self.shades.get(self.source[i] as usize) {
+                self.lit[i] = s.lit();
+            }
+        }
+    }
+
     pub fn line(&self, y: usize) -> Line {
-        Line { shown: self.shown, lift: self.lift, slide: self.slides[if self.line_slides { y } else { 0 }], colours: self.colours }
+        Line { shown: self.shown, lift: self.lift, slide: self.slides[if self.line_slides { y } else { 0 }], colours: self.lit }
     }
 
     /// The sprites as they're drawn: the patch applied, a hidden one marked by the top bit of its size.
@@ -174,6 +279,9 @@ impl Picture {
     /// Adds the next line.
     pub fn add_line(&mut self, s: &mut Stage) {
         let y = self.lines.len();
+        if y == 0 {
+            s.next_frame();
+        }
         for i in 0..256 {
             if std::mem::take(&mut s.touched[i]) {
                 self.art.push((y, i as u8, s.art[i * 256..][..256].try_into().unwrap()));
@@ -231,7 +339,7 @@ fn tile(art: &[u8], attr: usize, mut x: usize, mut y: usize, number: usize) -> u
 /// Draws one line.
 fn paint(art: &[u8], shape: Shape, back_map: usize, sprites: &Sprites, l: &Line, y: usize, out: &mut [u32]) {
     if !l.shown {
-        out[..W].fill(rgb(l.colours[0]));
+        out[..W].fill(l.colours[0]);
         return;
     }
     // each pixel's colour, by layer: behind and in front
@@ -289,8 +397,21 @@ fn paint(art: &[u8], shape: Shape, back_map: usize, sprites: &Sprites, l: &Line,
         }
     }
     for x in 0..W {
-        out[x] = rgb(l.colours[px.iter().rev().map(|p| p[x]).find(|&c| c != 0).unwrap_or(0) as usize]);
+        out[x] = l.colours[px.iter().rev().map(|p| p[x]).find(|&c| c != 0).unwrap_or(0) as usize];
     }
+}
+
+impl Step {
+    fn go(&mut self, step: Step, old: u16, new: u16) {
+        if (old ^ new) & 0xEEE != 0 {
+            *self = Step { old: old & 0xEEE, new: new & 0xEEE, ..step };
+        }
+    }
+}
+
+/// Which of the game's 128 colours is at the main CPU's address `at`, if any.
+fn colour_place(at: u32) -> usize {
+    ((at & 0xFF_FFFF) as usize).checked_sub(0xFF_EB80).map_or(128, |n| n / 2)
 }
 
 /// What the game's routines call. Numbers of words are the original's writes, which is what the time goes by.
@@ -359,8 +480,40 @@ impl Machine {
     }
 
     pub fn put_colour(&mut self, i: usize, c: u16) {
+        self.put_colour_from(i, c, 0);
+    }
+
+    /// As `put_colour`, with the colour from the main CPU's address `from`.
+    pub fn put_colour_from(&mut self, i: usize, c: u16, from: u32) {
         self.spend(1);
-        self.stage.colours[i & 63] = c & 0x0EEE;
+        self.stage.set_colour(i & 63, c & 0x0EEE, colour_place(from));
+    }
+
+    /// The main CPU has copied the colours the sub CPU made, `set` 0 or 1.
+    pub fn take_fades(&mut self, set: usize) {
+        let r = set * 64..set * 64 + 64;
+        self.stage.steps[r.clone()].copy_from_slice(&self.stage.next_steps[r]);
+    }
+
+    /// The sub CPU takes the next step of the fade in its slot at `slot`, whose delay has just been set again.
+    pub fn fade_pass(&mut self, slot: u32) {
+        let every = self.prg_ram[slot as usize + 1] as u16 + 1;
+        self.stage.pass = self.stage.step(every);
+    }
+
+    /// That step takes the colour at the sub CPU's address `at` from `old` to `new`.
+    pub fn fade_step(&mut self, at: u32, old: u16, new: u16) {
+        if (0xB_6100..0xB_6200).contains(&at) {
+            self.stage.next_steps[(at as usize - 0xB_6100) / 2].go(self.stage.pass, old, new);
+        }
+    }
+
+    /// A step of a fade the main CPU makes itself, in its set of colours at `at`; the next is `every` frames later.
+    pub fn main_fade_step(&mut self, at: u32, old: u16, new: u16, every: u16) {
+        let step = self.stage.step(every);
+        if let Some(s) = self.stage.steps.get_mut(colour_place(at)) {
+            s.go(step, old, new);
+        }
     }
 
     pub fn put_lift(&mut self, layer: usize, v: u16) {
@@ -428,7 +581,9 @@ impl Machine {
     pub fn load_colours(&mut self, from: u32) {
         self.spend(1);
         for i in 0..64 {
-            self.stage.colours[i] = u16::from_be_bytes([self.art_source(from + i as u32 * 2), self.art_source(from + i as u32 * 2 + 1)]) & 0x0EEE;
+            let at = from + i as u32 * 2;
+            let c = u16::from_be_bytes([self.art_source(at), self.art_source(at + 1)]) & 0x0EEE;
+            self.stage.set_colour(i, c, colour_place(at));
         }
         self.stage.busy = 64;
     }
@@ -453,5 +608,74 @@ impl Machine {
         self.spend(1);
         self.stage.slides[..128].fill([0; 2]);
         self.stage.busy = 0x1FF;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fades colour 5 from black to white in the game's way, a level every 4 frames, `stop` steps of it, and then holds
+    /// it. Gives what's shown on each frame, and the game's own colours.
+    fn fade(smooth: bool, stop: usize) -> (Vec<u32>, Vec<u32>) {
+        let mut s = Stage::new();
+        s.smooth_fades = smooth;
+        let (mut c, mut shown, mut own) = (0u16, Vec::new(), Vec::new());
+        for n in 0..60 {
+            if n % 4 == 0 && n / 4 < stop {
+                let new = if c == 0xEEE { c } else { c + 0x222 };
+                let step = s.step(4);
+                s.steps[5].go(step, c, new);
+                c = new;
+                s.set_colour(5, c, 5);
+            }
+            s.next_frame();
+            shown.push(s.line(0).colours[5]);
+            own.push(rgb(c));
+        }
+        (shown, own)
+    }
+
+    #[test]
+    fn smooth_fades_go_a_little_every_frame_and_end_on_the_games_colour() {
+        let (off, own) = fade(false, 8);
+        assert_eq!(off, own);
+        let (on, own) = fade(true, 8);
+        assert!(on[..28].windows(2).all(|w| w[1] > w[0] && (w[1] & 255) - (w[0] & 255) <= 14));
+        // there by the end of each step
+        assert!((3..60).step_by(4).all(|n| on[n] == own[n]));
+        assert_eq!(on[27..], own[27..]);
+    }
+
+    #[test]
+    fn a_fade_left_halfway_stays_on_the_games_colour() {
+        let (on, own) = fade(true, 3);
+        assert_eq!(on[11..], own[11..]);
+    }
+
+    #[test]
+    fn turning_it_off_partway_shows_the_games_colour_at_once() {
+        let mut s = Stage::new();
+        s.smooth_fades = true;
+        let step = s.step(4);
+        s.steps[5].go(step, 0, 0x222);
+        s.set_colour(5, 0x222, 5);
+        s.next_frame();
+        assert_ne!(s.line(0).colours[5], rgb(0x222));
+        s.smooth_fades = false;
+        s.next_frame();
+        assert_eq!(s.line(0).colours[5], rgb(0x222));
+    }
+
+    #[test]
+    fn a_step_counts_once_and_only_for_the_colour_it_made() {
+        let mut s = Stage::new();
+        s.smooth_fades = true;
+        let step = s.step(4);
+        s.steps[5].go(step, 0, 0x222);
+        s.set_colour(5, 0x0E0, 5);
+        assert_eq!(s.line(0).colours[5], rgb(0x0E0));
+        s.set_colour(5, 0x222, 5);
+        assert_eq!(s.line(0).colours[5], rgb(0x222));
     }
 }

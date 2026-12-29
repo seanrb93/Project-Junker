@@ -57,12 +57,13 @@ fn text_column(header: Option<&str>) -> Option<usize> {
 }
 
 /// The one file for both kinds of line: columns headed `source` (voice or cd), `number` (the clip, or the CD track),
-/// `from` and `to` (seconds: 0 and the clip's length for a voice clip, or the time into the CD track) and `text`. Gives
-/// the rows of the given source as (number, from, to, text).
-fn combined<'a>(s: &'a str, source: &str) -> Option<Vec<(u32, f32, f32, &'a str)>> {
+/// `from` and `to` (seconds: 0 and the clip's length for a voice clip, or the time into the CD track) and `text`; and for
+/// CD lines, if it's there, `words`. Gives the rows of the given source as (number, from, to, text, words).
+fn combined<'a>(s: &'a str, source: &str) -> Option<Vec<(u32, f32, f32, &'a str, &'a str)>> {
     let head: Vec<String> = s.lines().next()?.split('\t').map(|c| c.trim().to_ascii_lowercase()).collect();
     let col = |name: &str| head.iter().position(|c| c == name);
     let (src, num, from, to, text) = (col("source")?, col("number")?, col("from")?, col("to")?, col("text")?);
+    let words = col("words").unwrap_or(usize::MAX);
     let mut rows = Vec::new();
     for row in s.lines().skip(1) {
         let c: Vec<&str> = row.split('\t').collect();
@@ -72,7 +73,7 @@ fn combined<'a>(s: &'a str, source: &str) -> Option<Vec<(u32, f32, f32, &'a str)
         }
         let (Ok(n), Ok(t)) = (get(num).parse::<u32>(), get(to).parse::<f32>()) else { continue };
         let f = get(from).parse::<f32>().unwrap_or(0.0);
-        rows.push((n, f, t, c.get(text).copied().unwrap_or("")));
+        rows.push((n, f, t, c.get(text).copied().unwrap_or(""), get(words)));
     }
     Some(rows)
 }
@@ -81,7 +82,7 @@ impl Transcript {
     pub fn parse(s: &str) -> Transcript {
         let mut lines = HashMap::new();
         if let Some(rows) = combined(s, "voice") {
-            for (n, from, to, text) in rows {
+            for (n, from, to, text, _) in rows {
                 let text = clean(text);
                 if let (Ok(clip), false, true) = (u16::try_from(n), text.is_empty(), to > from) {
                     lines.insert(clip, Line { seconds: to - from, text });
@@ -125,6 +126,23 @@ struct CdLine {
     start: f32,
     end: f32,
     text: String,
+    /// when each word is said, in seconds from `start`; empty if that's not known
+    words: Vec<f32>,
+}
+
+impl CdLine {
+    /// How much of the text has been said at `pos`, 0 to 1: by the words' own times, else evenly. Pages of a long line
+    /// turn by this.
+    fn said(&self, pos: f32) -> f32 {
+        let at = pos - self.start;
+        if self.words.is_empty() {
+            return (at / (self.end - self.start)).clamp(0.0, 1.0);
+        }
+        let now = self.words.iter().rposition(|&t| t <= at).unwrap_or(0);
+        // each word with the space after it, as `page` counts them; the half is to be surely within the word
+        let letters = |n: usize| self.text.split(' ').take(n).map(|w| w.len() + 1).sum::<usize>() as f32;
+        (letters(now) + 0.5) / letters(self.words.len())
+    }
 }
 
 /// Lines for the CD audio tracks, by track, each with its start and end in seconds.
@@ -137,7 +155,7 @@ impl CdTranscript {
     pub fn parse(s: &str) -> CdTranscript {
         let mut tracks: HashMap<u8, Vec<CdLine>> = HashMap::new();
         let at = text_column(s.lines().next());
-        let rows: Vec<(u32, f32, f32, &str)> = match combined(s, "cd") {
+        let rows: Vec<(u32, f32, f32, &str, &str)> = match combined(s, "cd") {
             Some(r) => r,
             None => s
                 .lines()
@@ -150,14 +168,19 @@ impl CdTranscript {
                     let (Ok(track), Ok(start), Ok(end)) = (cols[0].trim().parse::<u32>(), cols[1].trim().parse::<f32>(), cols[2].trim().parse::<f32>()) else {
                         return None;
                     };
-                    Some((track, start, end, cols.get(at.unwrap_or(cols.len() - 1)).copied().unwrap_or("")))
+                    Some((track, start, end, cols.get(at.unwrap_or(cols.len() - 1)).copied().unwrap_or(""), ""))
                 })
                 .collect(),
         };
-        for (track, start, end, text) in rows {
+        for (track, start, end, text, words) in rows {
             let text = clean(text);
+            // a line whose words have been changed since goes back to an even pace
+            // none so late that the last page couldn't be read
+            let latest = (end - start - LAST_PAGE).max(0.0);
+            let words: Vec<f32> = words.split(' ').map_while(|t| t.parse::<f32>().ok()).map(|t| t.min(latest)).collect();
+            let words = if words.len() == text.split(' ').count() { words } else { Vec::new() };
             if let (Ok(track), false, true) = (u8::try_from(track), text.is_empty(), end > start) {
-                tracks.entry(track).or_default().push(CdLine { start, end, text });
+                tracks.entry(track).or_default().push(CdLine { start, end, text, words });
             }
         }
         for v in tracks.values_mut() {
@@ -177,7 +200,7 @@ impl CdTranscript {
         let (i, l) = lines.iter().enumerate().rev().find(|(_, l)| l.start <= pos && pos < l.end + linger)?;
         Some(Spoken {
             text: &l.text,
-            progress: ((pos - l.start) / (l.end - l.start)).clamp(0.0, 1.0),
+            progress: l.said(pos),
             key: (1, track as u32, i as u64),
         })
     }
@@ -245,6 +268,8 @@ pub struct Tracker {
     started: u64,
 }
 
+/// The last page of a line shows for at least this long, in seconds, if the line does.
+const LAST_PAGE: f32 = 0.5;
 /// Shown this much longer than the clip, to finish reading.
 const LINGER_FRAMES: u32 = 20;
 
@@ -573,6 +598,28 @@ mod tests {
         assert_eq!(c.at(3, 40.0).map(|l| l.text), Some("Line four."));
         assert_eq!(c.at(3, 45.0), None);
         assert_eq!(c.at(77, 1.0), None);
+    }
+
+    #[test]
+    fn pages_turn_as_the_words_are_said() {
+        let head = "source\tnumber\tfrom\tto\ttext\twords\n";
+        let shown = |words: &str, pos: f32| {
+            let t = CdTranscript::parse(&format!("{head}cd\t3\t10\t20\tone two three four\t{words}\n"));
+            let rows = ["one two".to_string(), "three four".to_string()];
+            page(&rows, 1, t.at(3, pos).unwrap().progress)[0].clone()
+        };
+        // a long wait before the second page
+        assert_eq!(shown("0 0.5 8 9", 17.9), "one two");
+        assert_eq!(shown("0 0.5 8 9", 18.0), "three four");
+        assert_eq!(shown("0 0.5 8 9", 20.1), "three four");
+        // a last word timed too late still gets its page, before the next line can start
+        assert_eq!(shown("0 0.5 10 11", 19.4), "one two");
+        assert_eq!(shown("0 0.5 10 11", 19.6), "three four");
+        // no times, or not one for each word: by the share of the letters
+        for words in ["", "0 0.5 8", "0 0.5 8 x", "0 0.5 8 9 9.5"] {
+            assert_eq!(shown(words, 14.0), "one two");
+            assert_eq!(shown(words, 15.0), "three four");
+        }
     }
 
     #[test]

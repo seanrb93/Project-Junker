@@ -431,7 +431,8 @@ fn konami_fade1_own(m: &mut Machine, r: &mut Regs) {
     r.a[0] = 0xFFFF_EBF2;
     loop {
         r.a[0] = r.a[0].wrapping_sub(2);
-        add_w(m, r.a[0], 0x20);
+        let v = add_w(m, r.a[0], 0x20);
+        m.main_fade_step(r.a[0], v.wrapping_sub(0x20), v, 8);
         if !r.dbf(3) {
             break;
         }
@@ -581,7 +582,9 @@ fn konami_white_own(m: &mut Machine, r: &mut Regs) {
     m.ww(TIMER_A, 3);
     bset(m, DIRTY, 0);
     r.a[1] = PALETTE;
-    if add_w(m, PALETTE, 0x222) == 0xEEE {
+    let v = add_w(m, PALETTE, 0x222);
+    m.main_fade_step(PALETTE, v.wrapping_sub(0x222), v, 3);
+    if v == 0xEEE {
         r.d[0] = 0x0001_0203;
         palette_select(m, r);
         m.ww(TIMER_B, 0x200);
@@ -644,6 +647,7 @@ fn konami_fade_out_own(m: &mut Machine, r: &mut Regs) {
         let v = d1 | d2 | d3;
         r.dw(1, v);
         m.ww(r.a[0], v);
+        m.main_fade_step(r.a[0], w, v, 2);
         r.a[0] = r.a[0].wrapping_add(2);
         if !r.dbf(0) {
             break;
