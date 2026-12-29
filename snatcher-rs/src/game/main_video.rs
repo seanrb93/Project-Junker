@@ -22,10 +22,12 @@ pub fn transfer_entry(m: &mut Machine, r: &mut Regs) {
     let mask = m.main_int_mask;
     m.main_int_mask = 7;
     m.spend(6);
-    m.load_art(from & !1, at, words);
-    // the original goes on to put the display setting back and rewrite the first words, which its chip got wrong when
-    // they came from Word RAM (a positive address)
-    m.spend(if from & 0x8000_0000 == 0 { 8 } else { 6 });
+    // from Word RAM (a positive address) the chip got the first two words wrong, so the original rewrites both, even
+    // when it was asked for only one
+    let word_ram = from & 0x8000_0000 == 0;
+    m.load_art(from & !1, at, if word_ram && words == 1 { 2 } else { words });
+    m.stage.busy = (words as u32).min(0x1000);
+    m.spend(if word_ram { 8 } else { 6 });
     m.set_main_mask(mask);
 }
 

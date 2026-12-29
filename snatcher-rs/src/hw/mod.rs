@@ -985,6 +985,9 @@ impl Machine {
         if self.stage.colours != o.stage.colours {
             out.push("colours".into());
         }
+        if (self.stage.sprites, self.stage.slides, self.stage.lift) != (o.stage.sprites, o.stage.slides, o.stage.lift) {
+            out.push("sprites or scrolling".into());
+        }
         if self.ga.cmd != o.ga.cmd || self.ga.stat != o.ga.stat || self.ga.flag_main != o.ga.flag_main || self.ga.flag_sub != o.ga.flag_sub {
             out.push(format!("gate array cmd {:02x?}/{:02x?} flags {:02x},{:02x} != {:02x},{:02x}", self.ga.cmd, o.ga.cmd, self.ga.flag_main, self.ga.flag_sub, o.ga.flag_main, o.ga.flag_sub));
         }

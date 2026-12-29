@@ -219,7 +219,8 @@ impl StageGl {
             self.bytes.fill(0);
             self.gl.read_pixels(0, 0, W as i32, H as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut self.bytes)));
         }
-        if self.bytes.chunks_exact(4).any(|b| b[3] != 255) {
+        // nor is the picture right if anything sent to the GPU was refused
+        if unsafe { self.gl.get_error() } != glow::NO_ERROR || self.bytes.chunks_exact(4).any(|b| b[3] != 255) {
             return false;
         }
         for (o, b) in out.iter_mut().zip(self.bytes.chunks_exact(4)) {

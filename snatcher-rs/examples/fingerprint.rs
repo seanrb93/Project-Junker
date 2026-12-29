@@ -30,6 +30,13 @@ impl Host for Out {
         println!("drawn by {who:?}");
     }
     fn inspect(&mut self, m: &mut Machine) {
+        // RESET=<n>: restarts the game every nth frame, as quick load does
+        if let Some(n) = std::env::var("RESET").ok().and_then(|n| n.parse::<u32>().ok()) {
+            if self.frame % n == n - 1 {
+                self.frame += 1;
+                m.bios_reset.unwrap()(m);
+            }
+        }
         let h = fnv(0xcbf29ce484222325, m.main_ram.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())));
         self.ram = if self.frame % 16 == 0 { fnv(h, m.prg_ram.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap()))) } else { h };
     }

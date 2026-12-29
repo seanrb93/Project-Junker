@@ -234,6 +234,7 @@ fn vdp_init_own(m: &mut Machine, r: &mut Regs) {
     m.stage.shown = false;
     m.stage.frame_calls = false;
     m.stage.shape = crate::stage::Shape::Big;
+    m.stage.back_map = crate::stage::BACK_MAP;
     m.stage.line_slides = false;
     m.stage.line_gap = 0x3F;
     r.d[0] = 0xFFFF;

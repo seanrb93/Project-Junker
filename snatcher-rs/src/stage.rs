@@ -92,8 +92,8 @@ pub struct Stage {
     pub line_gap: u8,
     /// past the last visible line
     pub between_frames: bool,
-    /// what's left of the time the last clear takes
-    pub clearing: u32,
+    /// what's left of the time the chip would have been busy with the last clear or load
+    pub busy: u32,
     /// which 256-byte pieces of `art` changed since they were last taken
     pub touched: [bool; 256],
     pub(crate) sprites_new: bool,
@@ -122,7 +122,7 @@ impl Stage {
             line_calls: false,
             line_gap: 0,
             between_frames: false,
-            clearing: 0,
+            busy: 0,
             touched: [true; 256],
             sprites_new: true,
         }
@@ -308,9 +308,18 @@ impl Machine {
         }
     }
 
+    /// Whether the chip would still be busy with a clear or load. Asking brought its end nearer, as the original's
+    /// timing was modelled.
+    pub fn busy(&mut self) -> bool {
+        self.spend(1);
+        let left = self.stage.busy;
+        self.stage.busy = left.saturating_sub(64);
+        left > 0
+    }
+
     /// Whether the picture is past its last line.
     pub fn between_frames(&mut self) -> bool {
-        self.spend(1);
+        self.busy();
         self.stage.between_frames
     }
 
@@ -387,19 +396,12 @@ impl Machine {
         for i in at..at + len {
             self.stage.put(i, 0);
         }
-        self.stage.clearing = (len as u32 - 1).min(0x1000);
+        self.stage.busy = (len as u32 - 1).min(0x1000);
     }
 
     /// Waits as long as the original's clear took.
     pub fn wait_for_clear(&mut self) {
-        loop {
-            self.spend(1);
-            let left = self.stage.clearing;
-            self.stage.clearing = left.saturating_sub(64);
-            if left == 0 {
-                return;
-            }
-        }
+        while self.busy() {}
     }
 
     /// A byte from the console's main or shared RAM, with no time taken.
@@ -420,6 +422,7 @@ impl Machine {
             let b = self.art_source(from.wrapping_add(i as u32));
             self.stage.put(at + i, b);
         }
+        self.stage.busy = (words as u32).min(0x1000);
     }
 
     pub fn load_colours(&mut self, from: u32) {
@@ -427,6 +430,7 @@ impl Machine {
         for i in 0..64 {
             self.stage.colours[i] = u16::from_be_bytes([self.art_source(from + i as u32 * 2), self.art_source(from + i as u32 * 2 + 1)]) & 0x0EEE;
         }
+        self.stage.busy = 64;
     }
 
     pub fn load_sprites(&mut self, from: u32) {
@@ -434,6 +438,7 @@ impl Machine {
         for i in 0..512 {
             self.stage.sprites[i] = self.art_source(from + i as u32);
         }
+        self.stage.busy = 256;
         self.stage.sprites_new = true;
     }
 
@@ -446,7 +451,7 @@ impl Machine {
 
     pub fn clear_slides(&mut self) {
         self.spend(1);
-        self.stage.slides = [[0; 2]; 256];
-        self.stage.clearing = 0x1FF;
+        self.stage.slides[..128].fill([0; 2]);
+        self.stage.busy = 0x1FF;
     }
 }

@@ -572,10 +572,12 @@ fn sub_int2(m: &mut Machine) {
     m.ww(GA_RESET, v);
 }
 
-/// $FF06F4: leave for the BIOS on request.
+/// $FF06F4: leave for the BIOS on request, unless art is still loading.
 fn exit_to_bios(m: &mut Machine, r: &mut Regs) {
     m.ww(0xFFE02C, 1);
-    m.spend(1);
+    if m.busy() {
+        return;
+    }
     if let Some(f) = m.bios_reset {
         f(m);
     }
@@ -785,7 +787,7 @@ fn vint_body(m: &mut Machine, r: &mut Regs) {
     m.ww(0xFFE05A, r.d[0] as u16);
     m.set_main_mask(0);
     if btst(m, MODE2 + 1, 6) {
-        m.spend(1); // the original waits on a bit that's always clear
+        m.busy(); // the original waits on a bit that's always clear
     }
     if m.rw(0xFFE056) != 0 {
         super::main_video::port2_pulse(m, r);

@@ -88,7 +88,7 @@ fn start_line(m: &mut Machine, s: &mut Sched) {
     if line == 0 {
         m.stage.between_frames = false;
     }
-    m.stage.clearing = m.stage.clearing.saturating_sub(100);
+    m.stage.busy = m.stage.busy.saturating_sub(100);
     m.cd.tick();
     // one sample per 384 sub clocks
     s.pcm_acc += LINE_MCLK * SUB_CLOCK;
@@ -294,6 +294,7 @@ fn bios_reset(m: &mut Machine) {
     m.audio.out = audio_out;
     load_programs(m);
     s.line = 0;
+    s.picture.clear();
     s.line_cyc = 0;
     s.vint_due = false;
     s.hint_pending = false;
