@@ -23,6 +23,12 @@ struct Out {
 }
 
 impl Host for Out {
+    fn gpu(&self) -> bool {
+        std::env::var_os("GPU").is_some()
+    }
+    fn drawn_by(&mut self, who: Result<String, String>) {
+        println!("drawn by {who:?}");
+    }
     fn inspect(&mut self, m: &mut Machine) {
         let h = fnv(0xcbf29ce484222325, m.main_ram.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())));
         self.ram = if self.frame % 16 == 0 { fnv(h, m.prg_ram.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap()))) } else { h };

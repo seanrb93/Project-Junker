@@ -96,7 +96,7 @@ pub struct Stage {
     pub clearing: u32,
     /// which 256-byte pieces of `art` changed since they were last taken
     pub touched: [bool; 256],
-    sprites_new: bool,
+    pub(crate) sprites_new: bool,
 }
 
 impl Default for Stage {
@@ -128,14 +128,9 @@ impl Stage {
         }
     }
 
-    fn put(&mut self, at: usize, v: u8) {
+    pub(crate) fn put(&mut self, at: usize, v: u8) {
         self.art[at & 0xFFFF] = v;
         self.touched[(at >> 8) & 0xFF] = true;
-    }
-
-    /// Whether the sprites changed since this was last asked.
-    pub fn touched_sprites(&mut self) -> bool {
-        std::mem::take(&mut self.sprites_new)
     }
 
     pub fn line(&self, y: usize) -> Line {
@@ -164,6 +159,58 @@ impl Stage {
     }
 }
 
+/// One frame, as each line was when its time came: all that's needed to draw it, by `paint` or on the GPU.
+#[derive(Default)]
+pub struct Picture {
+    /// each line, with the layers' shape and the back one's map
+    pub lines: Vec<(Line, Shape, usize)>,
+    /// the sprites, each set from the line given
+    pub sprites: Vec<(usize, Sprites)>,
+    /// pieces of art that changed before the line given: which 256 bytes, and what they are now
+    pub art: Vec<(usize, u8, [u8; 256])>,
+}
+
+impl Picture {
+    /// Adds the next line.
+    pub fn add_line(&mut self, s: &mut Stage) {
+        let y = self.lines.len();
+        for i in 0..256 {
+            if std::mem::take(&mut s.touched[i]) {
+                self.art.push((y, i as u8, s.art[i * 256..][..256].try_into().unwrap()));
+            }
+        }
+        if std::mem::take(&mut s.sprites_new) || y == 0 {
+            self.sprites.push((y, s.sprites_to_draw()));
+        }
+        self.lines.push((s.line(y), s.shape, s.back_map));
+    }
+
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.sprites.clear();
+        self.art.clear();
+    }
+
+    /// Draws it without the GPU. `art` is as the last frame left it.
+    pub fn paint(&self, art: &mut [u8], out: &mut [u32]) {
+        let mut changes = self.art.iter().peekable();
+        for (y, (l, shape, back_map)) in self.lines.iter().enumerate() {
+            while let Some((_, i, d)) = changes.next_if(|c| c.0 <= y) {
+                art[*i as usize * 256..][..256].copy_from_slice(d);
+            }
+            let sprites = &self.sprites.iter().rfind(|s| s.0 <= y).expect("the first line has some").1;
+            paint(art, *shape, *back_map, sprites, l, y, &mut out[y * W..(y + 1) * W]);
+        }
+    }
+
+    /// Brings `art` up to date without drawing.
+    pub fn keep_art(&self, art: &mut [u8]) {
+        for (_, i, d) in &self.art {
+            art[*i as usize * 256..][..256].copy_from_slice(d);
+        }
+    }
+}
+
 fn word(b: &[u8], at: usize) -> usize {
     (b[at & 0xFFFF] as usize) << 8 | b[(at + 1) & 0xFFFF] as usize
 }
@@ -181,8 +228,8 @@ fn tile(art: &[u8], attr: usize, mut x: usize, mut y: usize, number: usize) -> u
     if c == 0 { 0 } else { ((attr >> 9) & 0x30) as u8 | c }
 }
 
-/// Draws one line without the GPU: for the tests, and where there's no OpenGL.
-pub fn paint(art: &[u8], shape: Shape, back_map: usize, sprites: &Sprites, l: &Line, y: usize, out: &mut [u32]) {
+/// Draws one line.
+fn paint(art: &[u8], shape: Shape, back_map: usize, sprites: &Sprites, l: &Line, y: usize, out: &mut [u32]) {
     if !l.shown {
         out[..W].fill(rgb(l.colours[0]));
         return;

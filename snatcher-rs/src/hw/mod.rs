@@ -363,6 +363,7 @@ impl Machine {
             0xA11101 => 0,
             0xA12000..=0xA1203F => self.main_ga_read8(a),
             0xC00008..=0xC0000F => 0, // H/V counter (not modelled yet)
+            0xC00000..=0xC00007 => unreachable!("the graphics chip is gone: {a:06x}"),
             _ => 0,
         }
     }
@@ -378,6 +379,7 @@ impl Machine {
         let a = a & 0xFFFFFF;
         match a {
             0xA12000..=0xA1203F | 0xA10000..=0xA1001F => ((self.main_read8(a) as u16) << 8) | self.main_read8(a + 1) as u16,
+            0xC00000..=0xC00007 => unreachable!("the graphics chip is gone: {a:06x}"),
             _ => {
                 if (0xFF0000..=0xFFFFFF).contains(&a) || (0x200000..=0x23FFFF).contains(&a) {
                     self.main_peek16(a)
@@ -415,6 +417,7 @@ impl Machine {
             0xA11200 | 0xA11201 => {}
             0xA12000..=0xA1203F => self.main_ga_write8(a, v),
             0xC00011 | 0xC00013 | 0xC00015 | 0xC00017 => self.psg.write(v),
+            0xC00000..=0xC00007 => unreachable!("the graphics chip is gone: {a:06x}"),
             _ => {
                 if self.log_mmio {
                     self.mmio_log.push(format!("main W8 {:06x} = {:02x}", a, v));
@@ -438,6 +441,7 @@ impl Machine {
                 self.main_ram[o] = (v >> 8) as u8;
                 self.main_ram[(o + 1) & 0xFFFF] = v as u8;
             }
+            0xC00000..=0xC00007 => unreachable!("the graphics chip is gone: {a:06x}"),
             _ => {
                 self.main_write8(a, (v >> 8) as u8);
                 self.main_write8(a + 1, v as u8);

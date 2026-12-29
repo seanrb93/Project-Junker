@@ -226,7 +226,7 @@ pub fn build(file: &[u8], s: &Scene) -> Option<(Vec<u8>, [u16; 64], bool, bool)>
     Some((vram, cram, a, b))
 }
 
-/// The objects' first frames as a VDP sprite list: (x, y, size, attributes), screen coordinates, first = on top.
+/// The objects' first frames as a sprite list: (x, y, size, attributes), screen coordinates, first = on top.
 pub fn sprites(file: &[u8], s: &Scene, hidden: bool) -> Vec<(i32, i32, u8, u16)> {
     let mut objs: Vec<&Obj> = s.objects.iter().collect();
     objs.sort_by_key(|o| o.slot); // $ED28 walks the slots at $7A00 upwards
@@ -281,7 +281,7 @@ fn tile_px(vram: &[u8], e: u16, mut tx: usize, mut ty: usize) -> u8 {
     if c == 0 { 0 } else { ((e >> 13) & 3) as u8 * 16 + c }
 }
 
-/// Colour indexes (palette line * 16 + colour, 0 = nothing drawn) of the chosen layers, 256x256, with the VDP's
+/// Colour indexes (palette line * 16 + colour, 0 = nothing drawn) of the chosen layers, 256x256, with the console's
 /// priority order (B low, A low, sprites low, B high, A high, sprites high).
 fn indexes(vram: &[u8], plane_a: bool, plane_b: bool, spr: &[(i32, i32, u8, u16)], layer: Layer) -> Vec<u8> {
     let tile = |e: u16, tx: usize, ty: usize| tile_px(vram, e, tx, ty);
@@ -337,7 +337,7 @@ fn indexes(vram: &[u8], plane_a: bool, plane_b: bool, spr: &[(i32, i32, u8, u16)
     out
 }
 
-/// Planes B then A, 256x256, with the VDP's priority order (B low, A low, sprites low, B high, A high, sprites
+/// Planes B then A, 256x256, with the console's priority order (B low, A low, sprites low, B high, A high, sprites
 /// high); colour 0 is transparent.
 pub fn render(vram: &[u8], cram: &[u16; 64], plane_a: bool, plane_b: bool, spr: &[(i32, i32, u8, u16)]) -> Vec<u32> {
     indexes(vram, plane_a, plane_b, spr, Layer::All).into_iter().map(|c| rgb(cram[c as usize])).collect()

@@ -8,9 +8,9 @@
 
 use crate::cpu::Regs;
 use crate::game::{self, main_boot_init};
-use crate::stage;
-use crate::hw::{LINE_MCLK, MASTER_CLOCK, SUB_CLOCK, fiber, Machine};
-
+use crate::hw::{LINE_MCLK, MASTER_CLOCK, Machine, SUB_CLOCK, fiber};
+use crate::stage::{self, Picture};
+use crate::stage_gl::StageGl;
 
 /// What the program outside the game supplies.
 pub trait Host {
@@ -22,6 +22,12 @@ pub trait Host {
     fn pad(&mut self) -> u16;
     /// Called with the backup RAM's new contents when the game has changed them.
     fn save(&mut self, data: &[u8]);
+    /// Whether to draw on the GPU.
+    fn gpu(&self) -> bool {
+        false
+    }
+    /// What draws the game: the GPU's name, or why it isn't the GPU.
+    fn drawn_by(&mut self, _who: Result<String, String>) {}
     /// Once per frame, for test tools.
     fn inspect(&mut self, _m: &mut Machine) {}
 }
@@ -45,7 +51,10 @@ struct Sched {
     /// a pending level 2 interrupt the sub CPU can't take yet (masked), as its hook last saw
     l2_blocked: bool,
     fb: Vec<u32>,
-    sprites: stage::Sprites,
+    picture: Picture,
+    /// the art as the last frame left it
+    art: Vec<u8>,
+    gpu: Option<StageGl>,
     last_save: Vec<u8>,
     frame: u32,
 }
@@ -60,12 +69,7 @@ fn sched() -> &'static mut Sched {
 fn start_line(m: &mut Machine, s: &mut Sched) {
     let line = s.line;
     if (line as usize) < stage::H {
-        let y = line as usize;
-        if y == 0 || m.stage.touched_sprites() {
-            s.sprites = m.stage.sprites_to_draw();
-        }
-        let now = m.stage.line(y);
-        stage::paint(&m.stage.art, m.stage.shape, m.stage.back_map, &s.sprites, &now, y, &mut s.fb[y * stage::W..(y + 1) * stage::W]);
+        s.picture.add_line(&mut m.stage);
         // the H-INT counter runs on active lines and reloads during vblank
         if s.hint_count == 0 {
             s.hint_count = m.stage.line_gap as u32;
@@ -95,6 +99,17 @@ fn start_line(m: &mut Machine, s: &mut Sched) {
 
 fn end_frame(m: &mut Machine, s: &mut Sched) {
     s.host.inspect(m);
+    let drawn = s.gpu.as_mut().map(|g| g.draw(&s.picture, &mut s.fb));
+    if drawn == Some(true) {
+        s.picture.keep_art(&mut s.art);
+    } else {
+        if drawn.is_some() {
+            s.gpu = None;
+            s.host.drawn_by(Err("the GPU stopped drawing".into()));
+        }
+        s.picture.paint(&mut s.art, &mut s.fb);
+    }
+    s.picture.clear();
     s.host.frame(&s.fb, stage::W, stage::H, stage::W);
     s.host.audio(&m.audio.out);
     m.audio.out.clear();
@@ -320,7 +335,7 @@ pub fn run(mut m: Machine, host: Box<dyn Host>) -> ! {
     m.pcm.capture = true;
     m.audio.enabled = true;
     let last_save = m.brm.to_bytes();
-    let s = Box::new(Sched {
+    let mut s = Box::new(Sched {
         host,
         machine: std::ptr::null_mut(),
         main_fiber: std::ptr::null_mut(),
@@ -338,10 +353,21 @@ pub fn run(mut m: Machine, host: Box<dyn Host>) -> ! {
         sub_budget: 0,
         l2_blocked: false,
         fb: vec![0; stage::W * stage::H],
-        sprites: [0; 512],
+        picture: Picture::default(),
+        art: vec![0; 0x10000],
+        gpu: None,
         last_save,
         frame: 0,
     });
+    if s.host.gpu() {
+        match StageGl::off_screen() {
+            Ok(g) => {
+                s.host.drawn_by(Ok(g.name()));
+                s.gpu = Some(g);
+            }
+            Err(e) => s.host.drawn_by(Err(e)),
+        }
+    }
     unsafe { SCHED = Box::into_raw(s) };
     fiber::adopt_thread();
     let s = sched();

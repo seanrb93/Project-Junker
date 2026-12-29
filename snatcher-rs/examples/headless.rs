@@ -443,7 +443,7 @@ impl Host for Out {
             if self.frame >= from && self.frame <= to && self.frame % 10 == 0 {
                 let hex = |m: &Machine, a: usize, n: usize| m.prg_ram[a..a + n].iter().map(|b| format!("{:02x}", b)).collect::<String>();
                 println!("f{} 7896={} 7898={} 785c={} 7f20 {} 7f70 {}", self.frame, hex(m, 0x7896, 2), hex(m, 0x7898, 2), hex(m, 0x785C, 2), hex(m, 0x7F20, 0x30), hex(m, 0x7F70, 0x30));
-                // sprites, from the table the VDP is using
+                // sprites, as last sent
                 let mut i = 0usize;
                 let mut line = String::new();
                 for _ in 0..80 {
