@@ -302,7 +302,6 @@ fn effect7(m: &mut Machine, r: &mut Regs) {
 
 /// $FF3836: effects 8-12, mosaic style strips: speed falls with each frame.
 fn strips(m: &mut Machine, r: &mut Regs) {
-    r.a[0] = 0xC00004;
     if mi_w(m.rw(STEP), 1) {
         m.ww(VALUE, 0x17);
         r.d[0] = m.rb(0xFFE060) as u32;

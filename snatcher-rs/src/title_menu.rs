@@ -5,8 +5,8 @@
 //! memory, except for the S, which the game doesn't have and is drawn here to match.
 
 use crate::hw::Machine;
-use crate::hw::vdp::SpritePatch;
-use crate::hw::vdp_render::cram_rgb;
+use crate::stage::SpritePatch;
+use crate::stage::rgb;
 
 const LEFT: usize = 88;
 /// Screen row of the menu's first line, NEW GAME.
@@ -148,7 +148,7 @@ impl TitleMenu {
         if !self.active {
             self.on_settings = false;
             self.swallow = 0;
-            m.vdp.sprite_patch = None;
+            m.stage.sprite_patch = None;
             return;
         }
         let w = |a: usize| u16::from_be_bytes([m.prg_ram[a], m.prg_ram[a + 1]]);
@@ -156,12 +156,12 @@ impl TitleMenu {
         self.has_saves = w(0x7898) == 1;
         self.game_on_new_game = !self.has_saves || w(0x7F78) == 3;
         let line_y = if self.has_saves { FIRST_LINE + 32 } else { FIRST_LINE + 16 };
-        let rgb = |c: u8| cram_rgb(m.vdp.cram[16 + c as usize], 0);
-        let (word, width) = settings_word(&m.vdp.vram, self.on_settings);
+        let shade = |c: u8| rgb(m.stage.colours[16 + c as usize]);
+        let (word, width) = settings_word(&m.stage.art, self.on_settings);
         for (y, row) in word.iter().enumerate() {
             for (x, &c) in row.iter().enumerate().take(width + 2) {
                 if c != 0 {
-                    self.pixels.push(((LEFT + x) as u16, (line_y + y) as u16, rgb(c)));
+                    self.pixels.push(((LEFT + x) as u16, (line_y + y) as u16, shade(c)));
                 }
             }
         }
@@ -171,10 +171,10 @@ impl TitleMenu {
                 for tx in 0..2 {
                     let t = ARROW + tx * 2 + y / 8;
                     for x in 0..8 {
-                        let b = m.vdp.vram[t * 32 + (y % 8) * 4 + x / 2];
+                        let b = m.stage.art[t * 32 + (y % 8) * 4 + x / 2];
                         let c = if x % 2 == 0 { b >> 4 } else { b & 15 };
                         if c != 0 {
-                            self.pixels.push(((ARROW_X + tx * 8 + x) as u16, (line_y + y) as u16, rgb(c)));
+                            self.pixels.push(((ARROW_X + tx * 8 + x) as u16, (line_y + y) as u16, shade(c)));
                         }
                     }
                 }
@@ -182,12 +182,12 @@ impl TitleMenu {
             // while it's here the game's own arrow goes, and the word it's on goes dim
             let (lit, dim) = if self.has_saves { (CONTINUE_LIT, CONTINUE_DIM) } else { (NEW_GAME_LIT, NEW_GAME_DIM) };
             let attr = |t: usize| 0x2000 | t as u16;
-            m.vdp.sprite_patch = Some(SpritePatch {
+            m.stage.sprite_patch = Some(SpritePatch {
                 hide: ARROW_ATTR,
                 remap: [(attr(lit[0]), attr(dim[0])), (attr(lit[1]), attr(dim[1])), (attr(lit[2]), attr(dim[2]))],
             });
         } else {
-            m.vdp.sprite_patch = None;
+            m.stage.sprite_patch = None;
         }
     }
 

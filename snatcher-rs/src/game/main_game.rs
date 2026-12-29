@@ -6,8 +6,6 @@ use super::{bclr, bset, Native, B};
 use crate::cpu::Regs;
 use crate::hw::Machine;
 
-const VDP_CTRL: u32 = 0xC00004;
-const VDP_DATA: u32 = 0xC00000;
 const MODE1: u32 = 0xFFEF00;
 const REG_SHADOW6: u32 = 0xFFEF06;
 const SAVE_STATE: u32 = 0xFFFF_7010;
@@ -194,7 +192,7 @@ pub fn effect_clear(m: &mut Machine, r: &mut Regs) {
 /// $FF3398: H-INT off, effect cleared.
 pub fn effect_stop(m: &mut Machine, r: &mut Regs) {
     let v = m.rw(MODE1);
-    m.ww(VDP_CTRL, v);
+    m.set_line_calls(v);
     effect_clear(m, r);
 }
 
@@ -241,7 +239,7 @@ pub fn effects_reset(m: &mut Machine, r: &mut Regs) {
 /// $FF3406: reset all effects with H-INT off.
 pub fn effects_reset_full(m: &mut Machine, r: &mut Regs) {
     let v = m.rw(MODE1);
-    m.ww(VDP_CTRL, v);
+    m.set_line_calls(v);
     effects_reset(m, r);
 }
 
@@ -355,19 +353,18 @@ fn effect_handler(m: &mut Machine, r: &mut Regs) {
 
 /// $FF3CC6: vertical scroll (VSRAM) from the buffer, or negated values from the sub CPU.
 fn vscroll_upload(m: &mut Machine, r: &mut Regs) {
-    m.ww(r.a[1], 0x8F02);
-    m.wl(r.a[1], 0x4000_0010);
+    m.spend(3);
     if m.rw(0xFFE076) != 0 {
         r.dw(1, m.rw(0xA12028).wrapping_neg());
         r.dw(2, m.rw(0xA1202C).wrapping_neg());
         r.d[1] = r.d[1].rotate_left(16);
         r.dw(1, r.d[2] as u16);
         r.d[1] &= 0x03FF_03FF;
-        m.wl(VDP_DATA, r.d[1]);
+        m.put_lifts(r.d[1]);
         m.wl(0xFFEB00, r.d[1]);
     } else {
         let v = m.rl(0xFFEB00);
-        m.wl(VDP_DATA, v);
+        m.put_lifts(v);
     }
 }
 
@@ -376,13 +373,14 @@ fn hscroll_upload(m: &mut Machine, r: &mut Regs) {
     let d0 = m.rw(REG_SHADOW6) & 3;
     r.dw(0, d0);
     if d0 == 3 {
-        m.ww(r.a[1], 0x8F04);
-        m.wl(r.a[1], 0x7822_0003);
+        m.spend(3);
+        let mut line = 8;
         r.a[2] = 0xFFFF_E722;
         r.dw(0, m.rw(0xFFE07A));
         loop {
             let v = m.rw(r.a[2]);
-            m.ww(VDP_DATA, v);
+            m.put_slide(line, 1, v);
+            line += 1;
             r.a[2] = r.a[2].wrapping_add(4);
             if !r.dbf(0) {
                 break;
@@ -390,24 +388,24 @@ fn hscroll_upload(m: &mut Machine, r: &mut Regs) {
         }
         return;
     }
-    m.ww(r.a[1], 0x8F02);
+    m.spend(1);
     if m.rw(0xFFE048) == 0 {
-        m.wl(r.a[1], 0x7800_0002);
+        m.spend(2);
         let v = m.rl(0xFFE700);
-        m.wl(VDP_DATA, v);
+        m.put_slides(v);
         return;
     }
-    m.wl(r.a[1], 0x7800_0003);
+    m.spend(2);
     if m.rw(0xFFE076) != 0 {
         r.dw(1, m.rw(0xA12026));
         r.d[1] = r.d[1].rotate_left(16);
         r.dw(1, m.rw(0xA1202A));
         r.d[1] &= 0x03FF_03FF;
-        m.wl(VDP_DATA, r.d[1]);
+        m.put_slides(r.d[1]);
         m.wl(0xFFE700, r.d[1]);
     } else {
         let v = m.rl(0xFFE700);
-        m.wl(VDP_DATA, v);
+        m.put_slides(v);
     }
 }
 
@@ -419,10 +417,9 @@ pub fn scroll_upload(m: &mut Machine, r: &mut Regs) {
 }
 
 fn scroll_upload_own(m: &mut Machine, r: &mut Regs) {
-    r.a[1] = VDP_CTRL;
     let d0 = m.rw(REG_SHADOW6);
     r.dw(0, d0);
-    m.ww(VDP_CTRL, d0);
+    m.set_line_slides(d0);
     if m.rw(0xFFE078) == 0 {
         vscroll_upload(m, r);
     }

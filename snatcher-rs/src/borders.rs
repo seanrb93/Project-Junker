@@ -11,7 +11,7 @@ use crate::scenes;
 use crate::settings::Border;
 
 /// The blueprint's darkest ink, for the logo's outline.
-const INK: u32 = crate::hw::vdp_render::cram_rgb(0x0600, 0);
+const INK: u32 = crate::stage::rgb(0x0600);
 
 /// Width, height, 0xAARRGGBB.
 type Image = (usize, usize, Vec<u32>);

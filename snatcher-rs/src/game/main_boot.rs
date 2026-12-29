@@ -6,8 +6,6 @@ use super::{bset, btst, call_main, mi_w, Native, B};
 use crate::cpu::Regs;
 use crate::hw::Machine;
 
-const VDP_CTRL: u32 = 0xC00004;
-const VDP_DATA: u32 = 0xC00000;
 const MODE1: u32 = 0xFFEF00;
 const SOUND_COMMAND: u32 = 0xFF5058;
 const OVERLAY_INIT: u32 = 0xFFFFE100;
@@ -62,7 +60,7 @@ pub fn state0_sega(m: &mut Machine, r: &mut Regs) {
 fn state0_sega_own(m: &mut Machine, r: &mut Regs) {
     let v = m.rw(MODE1) & 0xFFEF;
     r.dw(7, v);
-    m.ww(VDP_CTRL, v);
+    m.set_line_calls(v);
     sega_dispatch(m, r);
     if m.rw(STATE_DONE) != 0 {
         m.ww(STATE_DONE, 0);
@@ -102,7 +100,7 @@ fn state2_enter_game_own(m: &mut Machine, r: &mut Regs) {
     call_main(m, r, OVERLAY_INIT);
     let v = m.rw(MODE1) & 0xFFEF;
     r.dw(7, v);
-    m.ww(VDP_CTRL, v);
+    m.set_line_calls(v);
     r.dw(0, 0x11F);
     r.d[1] = 0;
     r.a[1] = 0xFFFF_E700;
@@ -168,8 +166,8 @@ pub fn sega_setup(m: &mut Machine, r: &mut Regs) {
 fn sega_setup_own(m: &mut Machine, r: &mut Regs) {
     let v = m.rw(0xFFEF06) & 0xFFF8;
     m.ww(0xFFEF06, v);
-    m.ww(VDP_CTRL, v);
-    m.ww(VDP_CTRL, 0x8700);
+    m.set_line_slides(v);
+    m.spend(1);
     m.wl(HSCROLL, 0);
     m.wl(VSCROLL, 0);
     r.db(0, 0xF2);
@@ -309,9 +307,8 @@ fn konami_text_own(m: &mut Machine, r: &mut Regs) {
         r.a[6] = dst;
         super::main_cpu::queue_transfer(m, r);
     }
-    while !btst(m, 0xC00005, 3) {}
+    while !m.between_frames() {}
     r.d[7] = 0x0F;
-    r.a[5] = VDP_CTRL;
     transfer_ram(m, r);
     add_w(m, SUBSTATE, 1);
 }
@@ -367,35 +364,14 @@ fn konami_logo_load2_own(m: &mut Machine, r: &mut Regs) {
     r.a[5] = 0xFF_24B4;
     r.a[6] = DECOMP_BUFFER;
     decompress_to_vram(m, r);
-    r.a[5] = VDP_DATA;
-    m.wl(VDP_CTRL, 0x6140_0003);
-    r.d[2] = 0x5FF;
-    loop {
-        m.ww(VDP_DATA, 0x6001);
-        if !r.dbf(2) {
-            break;
+    // the logo's plain rows on the front layer
+    for (at, n, tile) in [(0xE140, 0x600, 0x6001u16), (0xE0C0, 0x20, 0x6002), (0xE140, 0x20, 0x6003), (0xE080, 1, 0x6002), (0xE100, 1, 0x6003)] {
+        m.spend(2);
+        for i in 0..n {
+            m.put_art(at + i * 2, tile);
         }
     }
-    m.wl(VDP_CTRL, 0x60C0_0003);
-    r.d[2] = 0x1F;
-    loop {
-        m.ww(VDP_DATA, 0x6002);
-        if !r.dbf(2) {
-            break;
-        }
-    }
-    m.wl(VDP_CTRL, 0x6140_0003);
-    r.d[2] = 0x1F;
-    loop {
-        m.ww(VDP_DATA, 0x6003);
-        if !r.dbf(2) {
-            break;
-        }
-    }
-    m.wl(VDP_CTRL, 0x6080_0003);
-    m.ww(VDP_DATA, 0x6002);
-    m.wl(VDP_CTRL, 0x6100_0003);
-    m.ww(VDP_DATA, 0x6003);
+    r.d[2] = 0xFFFF;
     super::main_cpu::display_on(m, r);
     r.a[1] = SPRITES;
     m.wl(SPRITES, 0x0088_0500);
