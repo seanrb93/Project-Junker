@@ -10,13 +10,11 @@ pub mod cd;
 pub mod fiber;
 pub mod pcm;
 pub mod psg;
-pub mod vdp;
-pub mod vdp_render;
 pub mod ym2612;
 
 use crate::disc::Disc;
 use cd::{BiosRegs, Cd, DriveMode};
-use vdp::{DmaSource, Vdp};
+use crate::stage::Stage;
 
 pub const MAIN_RAM_SIZE: usize = 0x10000;
 pub const PRG_RAM_SIZE: usize = 0x80000;
@@ -120,7 +118,7 @@ pub struct Machine {
     pub ym: ym2612::Ym2612,
     pub psg: psg::Psg,
     pub audio: audio::Audio,
-    pub vdp: Vdp,
+    pub stage: Stage,
     pub ga: GateArray,
     pub cd: Cd,
     pub disc: Option<std::sync::Arc<Disc>>,
@@ -195,27 +193,6 @@ pub struct Machine {
     pub unhandled: Vec<String>,
 }
 
-struct MainDma<'a> {
-    main_ram: &'a [u8],
-    word_ram: &'a [u8],
-    word_off: Option<usize>, // main-visible word RAM base (2M mode, owner main)
-}
-impl DmaSource for MainDma<'_> {
-    fn dma_read16(&mut self, addr: u32) -> u16 {
-        let a = addr & 0xFFFFFF;
-        if a >= 0xFF0000 {
-            let o = (a & 0xFFFF) as usize;
-            return u16::from_be_bytes([self.main_ram[o], self.main_ram[(o + 1) & 0xFFFF]]);
-        }
-        if (0x200000..0x240000).contains(&a) {
-            if let Some(b) = self.word_off {
-                let o = b + (a as usize - 0x200000);
-                return u16::from_be_bytes([self.word_ram[o], self.word_ram[o + 1]]);
-            }
-        }
-        0
-    }
-}
 
 /// A Justifier as the game sees it, except that where it is comes from the mouse rather than from timing the beam: see
 /// `port2_position_body`. Buttons are active low on the lower lines.
@@ -262,7 +239,7 @@ impl Machine {
             ym: ym2612::Ym2612::new(),
             psg: psg::Psg::new(),
             audio: Default::default(),
-            vdp: Vdp::new(),
+            stage: Stage::new(),
             ga: GateArray::new(),
             cd: Cd::new(),
             disc: disc.map(std::sync::Arc::new),
@@ -385,22 +362,6 @@ impl Machine {
             0xA11100 => 0, // Z80 bus always granted
             0xA11101 => 0,
             0xA12000..=0xA1203F => self.main_ga_read8(a),
-            0xC00004 | 0xC00005 | 0xC00006 | 0xC00007 => {
-                let s = self.vdp.read_status();
-                if a & 1 == 0 {
-                    (s >> 8) as u8
-                } else {
-                    s as u8
-                }
-            }
-            0xC00000..=0xC00003 => {
-                let w = self.vdp.read_data();
-                if a & 1 == 0 {
-                    (w >> 8) as u8
-                } else {
-                    w as u8
-                }
-            }
             0xC00008..=0xC0000F => 0, // H/V counter (not modelled yet)
             _ => 0,
         }
@@ -416,8 +377,6 @@ impl Machine {
         }
         let a = a & 0xFFFFFF;
         match a {
-            0xC00004 | 0xC00006 => self.vdp.read_status(),
-            0xC00000 | 0xC00002 => self.vdp.read_data(),
             0xA12000..=0xA1203F | 0xA10000..=0xA1001F => ((self.main_read8(a) as u16) << 8) | self.main_read8(a + 1) as u16,
             _ => {
                 if (0xFF0000..=0xFFFFFF).contains(&a) || (0x200000..=0x23FFFF).contains(&a) {
@@ -455,13 +414,6 @@ impl Machine {
             0xA11100 => self.z80_busreq = v & 1 != 0,
             0xA11200 | 0xA11201 => {}
             0xA12000..=0xA1203F => self.main_ga_write8(a, v),
-            0xC00000..=0xC00003 => {
-                // byte writes to the data port duplicate the byte into both halves
-                self.vdp.write_data(((v as u16) << 8) | v as u16)
-            }
-            0xC00004..=0xC00007 => {
-                self.vdp_write_control(((v as u16) << 8) | v as u16);
-            }
             0xC00011 | 0xC00013 | 0xC00015 | 0xC00017 => self.psg.write(v),
             _ => {
                 if self.log_mmio {
@@ -481,8 +433,6 @@ impl Machine {
         }
         let a = a & 0xFFFFFF;
         match a {
-            0xC00000 | 0xC00002 => self.vdp.write_data(v),
-            0xC00004 | 0xC00006 => self.vdp_write_control(v),
             0xFF0000..=0xFFFFFF => {
                 let o = (a & 0xFFFF) as usize;
                 self.main_ram[o] = (v >> 8) as u8;
@@ -557,13 +507,6 @@ impl Machine {
     /// A register-only delay loop on the main CPU: time passes without bus accesses.
     pub fn main_delay(&mut self, cycles: u32) {
         self.main_ops += cycles as u64 * 16;
-    }
-
-    fn vdp_write_control(&mut self, w: u16) {
-        // DMA from the 68k bus needs to read the machine while the VDP is borrowed mutably.
-        let word_off = if !self.ga.mode_1m && self.ga.owner == WordOwner::Main { Some(0) } else { None };
-        let mut src = MainDma { main_ram: &self.main_ram, word_ram: &self.word_ram, word_off };
-        self.vdp.write_control(w, &mut src);
     }
 
     // ---------------------------------------------------------------- I/O ports
@@ -1034,18 +977,9 @@ impl Machine {
         mem("prg_ram", &self.prg_ram, &o.prg_ram, prg_skip, &mut out);
         mem("word_ram", &self.word_ram, &o.word_ram, None, &mut out);
         mem("z80_ram", &self.z80_ram, &o.z80_ram, None, &mut out);
-        mem("vram", &self.vdp.vram, &o.vdp.vram, None, &mut out);
-        if self.vdp.cram != o.vdp.cram {
-            out.push("cram".into());
-        }
-        if self.vdp.vsram != o.vdp.vsram {
-            out.push("vsram".into());
-        }
-        if self.vdp.reg != o.vdp.reg {
-            out.push(format!("vdp regs {:02x?} != {:02x?}", &self.vdp.reg[..24], &o.vdp.reg[..24]));
-        }
-        if self.vdp.addr != o.vdp.addr || self.vdp.code != o.vdp.code {
-            out.push(format!("vdp addr/code {:04x}/{:02x} != {:04x}/{:02x}", self.vdp.addr, self.vdp.code, o.vdp.addr, o.vdp.code));
+        mem("art", &self.stage.art, &o.stage.art, None, &mut out);
+        if self.stage.colours != o.stage.colours {
+            out.push("colours".into());
         }
         if self.ga.cmd != o.ga.cmd || self.ga.stat != o.ga.stat || self.ga.flag_main != o.ga.flag_main || self.ga.flag_sub != o.ga.flag_sub {
             out.push(format!("gate array cmd {:02x?}/{:02x?} flags {:02x},{:02x} != {:02x},{:02x}", self.ga.cmd, o.ga.cmd, self.ga.flag_main, self.ga.flag_sub, o.ga.flag_main, o.ga.flag_sub));

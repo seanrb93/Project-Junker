@@ -18,7 +18,7 @@
 //!   window above the text shows screen x 32..223, y 8..135.
 
 use crate::disc::Disc;
-use crate::hw::vdp_render::cram_rgb;
+use crate::stage::rgb;
 
 const BASE: usize = 0x28000;
 
@@ -340,7 +340,7 @@ fn indexes(vram: &[u8], plane_a: bool, plane_b: bool, spr: &[(i32, i32, u8, u16)
 /// Planes B then A, 256x256, with the VDP's priority order (B low, A low, sprites low, B high, A high, sprites
 /// high); colour 0 is transparent.
 pub fn render(vram: &[u8], cram: &[u16; 64], plane_a: bool, plane_b: bool, spr: &[(i32, i32, u8, u16)]) -> Vec<u32> {
-    indexes(vram, plane_a, plane_b, spr, Layer::All).into_iter().map(|c| cram_rgb(cram[c as usize], 0)).collect()
+    indexes(vram, plane_a, plane_b, spr, Layer::All).into_iter().map(|c| rgb(cram[c as usize])).collect()
 }
 
 /// `render` of one layer, or all, over transparency: 256x256, 0xAARRGGBB, alpha 0 where nothing is drawn (where
@@ -348,7 +348,7 @@ pub fn render(vram: &[u8], cram: &[u16; 64], plane_a: bool, plane_b: bool, spr: 
 pub fn render_layer(vram: &[u8], cram: &[u16; 64], plane_a: bool, plane_b: bool, spr: &[(i32, i32, u8, u16)], layer: Layer) -> Vec<u32> {
     indexes(vram, plane_a, plane_b, spr, layer)
         .into_iter()
-        .map(|c| if c == 0 { 0 } else { 0xFF00_0000 | cram_rgb(cram[c as usize], 0) })
+        .map(|c| if c == 0 { 0 } else { 0xFF00_0000 | rgb(cram[c as usize]) })
         .collect()
 }
 
@@ -361,7 +361,7 @@ pub fn plane_rgba(vram: &[u8], cram: &[u16; 64], map: usize, w: usize, h: usize)
         for x in 0..w * 8 {
             let c = tile_px(vram, be16(vram, map + ((y / 8) * w + x / 8) * 2), x % 8, y % 8);
             if c != 0 {
-                out[y * w * 8 + x] = 0xFF00_0000 | cram_rgb(cram[c as usize], 0);
+                out[y * w * 8 + x] = 0xFF00_0000 | rgb(cram[c as usize]);
             }
         }
     }

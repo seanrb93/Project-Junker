@@ -4,7 +4,6 @@ use super::{bset, btst, B};
 use crate::cpu::Regs;
 use crate::hw::Machine;
 
-const VDP_CTRL: u32 = 0xC00004;
 const VINT_VECTOR: u32 = 0xFFFF_06C8;
 
 /// $FF0584..$FF0692: the main program's start-up, also rerun from V-INT when the sub CPU restarts
@@ -12,7 +11,7 @@ const VINT_VECTOR: u32 = 0xFFFF_06C8;
 /// into V-INT at $FF09B8; on a cold start the original then idles at $FF0696 for ever.
 pub fn ip_init(m: &mut Machine, r: &mut Regs) {
     m.main_int_mask = 7;
-    m.ww(VDP_CTRL, 0x8104);
+    m.set_shown(0x8104);
     m.ww(0xA11100, 0x0100);
     while btst(m, 0xA11100, 0) {}
     m.ww(0x236440, 0);
@@ -83,6 +82,6 @@ pub fn ip_init(m: &mut Machine, r: &mut Regs) {
     let v = m.rw(0xFFEF02) | 0x24;
     r.dw(0, v);
     m.ww(0xFFEF02, v);
-    m.ww(VDP_CTRL, v);
+    m.set_shown(v);
     m.set_main_mask(0);
 }

@@ -408,7 +408,7 @@ impl Host for Out {
                         for tx in 0..4usize {
                             let t = t0 as usize + tx * 2 + y / 8;
                             for x in 0..8usize {
-                                let b = m.vdp.vram[t * 32 + (y % 8) * 4 + x / 2];
+                                let b = m.stage.art[t * 32 + (y % 8) * 4 + x / 2];
                                 let c = if x % 2 == 0 { b >> 4 } else { b & 15 };
                                 line.push(if c == 0 { '.' } else { char::from_digit(c as u32, 16).unwrap() });
                             }
@@ -418,7 +418,7 @@ impl Host for Out {
                 }
             }
             println!("SETTINGS word");
-            let (word, width) = snatcher::title_menu::settings_word(&m.vdp.vram, true);
+            let (word, width) = snatcher::title_menu::settings_word(&m.stage.art, true);
             println!("width {}", width);
             for row in word.iter() {
                 println!("{}", row.iter().map(|&c| if c == 0 { '.' } else { char::from_digit(c as u32, 16).unwrap() }).collect::<String>());
@@ -429,14 +429,14 @@ impl Host for Out {
                 for tx in 0..2usize {
                     let t = 2 + tx * 2 + y / 8;
                     for x in 0..8usize {
-                        let b = m.vdp.vram[t * 32 + (y % 8) * 4 + x / 2];
+                        let b = m.stage.art[t * 32 + (y % 8) * 4 + x / 2];
                         let c = if x % 2 == 0 { b >> 4 } else { b & 15 };
                         line.push(if c == 0 { '.' } else { char::from_digit(c as u32, 16).unwrap() });
                     }
                 }
                 println!("{}", line);
             }
-            println!("palette 1 {:04x?}", &m.vdp.cram[16..32]);
+            println!("palette 1 {:04x?}", &m.stage.colours[16..32]);
         }
         if let Ok(v) = std::env::var("TITLEDUMP") {
             let (from, to) = v.split_once(':').map(|(x, y)| (x.parse().unwrap_or(0), y.parse().unwrap_or(0))).unwrap_or((0, 0));
@@ -444,11 +444,10 @@ impl Host for Out {
                 let hex = |m: &Machine, a: usize, n: usize| m.prg_ram[a..a + n].iter().map(|b| format!("{:02x}", b)).collect::<String>();
                 println!("f{} 7896={} 7898={} 785c={} 7f20 {} 7f70 {}", self.frame, hex(m, 0x7896, 2), hex(m, 0x7898, 2), hex(m, 0x785C, 2), hex(m, 0x7F20, 0x30), hex(m, 0x7F70, 0x30));
                 // sprites, from the table the VDP is using
-                let sat = (m.vdp.reg[5] as usize & 0x7F) << 9;
                 let mut i = 0usize;
                 let mut line = String::new();
                 for _ in 0..80 {
-                    let e = &m.vdp.vram[sat + i * 8..sat + i * 8 + 8];
+                    let e = &m.stage.sprites[i * 8..i * 8 + 8];
                     let y = u16::from_be_bytes([e[0], e[1]]) & 0x3FF;
                     let size = e[2];
                     let link = e[3] as usize;

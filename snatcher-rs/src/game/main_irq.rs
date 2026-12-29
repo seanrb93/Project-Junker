@@ -6,9 +6,6 @@ use super::{bclr, bset, btst, call_main, Native, B};
 use crate::cpu::Regs;
 use crate::hw::Machine;
 
-const VDP_CTRL: u32 = 0xC00004;
-const VDP_DATA: u32 = 0xC00000;
-const VDP_STATUS_LO: u32 = 0xC00005;
 const MODE1: u32 = 0xFFEF00;
 const MODE2: u32 = 0xFFEF02;
 const LINE: u32 = 0xFFE034;
@@ -22,44 +19,44 @@ const GA_FLAG_MAIN: u32 = 0xA1200E;
 const GA_FLAG_SUB: u32 = 0xA1200F;
 const GA_SUB_STATUS: u32 = 0xA1202F;
 const BUSY: u32 = 0xFFE028;
-const VSRAM: u32 = 0x4000_0010;
 
 fn line_next(m: &mut Machine) {
     let v = m.rw(LINE).wrapping_add(1);
     m.ww(LINE, v);
 }
 
-/// `move.w #$8f02,(a0); move.l #$40000010,(a0)`: address the vertical scroll entries.
-fn vsram_addr(m: &mut Machine) {
-    m.ww(VDP_CTRL, 0x8F02);
-    m.wl(VDP_CTRL, VSRAM);
+/// The time the original takes to tell the chip that scroll values follow.
+fn before_lift(m: &mut Machine) {
+    m.spend(3);
 }
 
 fn h_int_off(m: &mut Machine) {
     let v = m.rw(MODE1);
-    m.ww(VDP_CTRL, v);
+    m.set_line_calls(v);
 }
 
 fn mode2_write(m: &mut Machine) {
     let v = m.rw(MODE2);
-    m.ww(VDP_CTRL, v);
+    m.set_shown(v);
 }
 
 /// $FF0C6C: in the last lines, stream the alternate palette to CRAM between scanlines.
 fn hint_cram_stream(m: &mut Machine) {
     // timed against the scanlines, so it's charged apart from the rest of the handler
     let caller = m.main_enter("hint_cram_stream", super::cycles::HINT_CRAM_STREAM);
-    m.ww(VDP_CTRL, 0x8AFF);
-    m.ww(VDP_CTRL, 0x8F02);
+    m.set_line_gap(0xFF);
+    m.spend(1);
     m.main_delay(220);
     loop {
         let cmd = m.rl(0xFFE038);
-        m.wl(VDP_CTRL, cmd);
+        let at = (cmd >> 17) as usize; // the colour's number, in the original's command to the chip
+        m.spend(2);
         let a0 = m.rl(0xFFE03C);
-        let v = m.rl(a0);
-        m.wl(VDP_DATA, v);
-        let v = m.rl(a0 + 4);
-        m.wl(VDP_DATA, v);
+        for k in 0..2 {
+            let v = m.rl(a0 + k * 4);
+            m.put_colour(at + k as usize * 2, (v >> 16) as u16);
+            m.put_colour(at + k as usize * 2 + 1, v as u16);
+        }
         let hi = m.rw(0xFFE038).wrapping_add(8);
         m.ww(0xFFE038, hi);
         let p = m.rl(0xFFE03C).wrapping_add(8);
@@ -114,8 +111,8 @@ fn hint_cce_own(m: &mut Machine, _r: &mut Regs) {
     } else if value < 2 {
         match line {
             7 => {
-                vsram_addr(m);
-                m.ww(VDP_DATA, 0x3F0);
+                before_lift(m);
+                m.put_lift(0, 0x3F0);
             }
             8 => display_on(m),
             6 => display_off(m),
@@ -124,8 +121,8 @@ fn hint_cce_own(m: &mut Machine, _r: &mut Regs) {
     } else {
         match line {
             7 => {
-                vsram_addr(m);
-                m.ww(VDP_DATA, 0x3D0);
+                before_lift(m);
+                m.put_lift(0, 0x3D0);
             }
             0xA => display_on(m),
             4 => display_off(m),
@@ -144,15 +141,15 @@ fn strip_display_on(m: &mut Machine) {
 /// $FF0DDA: scroll up by the strip offset.
 fn strip_scroll_up(m: &mut Machine) {
     let v = (m.rb(VALUE) as u16).wrapping_neg();
-    vsram_addr(m);
-    m.ww(VDP_DATA, v);
+    before_lift(m);
+    m.put_lift(0, v);
 }
 
 /// $FF0DF8
 fn strip_scroll_down(m: &mut Machine) {
     let v = m.rb(VALUE) as u16;
-    vsram_addr(m);
-    m.ww(VDP_DATA, v);
+    before_lift(m);
+    m.put_lift(0, v);
 }
 
 /// $FF0E14
@@ -211,11 +208,11 @@ fn hint_strips_own(m: &mut Machine, _r: &mut Regs) {
 fn split_at(m: &mut Machine, src: u32) {
     let hi = m.rw(src);
     let v = ((hi as u32) << 16) | m.rw(src) as u32;
-    vsram_addr(m);
-    m.wl(VDP_DATA, v);
+    before_lift(m);
+    m.put_lifts(v);
     h_int_off(m);
-    m.wl(VDP_CTRL, 0x7800_0003);
-    m.wl(VDP_DATA, 0);
+    m.spend(2);
+    m.put_slides(0);
 }
 
 /// $FF0EA8: at line $FFE064, scroll by $FFE066.
@@ -259,12 +256,12 @@ fn hint_f4c_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     let line = m.rw(LINE);
     if line == 0x63 {
-        vsram_addr(m);
-        m.wl(VDP_DATA, 0x0140_0140);
+        before_lift(m);
+        m.put_lifts(0x0140_0140);
     } else if line == m.rw(VALUE) {
-        vsram_addr(m);
+        before_lift(m);
         let v = m.rl(VSCROLL);
-        m.wl(VDP_DATA, v);
+        m.put_lifts(v);
         h_int_off(m);
     }
     line_next(m);
@@ -281,20 +278,20 @@ fn hint_fa2_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     match m.rw(LINE) {
         0x63 => {
-            vsram_addr(m);
-            m.wl(VDP_DATA, 0x0140_0140);
+            before_lift(m);
+            m.put_lifts(0x0140_0140);
         }
         0x8F => {
             let hi = m.rw(VALUE);
             let v = ((hi as u32) << 16) | m.rw(VALUE) as u32;
-            vsram_addr(m);
-            m.wl(VDP_DATA, v);
+            before_lift(m);
+            m.put_lifts(v);
             h_int_off(m);
         }
         0x75 => {
-            vsram_addr(m);
+            before_lift(m);
             let v = m.rl(VSCROLL);
-            m.wl(VDP_DATA, v);
+            m.put_lifts(v);
         }
         _ => {}
     }
@@ -314,16 +311,16 @@ fn hint_1016_own(m: &mut Machine, _r: &mut Regs) {
     if line == 0x63 {
         let hi = m.rw(VALUE2);
         let v = ((hi as u32) << 16) | m.rw(VALUE2) as u32;
-        vsram_addr(m);
-        m.wl(VDP_DATA, v);
+        before_lift(m);
+        m.put_lifts(v);
     } else if line == 0x8F {
-        vsram_addr(m);
-        m.wl(VDP_DATA, 0x0070_0070);
+        before_lift(m);
+        m.put_lifts(0x0070_0070);
         h_int_off(m);
     } else if line == m.rw(VALUE3) {
-        vsram_addr(m);
+        before_lift(m);
         let v = m.rl(VSCROLL);
-        m.wl(VDP_DATA, v);
+        m.put_lifts(v);
     }
     line_next(m);
 }
@@ -340,8 +337,8 @@ fn hint_1092_own(m: &mut Machine, _r: &mut Regs) {
     if m.rw(LINE) == 0x8F {
         let hi = m.rw(VALUE);
         let v = ((hi as u32) << 16) | m.rw(VALUE) as u32;
-        vsram_addr(m);
-        m.wl(VDP_DATA, v);
+        before_lift(m);
+        m.put_lifts(v);
         h_int_off(m);
     }
     line_next(m);
@@ -352,8 +349,8 @@ fn hint_word_at(m: &mut Machine, at: u16) {
     m.main_int_mask = 7;
     if m.rw(LINE) == at {
         let v = m.rw(VALUE);
-        vsram_addr(m);
-        m.ww(VDP_DATA, v);
+        before_lift(m);
+        m.put_lift(0, v);
         h_int_off(m);
     }
     line_next(m);
@@ -406,13 +403,13 @@ fn hint_1194_own(m: &mut Machine, _r: &mut Regs) {
     match m.rw(LINE) {
         9 => {
             let v = neg_scroll(m, VALUE3);
-            vsram_addr(m);
-            m.wl(VDP_DATA, v);
+            before_lift(m);
+            m.put_lifts(v);
         }
         0x11 => {
-            vsram_addr(m);
+            before_lift(m);
             let v = m.rl(VSCROLL);
-            m.wl(VDP_DATA, v);
+            m.put_lifts(v);
             h_int_off(m);
         }
         _ => {}
@@ -431,8 +428,8 @@ fn hint_11f4_own(m: &mut Machine, _r: &mut Regs) {
     m.main_int_mask = 7;
     if m.rw(LINE) == 9 {
         let v = neg_scroll(m, VALUE);
-        vsram_addr(m);
-        m.wl(VDP_DATA, v);
+        before_lift(m);
+        m.put_lifts(v);
         h_int_off(m);
     }
     line_next(m);
@@ -454,8 +451,8 @@ fn hint_123a_own(m: &mut Machine, _r: &mut Regs) {
     }
     if line == 0x48 {
         let v = neg_scroll(m, VALUE);
-        vsram_addr(m);
-        m.wl(VDP_DATA, v);
+        before_lift(m);
+        m.put_lifts(v);
     }
     line_next(m);
 }
@@ -466,8 +463,8 @@ fn hint_arm(m: &mut Machine, r: &mut Regs, reg10: u16) {
     m.ww(0xA12006, v);
     let d = m.rw(MODE1) | 0x10;
     r.dw(0, d);
-    m.ww(VDP_CTRL, d);
-    m.ww(VDP_CTRL, reg10);
+    m.set_line_calls(d);
+    m.set_line_gap(reg10 as u8);
 }
 
 /// $FF0AD4: set up this frame's raster effect, chosen by $FFE06C through the table at $FF0AF8.
@@ -478,10 +475,8 @@ pub fn raster_setup(m: &mut Machine, r: &mut Regs) {
 }
 
 fn raster_setup_own(m: &mut Machine, r: &mut Regs) {
-    r.a[0] = VDP_CTRL;
     m.ww(LINE, 0);
-    m.ww(VDP_CTRL, 0x8F02);
-    m.wl(VDP_CTRL, VSRAM);
+    before_lift(m);
     let v = m.rw(0xFFE06C);
     if v == 0 {
         r.d[0] = 0;
@@ -520,17 +515,17 @@ fn raster_setup_own(m: &mut Machine, r: &mut Regs) {
             let d1 = if r.a[1] & 0xFF_FFFF == 0xFF0BC8 { 0x8A00 } else { 0x8A07 };
             r.dw(1, d1);
             let v = m.rl(VSCROLL);
-            m.wl(VDP_DATA, v);
-            m.wl(VDP_CTRL, 0x7800_0003);
+            m.put_lifts(v);
+            m.spend(2);
             let v = m.rl(0xFFE700);
-            m.wl(VDP_DATA, v);
+            m.put_slides(v);
             hint_arm(m, r, d1);
         }
         0xFF0BF8 | 0xFF0C06 => {
             let d1 = if r.a[1] & 0xFF_FFFF == 0xFF0BF8 { 0x8A07 } else { 0x8A00 };
             r.dw(1, d1);
             let v = m.rl(VSCROLL);
-            m.wl(VDP_DATA, v);
+            m.put_lifts(v);
             hint_arm(m, r, d1);
         }
         0xFF0C14 => {
@@ -577,15 +572,14 @@ fn sub_int2(m: &mut Machine) {
     m.ww(GA_RESET, v);
 }
 
-/// $FF06F4: leave for the BIOS on request, unless the VDP is still busy with DMA.
+/// $FF06F4: leave for the BIOS on request.
 fn exit_to_bios(m: &mut Machine, r: &mut Regs) {
     m.ww(0xFFE02C, 1);
-    if !btst(m, VDP_STATUS_LO, 1) {
-        if let Some(f) = m.bios_reset {
-            f(m);
-        }
-        call_main(m, r, 0x00028C);
+    m.spend(1);
+    if let Some(f) = m.bios_reset {
+        f(m);
     }
+    call_main(m, r, 0x00028C);
 }
 
 /// $FF092C: common end of the short paths.
@@ -617,7 +611,7 @@ fn vint_resume(m: &mut Machine, r: &mut Regs) {
 fn vint_pause(m: &mut Machine, r: &mut Regs) {
     bclr(m, MODE2 + 1, 6);
     mode2_write(m);
-    m.ww(VDP_CTRL, 0x8700);
+    m.spend(1);
     m.ww(0xFFE058, 0);
     r.d[1] = 0;
     r.a[0] = 0xFFFF_EB80;
@@ -655,13 +649,7 @@ fn vint_reentered(m: &mut Machine, r: &mut Regs) {
     sub_int2(m);
     m.set_main_mask(0);
     if btst(m, MODE2 + 1, 6) {
-        loop {
-            let s = m.rw(VDP_CTRL);
-            r.dw(0, s);
-            if s & 8 == 0 {
-                break;
-            }
-        }
+        while m.between_frames() {}
     }
     vint_tail(m, r);
 }
@@ -797,7 +785,7 @@ fn vint_body(m: &mut Machine, r: &mut Regs) {
     m.ww(0xFFE05A, r.d[0] as u16);
     m.set_main_mask(0);
     if btst(m, MODE2 + 1, 6) {
-        while btst(m, VDP_CTRL, 3) {}
+        m.spend(1); // the original waits on a bit that's always clear
     }
     if m.rw(0xFFE056) != 0 {
         super::main_video::port2_pulse(m, r);

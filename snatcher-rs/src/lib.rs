@@ -16,6 +16,7 @@ pub mod sched;
 pub mod settings;
 pub mod menu_hints;
 pub mod settings_screen;
+pub mod stage;
 pub mod subtitles;
 pub mod textlog;
 pub mod title_menu;
