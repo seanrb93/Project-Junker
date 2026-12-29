@@ -8,8 +8,9 @@
 
 use crate::cpu::Regs;
 use crate::game::{self, main_boot_init};
-use crate::hw::{LINE_MCLK, MASTER_CLOCK, SUB_CLOCK, fiber, Machine};
-
+use crate::hw::{LINE_MCLK, MASTER_CLOCK, Machine, SUB_CLOCK, fiber};
+use crate::stage::{self, Picture};
+use crate::stage_gl::StageGl;
 
 /// What the program outside the game supplies.
 pub trait Host {
@@ -21,6 +22,12 @@ pub trait Host {
     fn pad(&mut self) -> u16;
     /// Called with the backup RAM's new contents when the game has changed them.
     fn save(&mut self, data: &[u8]);
+    /// Whether to draw on the GPU.
+    fn gpu(&self) -> bool {
+        false
+    }
+    /// What draws the game: the GPU's name, or why it isn't the GPU.
+    fn drawn_by(&mut self, _who: Result<String, String>) {}
     /// Once per frame, for test tools.
     fn inspect(&mut self, _m: &mut Machine) {}
 }
@@ -44,8 +51,10 @@ struct Sched {
     /// a pending level 2 interrupt the sub CPU can't take yet (masked), as its hook last saw
     l2_blocked: bool,
     fb: Vec<u32>,
-    line_buf: Vec<u32>,
-    fb_size: (usize, usize),
+    picture: Picture,
+    /// the art as the last frame left it
+    art: Vec<u8>,
+    gpu: Option<StageGl>,
     last_save: Vec<u8>,
     frame: u32,
 }
@@ -59,32 +68,27 @@ fn sched() -> &'static mut Sched {
 
 fn start_line(m: &mut Machine, s: &mut Sched) {
     let line = s.line;
-    let (w, h) = m.vdp.screen_size();
-    if (line as usize) < h {
-        m.vdp.render_line(line as usize, &mut s.line_buf[..w]);
-        let o = line as usize * 320;
-        s.fb[o..o + w].copy_from_slice(&s.line_buf[..w]);
-        s.fb_size = (w, h);
+    if (line as usize) < stage::H {
+        s.picture.add_line(&mut m.stage);
         // the H-INT counter runs on active lines and reloads during vblank
         if s.hint_count == 0 {
-            s.hint_count = m.vdp.reg[10] as u32;
+            s.hint_count = m.stage.line_gap as u32;
             s.hint_pending = true;
         } else {
             s.hint_count -= 1;
         }
     } else {
-        s.hint_count = m.vdp.reg[10] as u32;
+        s.hint_count = m.stage.line_gap as u32;
     }
     if line == 224 {
-        m.vdp.in_vblank = true;
-        m.vdp.vint_pending = true;
+        m.stage.between_frames = true;
         s.vint_due = true;
         s.vint_at = 112; // V-INT comes ~112 68k cycles after the vblank flag sets
     }
     if line == 0 {
-        m.vdp.in_vblank = false;
+        m.stage.between_frames = false;
     }
-    m.vdp.dma_busy_cycles = m.vdp.dma_busy_cycles.saturating_sub(100);
+    m.stage.busy = m.stage.busy.saturating_sub(100);
     m.cd.tick();
     // one sample per 384 sub clocks
     s.pcm_acc += LINE_MCLK * SUB_CLOCK;
@@ -95,8 +99,18 @@ fn start_line(m: &mut Machine, s: &mut Sched) {
 
 fn end_frame(m: &mut Machine, s: &mut Sched) {
     s.host.inspect(m);
-    let (w, h) = s.fb_size;
-    s.host.frame(&s.fb, w, h, 320);
+    let drawn = s.gpu.as_mut().map(|g| g.draw(&s.picture, &mut s.fb));
+    if drawn == Some(true) {
+        s.picture.keep_art(&mut s.art);
+    } else {
+        if drawn.is_some() {
+            s.gpu = None;
+            s.host.drawn_by(Err("the GPU stopped drawing".into()));
+        }
+        s.picture.paint(&mut s.art, &mut s.fb);
+    }
+    s.picture.clear();
+    s.host.frame(&s.fb, stage::W, stage::H, stage::W);
     s.host.audio(&m.audio.out);
     m.audio.out.clear();
     m.pad[0] = s.host.pad();
@@ -174,15 +188,14 @@ fn main_hook(m: &mut Machine) {
     m.main_ops_next = m.main_ops + 4 * 128;
     advance_main(m, done as u32);
     let mask = m.main_int_mask;
-    if s.hint_pending && m.vdp.hint_enabled() && mask < 4 {
+    if s.hint_pending && m.stage.line_calls && mask < 4 {
         s.hint_pending = false;
         main_interrupt(m, 4);
     } else if s.vint_due && s.line_cyc >= s.vint_at * 7 {
-        if m.vdp.vint_enabled() && mask < 6 {
+        if m.stage.frame_calls && mask < 6 {
             s.vint_due = false;
-            m.vdp.vint_pending = false;
             main_interrupt(m, 6);
-        } else if !m.vdp.vint_enabled() {
+        } else if !m.stage.frame_calls {
             s.vint_due = false;
         }
     }
@@ -281,6 +294,7 @@ fn bios_reset(m: &mut Machine) {
     m.audio.out = audio_out;
     load_programs(m);
     s.line = 0;
+    s.picture.clear();
     s.line_cyc = 0;
     s.vint_due = false;
     s.hint_pending = false;
@@ -322,7 +336,7 @@ pub fn run(mut m: Machine, host: Box<dyn Host>) -> ! {
     m.pcm.capture = true;
     m.audio.enabled = true;
     let last_save = m.brm.to_bytes();
-    let s = Box::new(Sched {
+    let mut s = Box::new(Sched {
         host,
         machine: std::ptr::null_mut(),
         main_fiber: std::ptr::null_mut(),
@@ -339,12 +353,22 @@ pub fn run(mut m: Machine, host: Box<dyn Host>) -> ! {
         timer_due: false,
         sub_budget: 0,
         l2_blocked: false,
-        fb: vec![0; 320 * 240],
-        line_buf: vec![0; 320],
-        fb_size: (320, 224),
+        fb: vec![0; stage::W * stage::H],
+        picture: Picture::default(),
+        art: vec![0; 0x10000],
+        gpu: None,
         last_save,
         frame: 0,
     });
+    if s.host.gpu() {
+        match StageGl::off_screen() {
+            Ok(g) => {
+                s.host.drawn_by(Ok(g.name()));
+                s.gpu = Some(g);
+            }
+            Err(e) => s.host.drawn_by(Err(e)),
+        }
+    }
     unsafe { SCHED = Box::into_raw(s) };
     fiber::adopt_thread();
     let s = sched();

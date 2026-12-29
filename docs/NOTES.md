@@ -7,7 +7,8 @@ Facts here were checked against the disc, the code or the reference emulator unl
   (`Snatcher (USA).bin/.cue`, read at runtime), saves, `snatcher.ini`, `subtitles.tsv` and `hints.tsv`.
   The port ships no game data. Nothing of the user's is kept in `target/`, so `cargo clean` is safe.
 - `work/`: extracted files, memory images, Ghidra project and exports, reference captures (not source).
-- `snatcher-rs/src/hw/`: native hardware replacement (VDP, gate array, CD, backup RAM).
+- `snatcher-rs/src/hw/`: native hardware replacement (gate array, CD, sound, backup RAM).
+- `snatcher-rs/src/stage.rs`, `stage_gl.rs`: what the game shows, called directly by its routines in place of the VDP, and the GPU drawing.
 - `snatcher-rs/examples/`: `headless.rs` (the game with no window, a scripted pad, frame and sound dumps) and
   `scene_decode.rs` (scene pictures straight from the disc).
 

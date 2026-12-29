@@ -7,8 +7,6 @@ use super::{bclr, bset, Native};
 use crate::cpu::Regs;
 use crate::hw::Machine;
 
-const VDP_CTRL: u32 = 0xC00004;
-const VDP_DATA: u32 = 0xC00000;
 const GA_FLAG_MAIN: u32 = 0xA1200E;
 const GA_CMD: u32 = 0xA12010;
 const GA_PAD1_TYPE: u32 = 0xA12012;
@@ -207,7 +205,7 @@ pub fn reg06_bit3_set(m: &mut Machine, r: &mut Regs) {
 fn reg06_bit3_set_own(m: &mut Machine, _r: &mut Regs) {
     bset(m, VDP_SHADOW_REG0C + 1, 3);
     let v = m.main_read16(VDP_SHADOW_REG0C);
-    m.main_write16(VDP_CTRL, v);
+    m.set_line_slides(v);
 }
 /// $FF13CE: clear bit 3 of the register word shadowed at $FFEF06.
 pub fn reg06_bit3_clear(m: &mut Machine, r: &mut Regs) {
@@ -219,7 +217,7 @@ pub fn reg06_bit3_clear(m: &mut Machine, r: &mut Regs) {
 fn reg06_bit3_clear_own(m: &mut Machine, _r: &mut Regs) {
     bclr(m, VDP_SHADOW_REG0C + 1, 3);
     let v = m.main_read16(VDP_SHADOW_REG0C);
-    m.main_write16(VDP_CTRL, v);
+    m.set_line_slides(v);
 }
 
 /// $FF1506: write the initial VDP register set from the table at $FF1584, then seed the shadows.
@@ -230,16 +228,16 @@ pub fn vdp_init(m: &mut Machine, r: &mut Regs) {
 }
 
 fn vdp_init_own(m: &mut Machine, r: &mut Regs) {
-    r.a[0] = 0xFF_1584;
-    r.d[0] = 0x0E;
-    loop {
-        let v = m.main_read16(r.a[0]);
-        r.a[0] += 2;
-        m.main_write16(VDP_CTRL, v);
-        if !r.dbf(0) {
-            break;
-        }
-    }
+    // the original sends the chip 15 settings from the table at $FF1584; this is what they say
+    m.spend(30);
+    m.stage.line_calls = false;
+    m.stage.shown = false;
+    m.stage.frame_calls = false;
+    m.stage.shape = crate::stage::Shape::Big;
+    m.stage.back_map = crate::stage::BACK_MAP;
+    m.stage.line_slides = false;
+    m.stage.line_gap = 0x3F;
+    r.d[0] = 0xFFFF;
     r.a[0] = 0xFF_1584;
     r.a[1] = VDP_SHADOW;
     for _ in 0..5 {
@@ -258,8 +256,8 @@ pub fn vsram_clear(m: &mut Machine, r: &mut Regs) {
 }
 
 fn vsram_clear_own(m: &mut Machine, _r: &mut Regs) {
-    m.main_write32(VDP_CTRL, 0x4000_0010);
-    m.main_write32(VDP_DATA, 0);
+    m.spend(2);
+    m.put_lifts(0);
 }
 
 /// $FF1660: clear CRAM.
@@ -270,17 +268,12 @@ pub fn cram_clear(m: &mut Machine, r: &mut Regs) {
 }
 
 fn cram_clear_own(m: &mut Machine, r: &mut Regs) {
-    r.a[4] = VDP_CTRL;
-    m.main_write16(VDP_CTRL, 0x8F02);
-    m.main_write32(VDP_CTRL, 0xC000_0000);
-    r.dw(0, 0x3F);
-    r.d[1] = 0;
-    loop {
-        m.main_write16(VDP_DATA, 0);
-        if !r.dbf(0) {
-            break;
-        }
+    m.spend(3);
+    for i in 0..64 {
+        m.put_colour(i, 0);
     }
+    r.dw(0, 0xFFFF);
+    r.d[1] = 0;
 }
 
 /// $FF1744: rewrite mode register 2 from its shadow.
@@ -292,7 +285,7 @@ pub fn vdp_apply_mode2(m: &mut Machine, r: &mut Regs) {
 
 fn vdp_apply_mode2_own(m: &mut Machine, _r: &mut Regs) {
     let v = m.main_read16(VDP_MODE2);
-    m.main_write16(VDP_CTRL, v);
+    m.set_shown(v);
 }
 
 /// $FF1720: display on.
@@ -315,73 +308,52 @@ pub fn display_off(m: &mut Machine, r: &mut Regs) {
 }
 
 fn display_off_own(m: &mut Machine, r: &mut Regs) {
-    m.main_write32(VDP_CTRL, 0xC000_0000);
-    m.main_write16(VDP_DATA, 0);
+    m.spend(2);
+    m.put_colour(0, 0);
     bclr(m, VDP_MODE2 + 1, 6);
     vdp_apply_mode2(m, r);
 }
 
-/// $FF16D2: DMA fill of VRAM. D5 = destination command, D7.w = length - 1.
-fn dma_fill(m: &mut Machine, r: &mut Regs) {
+/// $FF16D2: clears a piece of the art, or what `clear` does, and waits for as long as the chip took.
+fn clear_and_wait(m: &mut Machine, r: &mut Regs, clear: impl FnOnce(&mut Machine)) {
     r.d[6] = 0;
-    r.a[4] = VDP_CTRL;
-    m.main_write16(VDP_CTRL, 0x8F01);
-    let mut d4 = m.main_read16(VDP_MODE2);
-    d4 |= 0x10;
-    m.main_write16(VDP_CTRL, d4);
-    // $9400 | hi(len), $9300 | lo(len)
-    let len = r.d[7] as u16;
-    let d4l: u32 = ((0x0094_0000u32 | len as u32) << 8) & 0xFFFF_0000;
-    let d4l = d4l | 0x9300 | (len & 0xFF) as u32;
-    r.d[4] = d4l;
-    m.main_write32(VDP_CTRL, d4l);
-    m.main_write16(VDP_CTRL, 0x9780);
-    r.d[5] |= 0x4000_0080;
-    m.main_write32(VDP_CTRL, r.d[5]);
-    m.main_write16(VDP_DATA, 0);
-    loop {
-        let s = m.main_read16(VDP_CTRL);
-        r.dw(4, s);
-        if s & 2 == 0 {
-            break;
-        }
-    }
+    m.spend(8);
+    clear(m);
+    m.wait_for_clear();
     let v = m.main_read16(VDP_MODE2);
-    m.main_write16(VDP_CTRL, v);
-    m.main_write16(VDP_CTRL, 0x8F02);
+    m.set_shown(v);
+    m.spend(1);
 }
 
 macro_rules! fill_fn {
-    ($(#[$doc:meta])* $name:ident, $cost:ident, $cmd:expr, $len:expr) => {
+    ($(#[$doc:meta])* $name:ident, $cost:ident, $clear:expr) => {
         $(#[$doc])*
         pub fn $name(m: &mut Machine, r: &mut Regs) {
             let caller = m.main_enter(stringify!($name), super::cycles::$cost);
-            r.d[5] = $cmd;
-            r.dw(7, $len);
-            dma_fill(m, r);
+            clear_and_wait(m, r, $clear);
             m.main_leave(stringify!($name), caller);
         }
     };
 }
 
 fill_fn!(/// $FF1680: clear $0000..$AFFF (patterns).
-    vram_clear_patterns_small, VRAM_CLEAR_PATTERNS_SMALL, 0x4000_0000, 0xAFFF);
+    vram_clear_patterns_small, VRAM_CLEAR_PATTERNS_SMALL, |m| m.clear_art(0x0000, 0xB000));
 fill_fn!(/// $FF168C: clear plane B at $E000.
-    vram_clear_plane_e000_big, VRAM_CLEAR_PLANE_E000_BIG, 0x6000_0003, 0x1FFF);
+    vram_clear_plane_e000_big, VRAM_CLEAR_PLANE_E000_BIG, |m| m.clear_art(0xE000, 0x2000));
 fill_fn!(/// $FF1698: clear plane A at $C000.
-    vram_clear_plane_c000_big, VRAM_CLEAR_PLANE_C000_BIG, 0x4000_0003, 0x1FFF);
+    vram_clear_plane_c000_big, VRAM_CLEAR_PLANE_C000_BIG, |m| m.clear_art(0xC000, 0x2000));
 fill_fn!(/// $FF16A4: clear $0000..$BFFF (patterns).
-    vram_clear_patterns, VRAM_CLEAR_PATTERNS, 0x4000_0000, 0xBFFF);
+    vram_clear_patterns, VRAM_CLEAR_PATTERNS, |m| m.clear_art(0x0000, 0xC000));
 fill_fn!(/// $FF16B0: clear $0000..$1FDF.
-    vram_clear_low, VRAM_CLEAR_LOW, 0x4000_0000, 0x1FDF);
+    vram_clear_low, VRAM_CLEAR_LOW, |m| m.clear_art(0x0000, 0x1FE0));
 fill_fn!(/// $FF16BC: clear plane B at $E000 (32-wide).
-    vram_clear_plane_e000, VRAM_CLEAR_PLANE_E000, 0x6000_0003, 0x0FFF);
+    vram_clear_plane_e000, VRAM_CLEAR_PLANE_E000, |m| m.clear_art(0xE000, 0x1000));
 fill_fn!(/// $FF16C8: clear plane A at $C000 (32-wide).
-    vram_clear_plane_c000, VRAM_CLEAR_PLANE_C000, 0x4000_0003, 0x0FFF);
-fill_fn!(/// $FF1610: clear the sprite table at $F800.
-    vram_clear_sat_f800, VRAM_CLEAR_SAT_F800, 0x7800_0003, 0x01FF);
-fill_fn!(/// $FF1638: clear the sprite table at $B800.
-    vram_clear_sat_b800, VRAM_CLEAR_SAT_B800, 0x7800_0002, 0x01FF);
+    vram_clear_plane_c000, VRAM_CLEAR_PLANE_C000, |m| m.clear_art(0xC000, 0x1000));
+fill_fn!(/// $FF1610: clear the layers' slides at $F800.
+    vram_clear_sat_f800, VRAM_CLEAR_SAT_F800, |m| m.clear_slides());
+fill_fn!(/// $FF1638: clear the boot screens' slides at $B800.
+    vram_clear_sat_b800, VRAM_CLEAR_SAT_B800, |m| m.clear_slides());
 
 /// $FF161E: first sprite entry at $FE00 zeroed, with its buffer.
 pub fn sat_first_clear_fe00(m: &mut Machine, r: &mut Regs) {
@@ -392,8 +364,8 @@ pub fn sat_first_clear_fe00(m: &mut Machine, r: &mut Regs) {
 
 fn sat_first_clear_fe00_own(m: &mut Machine, _r: &mut Regs) {
     m.main_write32(0xFFFF_ED00, 0);
-    m.main_write32(VDP_CTRL, 0x7E00_0003);
-    m.main_write32(VDP_DATA, 0);
+    m.spend(2);
+    m.clear_first_sprite();
 }
 /// $FF1646: first sprite entry at $BE00 zeroed, with its buffer.
 pub fn sat_first_clear_be00(m: &mut Machine, r: &mut Regs) {
@@ -404,8 +376,8 @@ pub fn sat_first_clear_be00(m: &mut Machine, r: &mut Regs) {
 
 fn sat_first_clear_be00_own(m: &mut Machine, _r: &mut Regs) {
     m.main_write32(0xFFFF_ED00, 0);
-    m.main_write32(VDP_CTRL, 0x7E00_0002);
-    m.main_write32(VDP_DATA, 0);
+    m.spend(2);
+    m.clear_first_sprite();
 }
 
 /// $FF18E4: queue a transfer (D6 command, A5 source, A6 destination, D7 length) in the 16-entry

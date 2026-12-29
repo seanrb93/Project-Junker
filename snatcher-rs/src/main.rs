@@ -1487,6 +1487,16 @@ impl EmuHost {
 }
 
 impl Host for EmuHost {
+    fn gpu(&self) -> bool {
+        std::env::var("SNATCHER_GPU").as_deref() != Ok("0")
+    }
+
+    fn drawn_by(&mut self, who: Result<String, String>) {
+        if let Some((_, _, f)) = &mut self.stats {
+            let _ = std::io::Write::write_fmt(f, format_args!("drawn by {}\n", who.unwrap_or_else(|e| format!("the processor: {e}"))));
+        }
+    }
+
     fn frame(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
         if let Some((start, n, log)) = self.stats.as_mut() {
             *n += 1;

@@ -18,7 +18,7 @@
 //!   window above the text shows screen x 32..223, y 8..135.
 
 use crate::disc::Disc;
-use crate::hw::vdp_render::cram_rgb;
+use crate::stage::rgb;
 
 const BASE: usize = 0x28000;
 
@@ -226,7 +226,7 @@ pub fn build(file: &[u8], s: &Scene) -> Option<(Vec<u8>, [u16; 64], bool, bool)>
     Some((vram, cram, a, b))
 }
 
-/// The objects' first frames as a VDP sprite list: (x, y, size, attributes), screen coordinates, first = on top.
+/// The objects' first frames as a sprite list: (x, y, size, attributes), screen coordinates, first = on top.
 pub fn sprites(file: &[u8], s: &Scene, hidden: bool) -> Vec<(i32, i32, u8, u16)> {
     let mut objs: Vec<&Obj> = s.objects.iter().collect();
     objs.sort_by_key(|o| o.slot); // $ED28 walks the slots at $7A00 upwards
@@ -281,7 +281,7 @@ fn tile_px(vram: &[u8], e: u16, mut tx: usize, mut ty: usize) -> u8 {
     if c == 0 { 0 } else { ((e >> 13) & 3) as u8 * 16 + c }
 }
 
-/// Colour indexes (palette line * 16 + colour, 0 = nothing drawn) of the chosen layers, 256x256, with the VDP's
+/// Colour indexes (palette line * 16 + colour, 0 = nothing drawn) of the chosen layers, 256x256, with the console's
 /// priority order (B low, A low, sprites low, B high, A high, sprites high).
 fn indexes(vram: &[u8], plane_a: bool, plane_b: bool, spr: &[(i32, i32, u8, u16)], layer: Layer) -> Vec<u8> {
     let tile = |e: u16, tx: usize, ty: usize| tile_px(vram, e, tx, ty);
@@ -337,10 +337,10 @@ fn indexes(vram: &[u8], plane_a: bool, plane_b: bool, spr: &[(i32, i32, u8, u16)
     out
 }
 
-/// Planes B then A, 256x256, with the VDP's priority order (B low, A low, sprites low, B high, A high, sprites
+/// Planes B then A, 256x256, with the console's priority order (B low, A low, sprites low, B high, A high, sprites
 /// high); colour 0 is transparent.
 pub fn render(vram: &[u8], cram: &[u16; 64], plane_a: bool, plane_b: bool, spr: &[(i32, i32, u8, u16)]) -> Vec<u32> {
-    indexes(vram, plane_a, plane_b, spr, Layer::All).into_iter().map(|c| cram_rgb(cram[c as usize], 0)).collect()
+    indexes(vram, plane_a, plane_b, spr, Layer::All).into_iter().map(|c| rgb(cram[c as usize])).collect()
 }
 
 /// `render` of one layer, or all, over transparency: 256x256, 0xAARRGGBB, alpha 0 where nothing is drawn (where
@@ -348,7 +348,7 @@ pub fn render(vram: &[u8], cram: &[u16; 64], plane_a: bool, plane_b: bool, spr: 
 pub fn render_layer(vram: &[u8], cram: &[u16; 64], plane_a: bool, plane_b: bool, spr: &[(i32, i32, u8, u16)], layer: Layer) -> Vec<u32> {
     indexes(vram, plane_a, plane_b, spr, layer)
         .into_iter()
-        .map(|c| if c == 0 { 0 } else { 0xFF00_0000 | cram_rgb(cram[c as usize], 0) })
+        .map(|c| if c == 0 { 0 } else { 0xFF00_0000 | rgb(cram[c as usize]) })
         .collect()
 }
 
@@ -361,7 +361,7 @@ pub fn plane_rgba(vram: &[u8], cram: &[u16; 64], map: usize, w: usize, h: usize)
         for x in 0..w * 8 {
             let c = tile_px(vram, be16(vram, map + ((y / 8) * w + x / 8) * 2), x % 8, y % 8);
             if c != 0 {
-                out[y * w * 8 + x] = 0xFF00_0000 | cram_rgb(cram[c as usize], 0);
+                out[y * w * 8 + x] = 0xFF00_0000 | rgb(cram[c as usize]);
             }
         }
     }
