@@ -8,6 +8,7 @@
 //! mid-screen effects are timed against each other.
 
 use crate::hw::{Machine, WordOwner};
+use crate::pce_sprites::Swap;
 
 pub const W: usize = 256;
 pub const H: usize = 224;
@@ -307,8 +308,28 @@ impl Picture {
                 art[*i as usize * 256..][..256].copy_from_slice(d);
             }
             let sprites = &self.sprites.iter().rfind(|s| s.0 <= y).expect("the first line has some").1;
-            paint(art, *shape, *back_map, sprites, l, y, &mut out[y * W..(y + 1) * W]);
+            paint(art, *shape, *back_map, sprites, l, y, &mut out[y * W..(y + 1) * W], None);
         }
+    }
+
+    /// Every pixel's colour number, or `art::SPRITE` where a sprite is, and the picture itself with what `find` gives drawn in
+    /// place of the game's own. Brings `art` up to date as it goes. True if there was anything to put in place.
+    pub fn numbers(&self, art: &mut [u8], out: &mut [u8], painted: &mut [u32], mut find: impl FnMut(&Sprites, &[u8], &[(Line, Shape, usize)]) -> Vec<Swap>) -> bool {
+        let mut changes = self.art.iter().peekable();
+        let (mut swaps, mut any) = (Vec::new(), false);
+        for (y, (l, shape, back_map)) in self.lines.iter().enumerate() {
+            while let Some((_, i, d)) = changes.next_if(|c| c.0 <= y) {
+                art[*i as usize * 256..][..256].copy_from_slice(d);
+            }
+            let (from, sprites) = self.sprites.iter().rfind(|s| s.0 <= y).expect("the first line has some");
+            if *from == y {
+                swaps = find(sprites, art, &self.lines);
+                any |= !swaps.is_empty();
+            }
+            let rows = y * W..(y + 1) * W;
+            paint(art, *shape, *back_map, sprites, l, y, &mut painted[rows.clone()], Some((&mut out[rows], &swaps)));
+        }
+        any
     }
 
     /// Brings `art` up to date without drawing.
@@ -336,10 +357,13 @@ fn tile(art: &[u8], attr: usize, mut x: usize, mut y: usize, number: usize) -> u
     if c == 0 { 0 } else { ((attr >> 9) & 0x30) as u8 | c }
 }
 
-/// Draws one line.
-fn paint(art: &[u8], shape: Shape, back_map: usize, sprites: &Sprites, l: &Line, y: usize, out: &mut [u32]) {
+/// Draws one line, and if asked says which colour each pixel is, and puts other pictures in place of some sprites.
+fn paint(art: &[u8], shape: Shape, back_map: usize, sprites: &Sprites, l: &Line, y: usize, out: &mut [u32], more: Option<(&mut [u8], &[Swap])>) {
     if !l.shown {
         out[..W].fill(l.colours[0]);
+        if let Some((n, _)) = more {
+            n.fill(0);
+        }
         return;
     }
     // each pixel's colour, by layer: behind and in front
@@ -356,10 +380,22 @@ fn paint(art: &[u8], shape: Shape, back_map: usize, sprites: &Sprites, l: &Line,
     // sprites: at most 16 on a line and 256 pixels across, the first in the list on top
     let (mut i, mut on_line, mut dots, mut seen) = (0, 0, 0, false);
     let mut taken = [false; W];
-    for _ in 0..64 {
+    let swaps: &[Swap] = more.as_ref().map_or(&[], |m| m.1);
+    let mut other = [0u32; W];
+    for place in 0..64 {
         let s = &sprites[i * 8..i * 8 + 8];
         let (top, size, attr, left) = (word(s, 0) & 0x3FF, word(s, 2), word(s, 4), word(s, 6) & 0x1FF);
         let (cw, ch) = ((size >> 10 & 3) + 1, (size >> 8 & 3) + 1);
+        let swap = swaps.iter().find(|s| (s.first..s.first + s.count).contains(&place));
+        if let Some(s) = swap.filter(|s| place == s.first) {
+            for x in 0..W {
+                if let (false, Some(c)) = (taken[x], s.pixel(x, y)) {
+                    (taken[x], other[x]) = (true, c);
+                    px[if s.front { 5 } else { 2 }][x] = crate::art::SPRITE;
+                }
+            }
+        }
+        // what's put in place of a sprite counts as it does, as to how many a line can have
         if y + 128 >= top && y + 128 < top + ch * 8 {
             on_line += 1;
             if on_line > 16 {
@@ -379,7 +415,7 @@ fn paint(art: &[u8], shape: Shape, back_map: usize, sprites: &Sprites, l: &Line,
                     }
                     dots += 1;
                     let x = (left + cx).wrapping_sub(128);
-                    if x >= W || taken[x] {
+                    if x >= W || taken[x] || swap.is_some() {
                         continue;
                     }
                     let col = if attr & 0x800 != 0 { cw - 1 - cx / 8 } else { cx / 8 };
@@ -397,7 +433,13 @@ fn paint(art: &[u8], shape: Shape, back_map: usize, sprites: &Sprites, l: &Line,
         }
     }
     for x in 0..W {
-        out[x] = l.colours[px.iter().rev().map(|p| p[x]).find(|&c| c != 0).unwrap_or(0) as usize];
+        let c = px.iter().rev().map(|p| p[x]).find(|&c| c != 0).unwrap_or(0);
+        out[x] = if c == crate::art::SPRITE { other[x] } else { l.colours[c as usize] };
+    }
+    if let Some((n, _)) = more {
+        for x in 0..W {
+            n[x] = px.iter().enumerate().rev().find(|(_, p)| p[x] != 0).map_or(0, |(i, p)| if i % 3 == 2 { crate::art::SPRITE } else { p[x] });
+        }
     }
 }
 

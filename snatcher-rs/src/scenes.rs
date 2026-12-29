@@ -86,6 +86,9 @@ pub fn unpack_block(file: &[u8], off: usize) -> Option<Vec<u8>> {
 
 /// Offsets (in the file) of every record of the scene table at header long +4.
 pub fn scene_table(file: &[u8]) -> Vec<usize> {
+    if file.len() < 8 {
+        return Vec::new();
+    }
     let t = (be32(file, 4) as usize).wrapping_sub(BASE);
     if t >= file.len() {
         return Vec::new();
@@ -150,8 +153,8 @@ fn parse_obj(file: &[u8], e: usize) -> Option<Obj> {
         if c != 0xA1 && c != 0xA7 {
             break;
         }
-        o.pal = file[script + 1];
-        c = file[script + 4];
+        o.pal = *file.get(script + 1)?;
+        c = *file.get(script + 4)?;
     }
     Some(o)
 }
@@ -205,25 +208,41 @@ pub fn build(file: &[u8], s: &Scene) -> Option<(Vec<u8>, [u16; 64], bool, bool)>
         a |= d == 0xE000;
         b |= d == 0xC000;
     }
+    Some((vram, colours(file, s, false), a, b))
+}
+
+/// The colours a scene settles on: the main ones, or those used below line $88.
+pub fn colours(file: &[u8], s: &Scene, lower: bool) -> [u16; 64] {
     let mut cram = [0u16; 64];
     for ps in &s.palettes {
-        if ps.offset & 0x80 != 0 || ps.entries.is_empty() {
-            continue; // second buffer: the colours used below line $88
+        if (ps.offset & 0x80 != 0) != lower || ps.entries.is_empty() {
+            continue;
         }
         // the colours a picture settles on: the last entry of a one-shot sequence, else the first (fade target,
         // or the start of a cycle)
-        let e = if ps.kind == 1 { *ps.entries.last()? } else { ps.entries[0] };
+        let e = if ps.kind == 1 { ps.entries[ps.entries.len() - 1] } else { ps.entries[0] };
         if matches!(ps.kind, 3 | 5 | 10) {
             continue; // fades out
         }
         for i in 0..ps.count {
-            let c = ps.offset as usize / 2 + i;
+            let c = (ps.offset & 0x7F) as usize / 2 + i;
             if c < 64 && e + 2 * i + 2 <= file.len() {
                 cram[c] = be16(file, e + 2 * i);
             }
         }
     }
-    Some((vram, cram, a, b))
+    cram
+}
+
+/// Frame `k` of an object's table: each of its sprites' top, left, size and attributes.
+pub fn frame(file: &[u8], table: usize, k: usize) -> Option<Vec<(i32, i32, u16, u16)>> {
+    let word = |at: usize| file.get(at..at + 2).map(|w| be16(w, 0));
+    let at = table.checked_add_signed(word(table + k * 2)? as i16 as isize)?;
+    let count = word(at)? as usize + 1;
+    if count > 64 {
+        return None;
+    }
+    (0..count).map(|i| at + 2 + i * 8).map(|e| Some((word(e)? as i16 as i32, word(e + 6)? as i16 as i32, word(e + 2)?, word(e + 4)?))).collect()
 }
 
 /// The objects' first frames as a sprite list: (x, y, size, attributes), screen coordinates, first = on top.
@@ -378,6 +397,21 @@ pub fn layers(file: &[u8], n: usize, hidden: bool) -> Option<[Vec<u32>; 5]> {
     Some([Layer::PlaneB, Layer::PlaneA, Layer::Sprites, Layer::Front, Layer::All].map(|l| render_layer(&vram, &cram, a, b, &spr, l)))
 }
 
+/// Scene `n`'s background, its planes without sprites: every pixel of `WINDOW`'s colour number, and the colours.
+pub fn background(file: &[u8], n: usize) -> Option<(Vec<u8>, [u32; 64])> {
+    let s = parse_scene(file, *scene_table(file).get(n)?)?;
+    let (vram, cram, a, b) = build(file, &s)?;
+    let (x, y, w, h) = WINDOW;
+    let all = indexes(&vram, a, b, &[], Layer::All);
+    Some(((y..y + h).flat_map(|y| all[y * 256 + x..y * 256 + x + w].iter().copied()).collect(), cram.map(rgb)))
+}
+
+/// Scene `n`'s front or back plane alone, whole: the colour number of every pixel, 256x256.
+pub fn plane(file: &[u8], n: usize, front: bool) -> Option<Vec<u8>> {
+    let (vram, _, a, b) = build(file, &parse_scene(file, *scene_table(file).get(n)?)?)?;
+    Some(indexes(&vram, a, b, &[], if front { Layer::PlaneA } else { Layer::PlaneB }))
+}
+
 /// The window above the text, in the planes: x, y, width, height.
 pub const WINDOW: (usize, usize, usize, usize) = (32, 8, 192, 128);
 
@@ -395,6 +429,11 @@ pub fn picture(disc: &Disc, file: &str, n: usize) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_cut_short_has_no_scenes() {
+        assert!((0..12).all(|n| scene_table(&vec![0; n]).is_empty()));
+    }
 
     #[test]
     fn unpacks_literals_runs_and_matches() {

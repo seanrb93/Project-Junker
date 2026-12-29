@@ -4,6 +4,8 @@
 //! others and be heard later and later, since a sample only goes out when all four have one for it.
 
 use super::cd::DriveMode;
+use crate::game::main_sound;
+use crate::pce_music::{self, PceMusic};
 use super::{LINE_MCLK, MASTER_CLOCK, Machine, SUB_CLOCK};
 
 pub const OUTPUT_RATE: u32 = 44100;
@@ -12,6 +14,8 @@ const FM_MCLK: u64 = 144 * 7;
 const PSG_MCLK: u64 = 16 * 15;
 /// sub clocks per PCM sample
 const PCM_SUB: u64 = 384;
+/// master clocks per sample of the PC Engine's sound chip, whose clock is a fifteenth of this console's
+const PCE_MCLK: u64 = 15 * pce_music::DIV;
 
 const LOWPASS: f32 = 0.782;
 
@@ -132,6 +136,16 @@ pub struct Audio {
     pub out: Vec<(i16, i16)>,
     /// the host throws the sound away (fast-forward, quick load): the chips run on, but nothing is converted or mixed
     pub discard: bool,
+    /// the PC Engine version's music, if the player has its disc, and whether it's wanted
+    pub pce: Option<Box<PceMusic>>,
+    pub pce_on: bool,
+    /// the song the game is playing, as the PC Engine version numbers it, if that has it too
+    pub pce_song: Option<u8>,
+    /// the one `pce` is playing
+    pce_now: Option<u8>,
+    pce_acc: u64,
+    pce_rate: Rate,
+    pce_buf: Vec<(i32, i32)>,
     lp: (f32, f32),
     fm_acc: u64,
     psg_acc: u64,
@@ -156,12 +170,69 @@ impl Audio {
 }
 
 impl Machine {
+    /// The game starts a song. The PC Engine's starts too if it's wanted, or can later, while this one plays.
+    pub fn song_started(&mut self, id: u8) {
+        self.audio.pce_song = pce_music::same_song(id);
+        self.audio.pce_now = None;
+    }
+
+    /// Plays the PC Engine version's song instead of the game's own, which goes on unheard so that nothing else changes.
+    /// How loud it is now, if it is.
+    fn pce_level(&mut self) -> Option<f32> {
+        let playing = (0..8).any(|i| self.main_ram[main_sound::CHANNELS as usize - 0xFF0000 + i * 0x80] != 0);
+        let a = &mut self.audio;
+        // not one that has ended: the setting can change afterwards
+        if !playing && a.pce_now != a.pce_song {
+            a.pce_song = None;
+        }
+        let wanted = a.pce_song.filter(|_| a.pce_on);
+        if let (Some(p), true) = (&mut a.pce, a.pce_now != wanted) {
+            match wanted {
+                Some(song) => p.play(song),
+                None => p.stop(),
+            }
+            a.pce_now = wanted;
+        }
+        self.ym.unheard = 0;
+        self.pcm.no_drums = false;
+        if self.audio.pce.is_none() || wanted.is_none() {
+            return None;
+        }
+        // sound effects borrow the last two FM channels
+        self.ym.unheard = 0x3F;
+        for (record, channel) in [(8, 4), (9, 5)] {
+            if self.main_ram[main_sound::CHANNELS as usize - 0xFF0000 + record * 0x80] != 0 {
+                self.ym.unheard &= !(1 << channel);
+            }
+        }
+        self.pcm.no_drums = true;
+        // the game's two volumes, in the FM chip's steps of 0.75 dB for a voice at a usual level
+        let volume = |at: usize| (self.main_ram[at] >> 1) as f32 / 127.0;
+        let v = volume(0x7F5E) * volume(0x7F5F);
+        // the two versions' songs come out about as loud as each other as they are
+        Some(10f32.powf((v - 1.0) * 100.0 * 0.75 / 20.0))
+    }
+
     /// Runs the sound chips for one video line and mixes what is ready.
     pub fn audio_line(&mut self) {
         if !self.audio.enabled {
             return;
         }
+        let level = self.pce_level();
         let a = &mut self.audio;
+        if let Some(p) = a.pce.as_mut() {
+            a.pce_acc += LINE_MCLK;
+            while a.pce_acc >= PCE_MCLK {
+                a.pce_acc -= PCE_MCLK;
+                let s = level.map_or((0, 0), |v| {
+                    let (l, r) = p.step();
+                    ((l as f32 * v) as i32, (r as f32 * v) as i32)
+                });
+                if !a.discard {
+                    a.pce_rate.push(MASTER_CLOCK, PCE_MCLK, false, s, &mut a.pce_buf);
+                }
+            }
+        }
         a.fm_acc += LINE_MCLK;
         while a.fm_acc >= FM_MCLK {
             a.fm_acc -= FM_MCLK;
@@ -203,17 +274,20 @@ impl Machine {
         }
         if a.discard {
             // started again afterwards from nothing, all four together, so they stay in step
-            for r in [&mut a.fm_rate, &mut a.psg_rate, &mut a.pcm_rate] {
+            for r in [&mut a.fm_rate, &mut a.psg_rate, &mut a.pcm_rate, &mut a.pce_rate] {
                 r.hist.clear();
                 r.next = 0;
             }
-            for b in [&mut a.fm_buf, &mut a.psg_buf, &mut a.pcm_buf, &mut a.cd_buf] {
+            for b in [&mut a.fm_buf, &mut a.psg_buf, &mut a.pcm_buf, &mut a.cd_buf, &mut a.pce_buf] {
                 b.clear();
             }
             return;
         }
         // mix what all four have
-        let n = a.fm_buf.len().min(a.psg_buf.len()).min(a.pcm_buf.len()).min(a.cd_buf.len());
+        let mut n = a.fm_buf.len().min(a.psg_buf.len()).min(a.pcm_buf.len()).min(a.cd_buf.len());
+        if a.pce.is_some() {
+            n = n.min(a.pce_buf.len());
+        }
         for i in 0..n {
             // the main unit's sound chips go through an output filter: one pole, about 10.7 kHz, measured on the reference
             let (gl, gr) = ((a.fm_buf[i].0 + a.psg_buf[i].0) as f32, (a.fm_buf[i].1 + a.psg_buf[i].1) as f32);
@@ -221,6 +295,8 @@ impl Machine {
             a.lp.1 += LOWPASS * (gr - a.lp.1);
             let m = a.mix;
             let (gl, gr) = if m.output_filter { a.lp } else { (gl, gr) };
+            let (pl, pr) = a.pce_buf.get(i).copied().unwrap_or_default();
+            let (gl, gr) = (gl + pl as f32, gr + pr as f32);
             let mut l = (gl * m.fm_psg + a.pcm_buf[i].0 as f32 * m.pcm + a.cd_buf[i].0 as f32 * m.cd) * m.master;
             let mut r = (gr * m.fm_psg + a.pcm_buf[i].1 as f32 * m.pcm + a.cd_buf[i].1 as f32 * m.cd) * m.master;
             if m.mono {
@@ -233,6 +309,7 @@ impl Machine {
         a.psg_buf.drain(..n);
         a.pcm_buf.drain(..n);
         a.cd_buf.drain(..n);
+        a.pce_buf.drain(..n.min(a.pce_buf.len()));
     }
 }
 
@@ -314,5 +391,27 @@ mod tests {
             assert!((SPAN - 1..=SPAN + 1).contains(&delay), "{} Hz: {} for {}", clock / div, total, expected);
             assert!(r.hist.len() <= 250, "{} Hz keeps {} samples", clock / div, r.hist.len());
         }
+    }
+
+    #[test]
+    fn only_a_song_the_pc_engine_has_is_replaced() {
+        let mut m = Machine::new(None);
+        m.audio.pce_on = true;
+        m.main_ram[0x7A00] = 0x58;
+        m.song_started(0x58);
+        assert_eq!(m.audio.pce_song, Some(0x8C));
+        // without the disc the game's own is heard
+        assert_eq!((m.pce_level(), m.ym.unheard), (None, 0));
+        m.song_started(0x5A);
+        assert_eq!(m.audio.pce_song, None);
+        // one that ended before it was wanted isn't started late
+        m.audio.pce_on = false;
+        m.song_started(0x73);
+        m.main_ram[0x7A00] = 0;
+        m.pce_level();
+        assert_eq!(m.audio.pce_song, None);
+        m.song_started(0x58);
+        m.power_on();
+        assert_eq!(m.audio.pce_song, None);
     }
 }

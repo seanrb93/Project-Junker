@@ -229,12 +229,17 @@ impl ChdImage {
 impl Disc {
     /// The disc from a `.cue` (with its `.bin`) or a `.chd`.
     pub fn open(path: &Path) -> io::Result<Disc> {
+        let mut d = Disc::open_tracks(path)?;
+        d.parse_iso()?;
+        Ok(d)
+    }
+
+    /// Any CD's tracks, whether or not it has files as a computer's does.
+    pub fn open_tracks(path: &Path) -> io::Result<Disc> {
         if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("chd")) {
             let (image, tracks) = ChdImage::open(path)?;
             let total_sectors = image.total_sectors();
-            let mut d = Disc { data: Source::Chd(Mutex::new(image)), tracks, total_sectors, files: HashMap::new() };
-            d.parse_iso()?;
-            return Ok(d);
+            return Ok(Disc { data: Source::Chd(Mutex::new(image)), tracks, total_sectors, files: HashMap::new() });
         }
         let cue = path;
         let text = fs::read_to_string(cue)?;
@@ -278,9 +283,7 @@ impl Disc {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "cue has no FILE"));
         }
         let total_sectors = sectors(&bins);
-        let mut d = Disc { data: Source::Bin(bins), tracks, total_sectors, files: HashMap::new() };
-        d.parse_iso()?;
-        Ok(d)
+        Ok(Disc { data: Source::Bin(bins), tracks, total_sectors, files: HashMap::new() })
     }
 
     /// 2048-byte user data of a MODE1 sector in the data track.
