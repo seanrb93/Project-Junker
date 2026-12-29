@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::art::Art;
+use crate::art::{Art, OUTSIDE};
 use crate::disc::{self, Disc};
 use crate::pce_music::PceMusic;
 use crate::pce_sprites::Frame;
@@ -69,6 +69,10 @@ const PAIRS: &[(&str, &[(u8, u8, u8)])] = &[
 /// they are.
 const OWN: [(&str, u8); 2] = [("H04", 3), ("Q8", 16)];
 
+/// The title screen, in the front plane: the game's file and scene, then the PC Engine's file and scene, and where in its
+/// planes the screen is.
+const TITLE: (&str, usize, usize, usize, (usize, usize)) = ("D2", 0, 4, 0, (256, 8));
+
 /// The advertisement behind the Junker building, which moves apart from the street in front: the game's file (H08 has
 /// the same view), where it is
 /// in the back plane, and its colours, which the program sets and not the scene.
@@ -107,7 +111,7 @@ pub fn backgrounds(game: &Disc, pce: &Disc) -> Vec<Arc<Art>> {
         let Some(own) = game.read_file(&format!("DATA_{name}.BIN")) else { continue };
         for &(n, file, scene) in *pairs {
             let theirs = files[file as usize].get_or_insert_with(|| File::read(pce, file as usize));
-            let Some(new) = theirs.as_ref().and_then(|f| f.picture(scene as usize)) else { continue };
+            let Some(new) = theirs.as_ref().and_then(|f| f.picture(scene as usize, WINDOW)) else { continue };
             let Some((numbers, colours)) = scenes::background(&own, n as usize) else { continue };
             add(numbers, colours, new);
         }
@@ -118,7 +122,51 @@ pub fn backgrounds(game: &Disc, pce: &Disc) -> Vec<Arc<Art>> {
             add(numbers, colours, same);
         }
     }
+    all.extend(title(game, pce).unwrap_or_default().into_iter().map(Arc::new));
     all
+}
+
+/// The title screen: its halves on their way to each other, and then the whole at each step of the shine it opens with,
+/// from where it comes to rest. Both versions move its eleven golds along a ramp of them, up to the brightest, back down
+/// and round to where they were.
+fn title(game: &Disc, pce: &Disc) -> Option<Vec<Art>> {
+    let (name, n, file, scene, (x, y)) = TITLE;
+    let own = game.read_file(&format!("DATA_{name}.BIN"))?;
+    let original = scenes::plane(&own, n, true)?[..256 * 224].to_vec();
+    let (_, colours) = scenes::background(&own, n)?;
+    let theirs = File::read(pce, file)?;
+    let (_, golds) = theirs.video(scene)?;
+    let golds: Vec<u32> = golds[1..12].iter().map(|&c| colour(c)).collect();
+    let new = theirs.picture(scene, (x, y, 256, 224))?;
+    let mut all = Vec::new();
+    for apart in [48, 16] {
+        // where on the whole picture a pixel is from, or none between the halves
+        let from = |i: usize| match i / 256 {
+            line if line < 112 - apart => Some(i + apart * 256),
+            line if line >= 112 + apart => Some(i - apart * 256),
+            _ => None,
+        };
+        let halves = (0..256 * 224).map(|i| from(i).map_or(OUTSIDE, |i| original[i])).collect();
+        all.push(Art::new(halves, colours, (0..256 * 224).map(|i| from(i).map_or(0, |i| new[i])).collect(), 256, 224)?);
+    }
+    // which gold each pixel is
+    let numbers: Vec<Option<usize>> = new.iter().map(|c| golds.iter().position(|g| g == c)).collect();
+    let rest = Art::new(original, colours, new.clone(), 256, 224)?;
+    all.extend((0..22).map(|step| {
+        let gold = |i: usize| match (i + step) % 22 {
+            up @ 0..=10 => up,
+            down => 20usize.saturating_sub(down),
+        };
+        let (mut game, mut pce) = (colours, golds.clone());
+        if (1..10).contains(&step) {
+            // on the way up, one of them is a little yellower
+            (game[6], pce[5]) = (0xFFAC00, colour(0x179));
+        }
+        let ramp = game;
+        (0..11).for_each(|i| game[i + 1] = ramp[gold(i) + 1]);
+        rest.step(game, new.iter().zip(&numbers).map(|(&c, n)| n.map_or(c, |i| pce[gold(i)])).collect())
+    }));
+    Some(all)
 }
 
 /// One of the PC Engine's colours, three bits each of green, red and blue, as 0xRRGGBB.
@@ -259,13 +307,12 @@ impl File {
         }
     }
 
-    /// Scene `n`'s background: the part of the screen that's the game's picture, `WINDOW` in size.
-    pub fn picture(&self, n: usize) -> Option<Vec<u32>> {
+    /// Part of scene `n`'s background: from the left, from the top, width and height. `WINDOW` is the game's picture.
+    pub fn picture(&self, n: usize, (left, top, w, h): (usize, usize, usize, usize)) -> Option<Vec<u32>> {
         let (video, colours) = self.video(n)?;
-        let (left, top, w, h) = WINDOW;
         let mut out = Vec::with_capacity(w * h);
-        for y in top as usize..top as usize + h {
-            for x in left as usize..left as usize + w {
+        for y in top..top + h {
+            for x in left..left + w {
                 let e = video[y / 8 * 64 + x / 8];
                 let tile = (e as usize & 0xFFF) * 16 + y % 8;
                 let (p, q) = (video.get(tile).copied().unwrap_or(0), video.get(tile + 8).copied().unwrap_or(0));
@@ -478,7 +525,7 @@ mod tests {
                 .collect();
             let mut f = file(data);
             f.data[1] = 0xC0;
-            f.picture(0);
+            f.picture(0, WINDOW);
         }
     }
 
