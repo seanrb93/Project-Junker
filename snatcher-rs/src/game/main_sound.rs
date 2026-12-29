@@ -13,7 +13,7 @@ const FLAGS2A: u32 = 0xFF7F2A;
 const BUSY2E: u32 = 0xFF7F2E;
 const FADE5E: u32 = 0xFF7F5E;
 const CH_SLOT: u32 = 0xFF7F2D;
-const CHANNELS: u32 = 0xFF7A00;
+pub const CHANNELS: u32 = 0xFF7A00;
 const QUEUE: u32 = 0xFF7F00;
 const QUEUE_IN: u32 = 0xFF7F20;
 const QUEUE_OUT: u32 = 0xFF7F21;
@@ -1672,6 +1672,7 @@ fn sound_command_own(m: &mut Machine, r: &mut Regs) {
 
 /// $FF51E4: stop everything.
 pub fn stop_all(m: &mut Machine, r: &mut Regs) {
+    m.audio.pce_song = None;
     fm_mute_active(m, r);
     r.d[5] = 0;
     r.dw(6, 9);
@@ -1704,6 +1705,7 @@ fn release_flags(m: &mut Machine, r: &mut Regs) {
 
 /// $FF523A: stop the music channels only.
 pub fn stop_music(m: &mut Machine, r: &mut Regs) {
+    m.audio.pce_song = None;
     fm_mute_active(m, r);
     r.d[5] = 0;
     r.dw(6, 5);
@@ -1728,6 +1730,7 @@ pub fn stop_music(m: &mut Machine, r: &mut Regs) {
 
 /// $FF52AC: reset the driver (command $F1).
 pub fn driver_reset(m: &mut Machine, r: &mut Regs) {
+    m.audio.pce_song = None;
     r.a[5] = 0xA11100;
     r.a[0] = CHANNELS;
     r.d[0] = 0;
@@ -1927,6 +1930,10 @@ fn sound_start(m: &mut Machine, r: &mut Regs) {
         if !r.dbf(1) {
             break;
         }
+    }
+    // not a read of the game's, which would take time
+    if m.main_ram[FLAGS2A as usize & 0xFFFF] & 0x20 == 0 {
+        m.song_started(lo(r, 0));
     }
 }
 

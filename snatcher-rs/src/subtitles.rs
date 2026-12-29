@@ -374,15 +374,17 @@ fn portraits(fill: &[usize]) -> Vec<(usize, usize)> {
 const RAISE: usize = 4;
 
 /// Moves the main picture (everything above the text area) up into the black border at the top, on the picture being
-/// shown. Only when that border and the gap under the picture are both black, so nothing is cut off or torn.
-pub fn raise_picture(frame: &mut [u32], w: usize, h: usize) {
+/// shown. Only when that border and the gap under the picture are both black, so nothing is cut off or torn. Gives how
+/// far it moved.
+pub fn raise_picture(frame: &mut [u32], w: usize, h: usize) -> usize {
     let end = BAND_TOP.min(h);
     let black = |rows: std::ops::Range<usize>| rows.into_iter().all(|y| frame[y * w..(y + 1) * w].iter().all(|&p| !lit(p)));
     if end < RAISE + 4 || !black(0..RAISE) || !black(end - RAISE..end) {
-        return;
+        return 0;
     }
     frame.copy_within(RAISE * w..end * w, 0);
     frame[(end - RAISE) * w..end * w].fill(0);
+    RAISE
 }
 
 /// Moves each portrait up into the black rows above it, on the picture being shown (packed, `w` x `h`). Only where those

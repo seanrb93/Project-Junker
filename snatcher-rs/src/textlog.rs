@@ -274,7 +274,7 @@ impl TextLog {
             for x in 0..VIEW_W {
                 canvas[y * VIEW_W + x] = if w > 0 && h > 0 {
                     let p = picture[(y * h / VIEW_H) * stride + x * w / VIEW_W];
-                    (p >> 3) & 0x001F_1F1F
+                    crate::art::dim(p, 3)
                 } else {
                     0
                 };

@@ -26,6 +26,9 @@ pub struct Pcm {
     /// stereo output, drained by the frontend
     pub out: Vec<(i16, i16)>,
     pub capture: bool,
+    /// channels playing the music's drums, a bit each, and whether those are left out of the sound
+    pub drums: u8,
+    pub no_drums: bool,
 }
 
 impl Default for Pcm {
@@ -36,7 +39,7 @@ impl Default for Pcm {
 
 impl Pcm {
     pub fn new() -> Pcm {
-        Pcm { ch: [Channel::default(); 8], ctrl: 0, onoff: 0xFF, ram: vec![0; 0x10000], out: Vec::new(), capture: false }
+        Pcm { ch: [Channel::default(); 8], ctrl: 0, onoff: 0xFF, ram: vec![0; 0x10000], out: Vec::new(), capture: false, drums: 0, no_drums: false }
     }
 
     fn window(&self, a: u32) -> usize {
@@ -77,7 +80,10 @@ impl Pcm {
                     3 => self.ch[c].fd = (self.ch[c].fd & 0x00FF) | ((v as u16) << 8),
                     4 => self.ch[c].ls = (self.ch[c].ls & 0xFF00) | v as u16,
                     5 => self.ch[c].ls = (self.ch[c].ls & 0x00FF) | ((v as u16) << 8),
-                    6 => self.ch[c].st = v,
+                    6 => {
+                        self.ch[c].st = v;
+                        self.drums &= !(1 << c);
+                    }
                     7 => self.ctrl = v,
                     8 => self.onoff = v,
                     _ => {}
@@ -111,6 +117,9 @@ impl Pcm {
                         continue;
                     }
                     c.addr = c.addr.wrapping_add(c.fd as u32) & 0x07FF_FFFF;
+                    if self.no_drums && self.drums >> i & 1 != 0 {
+                        continue;
+                    }
                     // sign-magnitude: bit 7 set = positive
                     let mag = (s & 0x7F) as i32;
                     let val = (if s & 0x80 != 0 { mag } else { -mag }) * c.env as i32;

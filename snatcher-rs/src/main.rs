@@ -9,11 +9,16 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use sdl3_sys::everything as sdl;
+use snatcher::art;
 use snatcher::disc::Disc;
 use snatcher::hw::Machine;
 use snatcher::picture;
 use snatcher::sched::{self, Host};
-use snatcher::settings::{ACTIONS, Action, Settings, TextSpeed};
+use snatcher::pce_music::PceMusic;
+use snatcher::pce_scenes::Sign;
+use snatcher::pce_sprites::{Moving, Swap};
+use snatcher::stage::{Line, Shape, Sprites};
+use snatcher::settings::{ACTIONS, Action, Settings, TextSpeed, Version};
 use snatcher::settings_screen::{PadStyle, Press, SettingsScreen};
 use snatcher::gl_present::{GlPresenter, Screen};
 use snatcher::no_disc::NoDisc;
@@ -51,6 +56,8 @@ const NAV_BACK: u32 = 32;
 #[derive(Default)]
 struct Video {
     pixels: Vec<u32>,
+    /// the background replaced in it
+    art: Option<art::Shown>,
     w: usize,
     h: usize,
 }
@@ -405,7 +412,20 @@ fn sleep_until(t: Instant) {
     }
 }
 
+/// What the player's PC Engine disc has for the game: its music, its backgrounds, a sign, and what moves.
+type PceParts = (PceMusic, Vec<Arc<art::Art>>, Option<Sign>, Moving);
+
 struct EmuHost {
+    /// the replacement backgrounds there are, and the one on show
+    arts: Vec<Arc<art::Art>>,
+    /// the PC Engine version's music and backgrounds, if its disc is there, once they're loaded
+    pce_loading: Option<std::sync::mpsc::Receiver<PceParts>>,
+    pce_arts: Vec<Arc<art::Art>>,
+    pce_sign: Option<Sign>,
+    pce_moving: Moving,
+    shown_art: Option<art::Shown>,
+    /// the colour number of every pixel of the frame, while there are any
+    numbers: Vec<u8>,
     shared: Arc<Shared>,
     proxy: EventLoopProxy<()>,
     save_path: PathBuf,
@@ -917,7 +937,10 @@ impl EmuHost {
 
     fn open_settings(&mut self) {
         self.settings = self.shared.settings.lock().unwrap().clone();
-        self.screen = Some(SettingsScreen::new());
+        let mut screen = SettingsScreen::new();
+        screen.art = !self.arts.is_empty();
+        screen.pce = !self.pce_arts.is_empty();
+        self.screen = Some(screen);
         self.shared.overlay_open.store(true, Ordering::Relaxed);
         self.nav_prev = u32::MAX;
     }
@@ -1104,6 +1127,10 @@ impl EmuHost {
         for y in 0..h {
             frame.extend_from_slice(&pixels[y * stride..y * stride + w]);
         }
+        if let Some(s) = &mut self.shown_art {
+            s.raised = 0;
+            s.art.mark(&self.numbers, s.up, &mut frame);
+        }
         if let Some(font) = &self.log.font {
             snatcher::save_screen::draw(&mut frame, w, h, font, &self.save_places);
         }
@@ -1118,7 +1145,10 @@ impl EmuHost {
             return frame;
         }
         if !self.blaster_out {
-            subtitles::raise_picture(&mut frame, w, h);
+            let raised = subtitles::raise_picture(&mut frame, w, h);
+            if let Some(s) = &mut self.shown_art {
+                s.raised = raised;
+            }
         }
         subtitles::lift_portraits(&mut frame, w, h);
         if !subtitle {
@@ -1161,6 +1191,7 @@ impl EmuHost {
             let mut v = self.shared.video.lock().unwrap();
             v.w = w;
             v.h = h;
+            v.art = self.shown_art.clone();
             v.pixels.clear();
             for y in 0..h {
                 v.pixels.extend_from_slice(&pixels[y * stride..y * stride + w]);
@@ -1214,6 +1245,36 @@ impl Host for EmuHost {
         std::env::var("SNATCHER_GPU").as_deref() != Ok("0")
     }
 
+    fn wants_numbers(&self) -> bool {
+        let s = self.shared.settings.lock().unwrap();
+        !self.arts.is_empty() && s.replacement_art || (!self.pce_arts.is_empty() || !self.pce_moving.is_empty()) && s.graphics == Version::PcEngine
+    }
+
+    fn swaps(&mut self, sprites: &Sprites, art: &[u8], lines: &[(Line, Shape, usize)]) -> Vec<Swap> {
+        if self.shared.settings.lock().unwrap().graphics == Version::SegaCd {
+            return Vec::new();
+        }
+        // the background as it was last time, as this one's isn't known yet, in this one's light
+        let now = &lines[70].0.colours;
+        let behind = self.shown_art.as_ref().filter(|s| !s.art.same && !self.arts.iter().any(|a| Arc::ptr_eq(a, &s.art))).map(|s| (&s.art, s.art.fade(now))).filter(|(a, f)| a.misfit(now, f) < 0.15).map(|b| b.1);
+        self.pce_moving.find(sprites, art, lines, behind)
+    }
+
+    fn numbers(&mut self, numbers: &[u8], colours: &[u32; 64]) {
+        self.numbers.clear();
+        self.numbers.extend_from_slice(numbers);
+        let last = self.shown_art.take().map(|s| s.art);
+        let (own, pce) = {
+            let s = self.shared.settings.lock().unwrap();
+            (s.replacement_art, s.graphics == Version::PcEngine)
+        };
+        let last_in = |all: &[Arc<art::Art>]| last.clone().filter(|l| all.iter().any(|a| Arc::ptr_eq(a, l)));
+        let found = Some(&self.arts).filter(|_| own).and_then(|all| art::find(all, last_in(all).as_ref(), numbers, colours));
+        // the PC Engine's own colours can't be told for a scene in quite others, such as the greys of a memory
+        let found = found.or_else(|| Some(&self.pce_arts).filter(|_| pce).and_then(|all| art::find(all, last_in(all).as_ref(), numbers, colours)).or_else(|| self.pce_sign.as_ref().filter(|_| pce).and_then(|s| s.find(numbers))).filter(|(a, _)| a.misfit(colours, &a.fade(colours)) < 0.15));
+        self.shown_art = found.map(|(a, up)| art::Shown { fade: a.fade(colours), art: a, up, raised: 0 });
+    }
+
     fn drawn_by(&mut self, who: Result<String, String>) {
         if let Some((_, _, f)) = &mut self.stats {
             let _ = std::io::Write::write_fmt(f, format_args!("drawn by {}\n", who.unwrap_or_else(|e| format!("the processor: {e}"))));
@@ -1221,6 +1282,9 @@ impl Host for EmuHost {
     }
 
     fn frame(&mut self, pixels: &[u32], w: usize, h: usize, stride: usize) {
+        if !self.wants_numbers() {
+            self.shown_art = None;
+        }
         if let Some((start, n, log)) = self.stats.as_mut() {
             *n += 1;
             {
@@ -1467,6 +1531,14 @@ impl Host for EmuHost {
         m.auto_save = self.screen.is_none();
         m.auto_save_slot = s.auto_save_slot as u8;
         m.stage.smooth_fades = s.smooth_fades;
+        if let Some((music, arts, sign, moving)) = self.pce_loading.as_ref().and_then(|l| l.try_recv().ok()) {
+            m.audio.pce = Some(Box::new(music));
+            self.pce_arts = arts;
+            self.pce_sign = sign;
+            self.pce_moving = moving;
+            self.pce_loading = None;
+        }
+        m.audio.pce_on = s.music == Version::PcEngine;
         // asked here rather than remembered from the last attempt: the settings can say at once what a slot will do
         self.auto_save_no_slot = m.brm.auto_save_slot(m.auto_save_slot).is_none();
         self.auto_save_overwrites = m.brm.auto_save_overwrites(m.auto_save_slot);
@@ -1523,6 +1595,12 @@ struct App {
     frame: Vec<u32>,
     /// the frame before, and how it was shown: when nothing's changed, OpenGL has the result already
     last_frame: Vec<u32>,
+    /// the replaced background in each
+    art: Option<art::Shown>,
+    last_art: Option<art::Shown>,
+    art_painter: art::Painter,
+    /// the picture without the marks, and with the background in it for the filters that work from its lines
+    plain: Vec<u32>,
     shown: Option<Look>,
     window: Option<Rc<Window>>,
     /// the way to draw, if OpenGL is there (3.3, or ES 3 on Android); `surface` otherwise
@@ -1750,12 +1828,24 @@ impl App {
             std::mem::swap(&mut self.frame, &mut self.last_frame);
             self.frame.clear();
             self.frame.extend_from_slice(&v.pixels);
+            std::mem::swap(&mut self.art, &mut self.last_art);
+            self.art = v.art.clone();
             (v.w, v.h)
         };
         let (scale, filter, brightness, scanlines, cable, style) = {
             let s = self.shared.settings.lock().unwrap();
             (s.scale, s.filter, s.brightness, s.scanlines, s.cable, s.border)
         };
+        let by_lines = matches!(filter, snatcher::settings::Filter::Crt | snatcher::settings::Filter::Scanlines);
+        self.plain.clear();
+        self.plain.extend_from_slice(&self.frame);
+        if let Some(a) = &self.art {
+            if by_lines && (w, h) == (snatcher::stage::W, snatcher::stage::H) {
+                self.art_painter.paint_small(&mut self.plain, a);
+            }
+            art::unmark(&mut self.plain);
+        }
+        let art = self.art.as_ref().filter(|_| !by_lines);
         let (dw_u, dh_u) = (dw.get() as usize, dh.get() as usize);
         let around = picture::layout(scale, style, dw_u, dh_u);
         let bordered = style != snatcher::settings::Border::Off && (around.w < dw_u || around.h < dh_u);
@@ -1778,16 +1868,19 @@ impl App {
             let look = (w, h, dw_u, dh_u, scale, filter, brightness, scanlines, cable, style);
             // the aerial cable's picture is never still, whatever it shows
             let unsteady = filter == snatcher::settings::Filter::Crt && cable == snatcher::settings::Cable::Rf;
-            let fresh = unsteady || self.shown != Some(look) || self.frame != self.last_frame;
+            let fresh = unsteady || self.shown != Some(look) || self.frame != self.last_frame || self.art != self.last_art;
             self.shown = Some(look);
             gl.cable = cable.shader_value();
-            let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && around.w > 0 && around.h > 0 && gl.crt_ready() && gl.show_crt(&self.frame, fresh, w, h, around, dw_u, dh_u, brightness, bordered.then_some((&self.border_buffer[..], self.border_new)));
+            let crt_drawn = filter == snatcher::settings::Filter::Crt && w > 0 && h > 0 && around.w > 0 && around.h > 0 && gl.crt_ready() && gl.show_crt(&self.plain, fresh, w, h, around, dw_u, dh_u, brightness, bordered.then_some((&self.border_buffer[..], self.border_new)));
             // what's drawn without the CRT's shaders doesn't give them the new border
             self.border_new &= !(crt_drawn && bordered);
             if !crt_drawn {
                 if fresh {
                     self.window_buffer.resize(dw_u * dh_u, 0);
-                    picture::render(&mut self.window_buffer, dw_u, dh_u, &self.frame, w, h, around, filter, brightness, scanlines);
+                    picture::render(&mut self.window_buffer, dw_u, dh_u, &self.plain, w, h, around, filter, brightness, scanlines);
+                    if let Some(a) = art {
+                        self.art_painter.paint(&mut self.window_buffer, dw_u, around, &self.frame, a, brightness);
+                    }
                     if bordered {
                         copy_border(&mut self.window_buffer, &self.border_buffer, dw_u, around);
                     }
@@ -1807,7 +1900,10 @@ impl App {
             return;
         }
         let Ok(mut buf) = surf.buffer_mut() else { return };
-        picture::render(&mut buf, dw_u, dh_u, &self.frame, w, h, around, filter, brightness, scanlines);
+        picture::render(&mut buf, dw_u, dh_u, &self.plain, w, h, around, filter, brightness, scanlines);
+        if let Some(a) = art {
+            self.art_painter.paint(&mut buf, dw_u, around, &self.frame, a, brightness);
+        }
         if bordered {
             copy_border(&mut buf, &self.border_buffer, dw_u, around);
         }
@@ -2103,16 +2199,24 @@ Details are in {}", info, crash_path.display()));
     }
     let sh = shared.clone();
     let cue_for_host = cue.clone();
+    let (send, pce_loading) = std::sync::mpsc::channel();
+    let game = cue.clone();
+    // a second or so: not worth holding up the start for
+    std::thread::spawn(move || {
+        if let (Some((pce, music)), Ok(own)) = (snatcher::pce_scenes::find(&game), Disc::open(&game)) {
+            let _ = send.send((music, snatcher::pce_scenes::backgrounds(&own, &pce), Sign::load(&own, &pce), Moving::load(&own, &pce)));
+        }
+    });
     std::thread::Builder::new()
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, drift: Drift::default(), pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, drift: Drift::default(), arts: art::load(&cue_for_host.with_file_name("art")), shown_art: None, pce_loading: Some(pce_loading), pce_arts: Vec::new(), pce_sign: None, pce_moving: Moving::default(), numbers: Vec::new(), pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
             sched::run(machine, host);
         })
         .expect("game thread");
 
-    let app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), pointer_active: Instant::now(), alt: false, frame: Vec::new(), last_frame: Vec::new(), shown: None, window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), border_disc: None, border_art: None, told_crt_error: false };
+    let app = App { shared, pause_on_focus_loss, start_fullscreen, cursor_shown: true, pointer_at: (0.0, 0.0), pointer_active: Instant::now(), alt: false, frame: Vec::new(), last_frame: Vec::new(), art: None, last_art: None, art_painter: Default::default(), plain: Vec::new(), shown: None, window: None, gl: None, surface: None, window_buffer: Vec::new(), border_buffer: Vec::new(), border_size: (0, 0, picture::Rect { x: 0, y: 0, w: 0, h: 0 }, snatcher::settings::Border::Off), border_new: false, cue: cue.clone(), border_disc: None, border_art: None, told_crt_error: false };
     (app, stream)
 }
 

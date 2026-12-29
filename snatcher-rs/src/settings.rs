@@ -27,6 +27,13 @@ pub enum Border {
     MetalGear,
 }
 
+/// Which version of the game something comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Version {
+    SegaCd,
+    PcEngine,
+}
+
 /// What the CRT filter's console is plugged into the TV with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cable {
@@ -170,6 +177,10 @@ pub struct Settings {
     pub cable: Cable,
     /// draw what lies between the steps of the game's fades
     pub smooth_fades: bool,
+    pub replacement_art: bool,
+    /// the PC Engine's need the player's disc of it
+    pub graphics: Version,
+    pub music: Version,
     pub fullscreen: bool,
     // sound, 0 to 10
     pub master: u32,
@@ -214,6 +225,9 @@ impl Default for Settings {
             scanlines: 55,
             cable: Cable::Composite,
             smooth_fades: false,
+            replacement_art: true,
+            graphics: Version::SegaCd,
+            music: Version::SegaCd,
             fullscreen: false,
             master: 10,
             cd_music: 10,
@@ -253,6 +267,12 @@ fn scale_name(s: Scale) -> &'static str {
     match s {
         Scale::Fit => "fit",
         Scale::Stretch => "stretch",
+    }
+}
+fn version_name(v: Version) -> &'static str {
+    match v {
+        Version::SegaCd => "sega-cd",
+        Version::PcEngine => "pc-engine",
     }
 }
 fn cable_name(c: Cable) -> &'static str {
@@ -348,6 +368,15 @@ impl Settings {
                     }
                 }
                 "smooth_fades" => s.smooth_fades = v.parse().unwrap_or(s.smooth_fades),
+                "replacement_art" => s.replacement_art = v.parse().unwrap_or(s.replacement_art),
+                "graphics" | "music" => {
+                    let version = match v {
+                        "sega-cd" => Version::SegaCd,
+                        "pc-engine" => Version::PcEngine,
+                        _ => continue,
+                    };
+                    *if k == "music" { &mut s.music } else { &mut s.graphics } = version;
+                }
                 "fullscreen" => s.fullscreen = v.parse().unwrap_or(s.fullscreen),
                 "volume_master" => s.master = num(s.master, 0, 10),
                 "volume_cd_music" => s.cd_music = num(s.cd_music, 0, 10),
@@ -413,7 +442,8 @@ impl Settings {
         o += &format!("fast_forward_speed = {}\n", self.fast_forward_speed);
         o += "# Follow the display's refresh when it's a multiple of the game's 59.92 Hz, such as 60, 120 or 240 Hz.\n";
         o += &format!("follow_display = {}\n\n", self.follow_display);
-        o += &format!("scale = {}\nborder = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nsmooth_fades = {}\nfullscreen = {}\n\n", scale_name(self.scale), border_name(self.border), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.smooth_fades, self.fullscreen);
+        o += &format!("scale = {}\nborder = {}\nfilter = {}\nbrightness = {}\nscanlines = {}\ncable = {}\nsmooth_fades = {}\nreplacement_art = {}\ngraphics = {}\nfullscreen = {}\n\n", scale_name(self.scale), border_name(self.border), filter_name(self.filter), self.brightness, self.scanlines, cable_name(self.cable), self.smooth_fades, self.replacement_art, version_name(self.graphics), self.fullscreen);
+        o += &format!("music = {}\n", version_name(self.music));
         o += &format!("volume_master = {}\nvolume_cd_music = {}\nvolume_fm_psg = {}\nvolume_pcm = {}\n", self.master, self.cd_music, self.fm_psg, self.pcm);
         o += &format!("output_filter = {}\nmono = {}\nmute_in_background = {}\n\n", self.output_filter, self.mono, self.mute_in_background);
         o += &format!("text_speed = {}\nauto_advance = {}\nauto_save_slot = {}\nmouse_aim = {}\nrumble = {}\nsubtitles = {}\nlarge_subtitles = {}\nsubtitle_box = {}\ndim_used_commands = {}\n\n", text_name(self.text_speed), auto_name(self.auto_advance), self.auto_save_slot, self.mouse_aim, self.rumble, self.subtitles, self.large_subtitles, self.subtitle_box, self.dim_used_commands);
@@ -476,6 +506,9 @@ mod tests {
         s.brightness = 120;
         s.fullscreen = true;
         s.smooth_fades = true;
+        s.replacement_art = false;
+        s.graphics = Version::PcEngine;
+        s.music = Version::PcEngine;
         s.master = 7;
         s.cd_music = 0;
         s.fm_psg = 3;

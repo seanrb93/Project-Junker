@@ -1,6 +1,7 @@
 //! The settings screen, drawn over the game in its own font like the dialogue log.
 
-use crate::settings::{AutoAdvance, Border, Cable, ACTIONS, Action, DEFAULT_KEYS, DEFAULT_PADS, Filter, N_ACTIONS, Scale, Settings, TextSpeed};
+use crate::art;
+use crate::settings::{AutoAdvance, Border, Cable, ACTIONS, Action, DEFAULT_KEYS, DEFAULT_PADS, Filter, N_ACTIONS, Scale, Settings, TextSpeed, Version};
 use crate::textlog::{Font, VIEW_H, VIEW_W};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,8 +33,11 @@ enum Item {
     Scanlines,
     Cable,
     SmoothFades,
+    ReplacementArt,
+    Graphics,
     Fullscreen,
     Master,
+    Music,
     CdMusic,
     FmPsg,
     Pcm,
@@ -86,16 +90,20 @@ pub struct SettingsScreen {
     pub auto_save_overwrites: bool,
     /// subtitles are on but there's no transcript to show
     pub subtitles_missing: bool,
+    /// there are replacement backgrounds to turn on and off
+    pub art: bool,
+    /// the player has the PC Engine version's disc too
+    pub pce: bool,
 }
 
 /// The rows of a page as they stand now.
-fn rows(p: Page, s: &Settings) -> Vec<Item> {
-    items(p, s.filter, s.subtitles)
+fn rows(p: Page, s: &Settings, art: bool, pce: bool) -> Vec<Item> {
+    items(p, s.filter, s.subtitles, art, pce)
 }
 
 /// The rows of a page. The Filter row comes before the rows that depend on it, so changing it doesn't move the cursor;
 /// the subtitle options show only with subtitles on, and come last, for the same reason.
-fn items(p: Page, filter: Filter, subtitles: bool) -> Vec<Item> {
+fn items(p: Page, filter: Filter, subtitles: bool, art: bool, pce: bool) -> Vec<Item> {
     let mut v = vec![Item::Page];
     match p {
         Page::Picture => {
@@ -105,9 +113,22 @@ fn items(p: Page, filter: Filter, subtitles: bool) -> Vec<Item> {
                 Filter::Crt => v.push(Item::Cable),
                 _ => {}
             }
-            v.extend([Item::Brightness, Item::SmoothFades, Item::Fullscreen]);
+            v.extend([Item::Brightness, Item::SmoothFades]);
+            if art {
+                v.push(Item::ReplacementArt);
+            }
+            if pce {
+                v.push(Item::Graphics);
+            }
+            v.push(Item::Fullscreen);
         },
-        Page::Sound => v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm, Item::OutputFilter, Item::Mono, Item::MuteBackground]),
+        Page::Sound => {
+            v.extend([Item::Master, Item::CdMusic, Item::FmPsg, Item::Pcm]);
+            if pce {
+                v.push(Item::Music);
+            }
+            v.extend([Item::OutputFilter, Item::Mono, Item::MuteBackground]);
+        }
         Page::Game => {
             v.extend([Item::TextSpeed, Item::AutoAdvance, Item::AutoSaveSlot, Item::MouseAim, Item::Rumble, Item::DimUsedCommands, Item::Subtitles]);
             if subtitles {
@@ -273,13 +294,13 @@ impl Default for SettingsScreen {
 
 impl SettingsScreen {
     pub fn new() -> SettingsScreen {
-        SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None, pad_style: PadStyle::default(), auto_save_no_slot: false, auto_save_overwrites: false, subtitles_missing: false }
+        SettingsScreen { page: Page::Picture, row: 0, capturing: None, note: None, pad_style: PadStyle::default(), auto_save_no_slot: false, auto_save_overwrites: false, subtitles_missing: false, art: false, pce: false }
     }
 
     /// The row under the pointer at screen (x, y), as `draw` lays the rows out.
     fn row_at(&self, s: &Settings, at: (u8, u8)) -> Option<usize> {
         let (x, y) = (at.0 as usize, at.1 as usize);
-        let n = rows(self.page, s).len();
+        let n = rows(self.page, s, self.art, self.pce).len();
         let (top, rh) = (ROWS_TOP, row_height(n));
         if !(4..VIEW_W - 4).contains(&x) || y + 2 < top {
             return None;
@@ -310,14 +331,14 @@ impl SettingsScreen {
     }
 
     fn item(&self, s: &Settings) -> Item {
-        let list = rows(self.page, s);
+        let list = rows(self.page, s, self.art, self.pce);
         list[self.row.min(list.len() - 1)]
     }
 
     pub fn press(&mut self, p: Press, s: &mut Settings) -> Outcome {
         let mut o = Outcome::default();
         self.note = None;
-        let n = rows(self.page, s).len();
+        let n = rows(self.page, s, self.art, self.pce).len();
         match p {
             Press::Up => self.row = (self.row + n - 1) % n,
             Press::Down => self.row = (self.row + 1) % n,
@@ -331,7 +352,7 @@ impl SettingsScreen {
                 Item::Reset => {
                     self.reset(s);
                     // the page may have lost a row: stay on this one
-                    self.row = rows(self.page, s).iter().position(|&x| x == Item::Reset).unwrap_or(0);
+                    self.row = rows(self.page, s, self.art, self.pce).iter().position(|&x| x == Item::Reset).unwrap_or(0);
                     o.changed = true;
                 }
                 Item::Bind(a) => self.capturing = Some(a),
@@ -387,6 +408,18 @@ impl SettingsScreen {
             }
             Item::SmoothFades => {
                 s.smooth_fades = !s.smooth_fades;
+                true
+            }
+            Item::ReplacementArt => {
+                s.replacement_art = !s.replacement_art;
+                true
+            }
+            Item::Graphics => {
+                s.graphics = cycle(&[Version::SegaCd, Version::PcEngine], s.graphics, dir);
+                true
+            }
+            Item::Music => {
+                s.music = cycle(&[Version::SegaCd, Version::PcEngine], s.music, dir);
                 true
             }
             Item::Fullscreen => {
@@ -460,12 +493,15 @@ impl SettingsScreen {
                 s.scanlines = d.scanlines;
                 s.cable = d.cable;
                 s.smooth_fades = d.smooth_fades;
+                s.replacement_art = d.replacement_art;
+                s.graphics = d.graphics;
                 s.fullscreen = d.fullscreen;
             }
             Page::Sound => {
                 s.master = d.master;
                 s.cd_music = d.cd_music;
                 s.fm_psg = d.fm_psg;
+                s.music = d.music;
                 s.pcm = d.pcm;
                 s.output_filter = d.output_filter;
                 s.mono = d.mono;
@@ -515,6 +551,7 @@ impl SettingsScreen {
 
     fn value(&self, it: Item, s: &Settings) -> String {
         let onoff = |b: bool| if b { "On" } else { "Off" }.to_string();
+        let version = |v: Version| if v == Version::SegaCd { "Sega CD" } else { "PC Engine" }.to_string();
         match it {
             Item::Page => format!("< {} >", page_name(self.page)),
             Item::Scale => match s.scale {
@@ -549,6 +586,9 @@ impl SettingsScreen {
             }
             .to_string(),
             Item::SmoothFades => onoff(s.smooth_fades),
+            Item::ReplacementArt => onoff(s.replacement_art),
+            Item::Graphics => version(s.graphics),
+            Item::Music => version(s.music),
             Item::Fullscreen => onoff(s.fullscreen),
             Item::Master => format!("{}", s.master),
             Item::CdMusic => format!("{}", s.cd_music),
@@ -599,6 +639,9 @@ impl SettingsScreen {
             Item::Scanlines => "Scanlines".into(),
             Item::Cable => "Cable".into(),
             Item::SmoothFades => "Smoother fades".into(),
+            Item::ReplacementArt => "Replacement art".into(),
+            Item::Graphics => "Graphics".into(),
+            Item::Music => "In-game music".into(),
             Item::Fullscreen => "Fullscreen".into(),
             Item::Master => "Master".into(),
             Item::CdMusic => "CD music".into(),
@@ -627,7 +670,7 @@ impl SettingsScreen {
         for y in 0..VIEW_H {
             for x in 0..VIEW_W {
                 canvas[y * VIEW_W + x] = if w > 0 && h > 0 {
-                    (picture[(y * h / VIEW_H) * stride + x * w / VIEW_W] >> 1) & 0x007F_7F7F
+                    art::dim(picture[(y * h / VIEW_H) * stride + x * w / VIEW_W], 1)
                 } else {
                     0
                 };
@@ -637,12 +680,12 @@ impl SettingsScreen {
         const YELLOW: u32 = 0x00FF_FF00;
         const GREY: u32 = 0x00A0_A0A0;
         font.text_on(canvas, VIEW_W, VIEW_H, 8, 4, "SETTINGS", YELLOW);
-        let list = rows(self.page, s);
+        let list = rows(self.page, s, self.art, self.pce);
         let (top, rh) = (ROWS_TOP, row_height(list.len()));
         // darker behind the rows, so they read over anything; the rest of the picture still shows the filter at work
         for py in top - 3..(top + list.len() * rh).min(VIEW_H) {
             for px in 4..VIEW_W - 4 {
-                canvas[py * VIEW_W + px] = (canvas[py * VIEW_W + px] >> 2) & 0x003F_3F3F;
+                canvas[py * VIEW_W + px] = art::dim(canvas[py * VIEW_W + px], 2);
             }
         }
         for (i, &it) in list.iter().enumerate() {
@@ -697,7 +740,7 @@ mod tests {
     }
 
     fn select(sc: &mut SettingsScreen, s: &Settings, it: Item) {
-        sc.row = rows(sc.page, s).iter().position(|&x| x == it).unwrap();
+        sc.row = rows(sc.page, s, sc.art, sc.pce).iter().position(|&x| x == it).unwrap();
     }
 
     #[test]
@@ -767,7 +810,7 @@ mod tests {
         assert_eq!(sc.click(&mut s, (60, 20), false), Outcome::default());
         // and Close closes
         sc.capturing = None;
-        let n = rows(sc.page, &s).len();
+        let n = rows(sc.page, &s, sc.art, sc.pce).len();
         assert!(sc.click(&mut s, (60, (18 + (n - 1) * 13) as u8), false).closed);
     }
 
@@ -798,8 +841,22 @@ mod tests {
     }
 
     #[test]
+    fn reset_puts_back_the_versions() {
+        let mut s = Settings { music: Version::PcEngine, graphics: Version::PcEngine, ..Settings::default() };
+        let mut sc = SettingsScreen::new();
+        sc.reset(&mut s);
+        sc.page = Page::Sound;
+        sc.reset(&mut s);
+        assert!(s.music == Version::SegaCd && s.graphics == Version::SegaCd);
+    }
+
+    #[test]
     fn rows_appear_only_with_their_filter() {
-        let rows = |f| items(Page::Picture, f, false);
+        for (page, item) in [(Page::Picture, Item::Graphics), (Page::Sound, Item::Music)] {
+            assert!([false, true].map(|pce| items(page, Filter::None, false, false, pce).contains(&item)) == [false, true]);
+        }
+        assert!(!items(Page::Picture, Filter::None, false, false, false).contains(&Item::ReplacementArt) && items(Page::Picture, Filter::None, false, true, false).contains(&Item::ReplacementArt));
+        let rows = |f| items(Page::Picture, f, false, false, false);
         for f in [Filter::None, Filter::Smooth] {
             assert!(!rows(f).contains(&Item::Scanlines) && !rows(f).contains(&Item::Cable));
         }
@@ -865,10 +922,10 @@ mod tests {
         assert!(!s.large_subtitles && !s.subtitle_box && s.dim_used_commands);
         // the subtitle options are there only with subtitles on
         s.subtitles = false;
-        assert!(!rows(Page::Game, &s).contains(&Item::SubtitleSize));
+        assert!(!rows(Page::Game, &s, false, false).contains(&Item::SubtitleSize));
         select(&mut sc, &s, Item::Subtitles);
         sc.press(Press::Right, &mut s);
-        let on = rows(Page::Game, &s);
+        let on = rows(Page::Game, &s, false, false);
         assert_eq!(&on[on.len() - 5..], [Item::Subtitles, Item::SubtitleSize, Item::SubtitleBox, Item::Reset, Item::Close]);
         for it in [Item::SubtitleSize, Item::SubtitleBox, Item::DimUsedCommands] {
             select(&mut sc, &s, it);

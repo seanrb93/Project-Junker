@@ -425,6 +425,8 @@ impl Chan {
 
 #[derive(Clone)]
 pub struct Ym2612 {
+    /// channels left out of the sound, a bit each, though they run on
+    pub unheard: u8,
     ch: Vec<Chan>,
     /// channel 3 special mode: per-operator frequency
     sl3_fnum: [u32; 3],
@@ -467,6 +469,7 @@ impl Ym2612 {
     pub fn new() -> Ym2612 {
         tables();
         Ym2612 {
+            unheard: 0,
             ch: vec![Chan::new(); 6],
             sl3_fnum: [0; 3],
             sl3_block: [0; 3],
@@ -792,6 +795,9 @@ impl Ym2612 {
             let mut out = Self::chan_calc(t, ch, lfo_am);
             if c == 5 && self.dac_on {
                 out = self.dac;
+            }
+            if self.unheard >> c & 1 != 0 && !(c == 5 && self.dac_on) {
+                out = 0;
             }
             let out = out.clamp(-8192, 8191);
             // The DAC: each channel's time slot holds its 9-bit value for one step and just its sign for the other three, on

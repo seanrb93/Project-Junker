@@ -345,6 +345,8 @@ fn f161f4_own(m: &mut Machine, r: &mut Regs) {
     m.sclr(0x7F802, (r.d[5] & 7) as u8);
     let v = m.srb(0x7F807);
     m.swb(x03(r, 0x14), v);
+    // it plays on a pair of the chip's channels
+    m.pcm.drums |= 3 << (2 * (r.d[1] & 3));
 }
 
 /// $162E0: commands $F8-$FF, by the pointer table at $162FC. `pea $162F6` / `jmp (a0)` is an ordinary call.

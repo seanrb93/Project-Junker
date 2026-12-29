@@ -9,7 +9,8 @@
 use crate::cpu::Regs;
 use crate::game::{self, main_boot_init};
 use crate::hw::{LINE_MCLK, MASTER_CLOCK, Machine, SUB_CLOCK, fiber};
-use crate::stage::{self, Picture};
+use crate::pce_sprites::Swap;
+use crate::stage::{self, Line, Picture, Shape, Sprites};
 use crate::stage_gl::StageGl;
 
 /// What the program outside the game supplies.
@@ -28,6 +29,17 @@ pub trait Host {
     }
     /// What draws the game: the GPU's name, or why it isn't the GPU.
     fn drawn_by(&mut self, _who: Result<String, String>) {}
+    /// Whether `numbers` is wanted.
+    fn wants_numbers(&self) -> bool {
+        false
+    }
+    /// Before `frame`: every pixel's colour number, or `art::SPRITE`, and the colours of a line in the middle of the
+    /// game's main picture.
+    fn numbers(&mut self, _numbers: &[u8], _colours: &[u32; 64]) {}
+    /// Before `numbers`: what to draw in place of some of the sprites, given the list of them, the art and every line.
+    fn swaps(&mut self, _sprites: &Sprites, _art: &[u8], _lines: &[(Line, Shape, usize)]) -> Vec<Swap> {
+        Vec::new()
+    }
     /// Once per frame, for test tools.
     fn inspect(&mut self, _m: &mut Machine) {}
 }
@@ -51,6 +63,9 @@ struct Sched {
     /// a pending level 2 interrupt the sub CPU can't take yet (masked), as its hook last saw
     l2_blocked: bool,
     fb: Vec<u32>,
+    numbers: Vec<u8>,
+    /// the picture as `Picture::numbers` draws it
+    painted: Vec<u32>,
     picture: Picture,
     /// the art as the last frame left it
     art: Vec<u8>,
@@ -99,6 +114,13 @@ fn start_line(m: &mut Machine, s: &mut Sched) {
 
 fn end_frame(m: &mut Machine, s: &mut Sched) {
     s.host.inspect(m);
+    let mut swapped = false;
+    if s.host.wants_numbers() {
+        s.numbers.resize(stage::W * stage::H, 0);
+        s.painted.resize(stage::W * stage::H, 0);
+        swapped = s.picture.numbers(&mut s.art.clone(), &mut s.numbers, &mut s.painted, |sprites, art, lines| s.host.swaps(sprites, art, lines));
+        s.host.numbers(&s.numbers, &s.picture.lines[70].0.colours);
+    }
     let drawn = s.gpu.as_mut().map(|g| g.draw(&s.picture, &mut s.fb));
     if drawn == Some(true) {
         s.picture.keep_art(&mut s.art);
@@ -108,6 +130,9 @@ fn end_frame(m: &mut Machine, s: &mut Sched) {
             s.host.drawn_by(Err("the GPU stopped drawing".into()));
         }
         s.picture.paint(&mut s.art, &mut s.fb);
+    }
+    if swapped {
+        s.fb.copy_from_slice(&s.painted);
     }
     s.picture.clear();
     s.host.frame(&s.fb, stage::W, stage::H, stage::W);
@@ -354,6 +379,8 @@ pub fn run(mut m: Machine, host: Box<dyn Host>) -> ! {
         sub_budget: 0,
         l2_blocked: false,
         fb: vec![0; stage::W * stage::H],
+        numbers: Vec::new(),
+        painted: Vec::new(),
         picture: Picture::default(),
         art: vec![0; 0x10000],
         gpu: None,

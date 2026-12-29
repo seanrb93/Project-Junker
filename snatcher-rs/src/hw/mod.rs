@@ -294,6 +294,7 @@ impl Machine {
         n.disc = self.disc.take();
         n.brm = std::mem::take(&mut self.brm);
         n.audio = std::mem::take(&mut self.audio);
+        n.audio.pce_song = None;
         n.pcm.capture = self.pcm.capture;
         n.time_hook = self.time_hook;
         n.sub_time_hook = self.sub_time_hook;
