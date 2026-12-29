@@ -1738,17 +1738,21 @@ fn e5c6_own(m: &mut Machine, r: &mut Regs) {
     if e540(m, r, 0xE5CA) {
         return;
     }
+    m.fade_pass(r.a[1]);
     words_setup(m, r);
     let (d1, d2) = (r.d[1], r.d[2]);
     loop {
-        let v = m.srb(r.a[2]);
+        let high = m.srb(r.a[2]);
+        let v = high;
         r.db(1, v);
         if v != 0 {
             r.db(1, v.wrapping_sub(2));
         }
         m.swb(r.a[2], r.d[1] as u8);
+        let new_high = r.d[1] as u8;
         r.a[2] = r.a[2].wrapping_add(1);
-        let v = m.srb(r.a[2]) & 0xF0;
+        let low = m.srb(r.a[2]);
+        let v = low & 0xF0;
         r.db(1, v);
         if v != 0 {
             r.db(1, v.wrapping_sub(0x20));
@@ -1761,6 +1765,7 @@ fn e5c6_own(m: &mut Machine, r: &mut Regs) {
         let v = (r.d[2] as u8).wrapping_add(r.d[1] as u8);
         r.db(2, v);
         m.swb(r.a[2], v);
+        m.fade_step(r.a[2] - 1, u16::from_be_bytes([high, low]), u16::from_be_bytes([new_high, v]));
         r.a[2] = r.a[2].wrapping_add(1);
         if !r.dbf(0) {
             break;
@@ -1785,17 +1790,21 @@ fn e61a_own(m: &mut Machine, r: &mut Regs) {
     if e540(m, r, 0xE61E) {
         return;
     }
+    m.fade_pass(r.a[1]);
     words_setup(m, r);
     let (d1, d2) = (r.d[1], r.d[2]);
     loop {
-        let v = m.srb(r.a[2]) & 0xF;
+        let high = m.srb(r.a[2]);
+        let v = high & 0xF;
         r.db(1, v);
         if v != 0xE {
             r.db(1, v.wrapping_add(2));
         }
         m.swb(r.a[2], r.d[1] as u8);
+        let new_high = r.d[1] as u8;
         r.a[2] = r.a[2].wrapping_add(1);
-        let v = m.srb(r.a[2]) & 0xF0;
+        let low = m.srb(r.a[2]);
+        let v = low & 0xF0;
         r.db(1, v);
         if v != 0xE0 {
             r.db(1, v.wrapping_add(0x20));
@@ -1808,6 +1817,7 @@ fn e61a_own(m: &mut Machine, r: &mut Regs) {
         let v = (r.d[2] as u8).wrapping_add(r.d[1] as u8);
         r.db(2, v);
         m.swb(r.a[2], v);
+        m.fade_step(r.a[2] - 1, u16::from_be_bytes([high, low]), u16::from_be_bytes([new_high, v]));
         r.a[2] = r.a[2].wrapping_add(1);
         if !r.dbf(0) {
             break;
@@ -1900,6 +1910,7 @@ fn e6ce_own(m: &mut Machine, r: &mut Regs) {
     if e540(m, r, 0xE6D2) {
         return;
     }
+    m.fade_pass(r.a[1]);
     let d7 = r.d[7];
     e528(m, r);
     r.d[6] = 0;
@@ -1937,6 +1948,7 @@ fn e70e_own(m: &mut Machine, r: &mut Regs) {
     if e540(m, r, 0xE712) {
         return;
     }
+    m.fade_pass(r.a[1]);
     let d7 = r.d[7];
     e528(m, r);
     r.d[6] = 0;
@@ -1973,6 +1985,7 @@ fn e750_own(m: &mut Machine, r: &mut Regs) {
     if e540(m, r, 0xE754) {
         return;
     }
+    m.fade_pass(r.a[1]);
     let d7 = r.d[7];
     e528(m, r);
     r.d[6] = 0;
@@ -2014,8 +2027,8 @@ pub fn e7a8(m: &mut Machine, r: &mut Regs) {
 }
 
 fn e7a8_own(m: &mut Machine, r: &mut Regs) {
-    let v = m.srw(r.a[3]);
-    r.dw(3, v & 0xF);
+    let old = m.srw(r.a[3]);
+    r.dw(3, old & 0xF);
     let v = m.srw(r.a[3]);
     r.dw(4, v & 0xF0);
     let v = m.srw(r.a[3]);
@@ -2031,6 +2044,7 @@ fn e7a8_own(m: &mut Machine, r: &mut Regs) {
     let v = r.d[3] as u16 | r.d[4] as u16 | r.d[5] as u16;
     r.dw(3, v);
     m.sww(r.a[3], v);
+    m.fade_step(r.a[3], old, v);
     r.a[3] = r.a[3].wrapping_add(2);
 }
 

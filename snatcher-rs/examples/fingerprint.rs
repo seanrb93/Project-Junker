@@ -30,6 +30,7 @@ impl Host for Out {
         println!("drawn by {who:?}");
     }
     fn inspect(&mut self, m: &mut Machine) {
+        m.stage.smooth_fades = std::env::var_os("FADES").is_some();
         // RESET=<n>: restarts the game every nth frame, as quick load does
         if let Some(n) = std::env::var("RESET").ok().and_then(|n| n.parse::<u32>().ok()) {
             if self.frame % n == n - 1 {
