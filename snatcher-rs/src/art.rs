@@ -25,7 +25,7 @@ pub fn dim(p: u32, by: u32) -> u32 {
 }
 
 pub struct Art {
-    original: Vec<u8>,
+    original: Arc<Vec<u8>>,
     /// some of its pixels, from all over, to tell quickly that it's not the one on show
     probes: Vec<usize>,
     colours: [u32; 64],
@@ -38,6 +38,8 @@ pub struct Art {
     h: usize,
     /// the new picture is only the original
     pub same: bool,
+    /// one step of a shine, which a fade can come to look like
+    pub shines: bool,
 }
 
 /// What the game has made of a background's colours, a table for each of red, green and blue.
@@ -104,7 +106,12 @@ impl Art {
         let own: Vec<usize> = (0..W * H).filter(|&i| telling(original[i])).collect();
         let probes = own.iter().copied().step_by((own.len() / 400).max(1)).collect();
         let same = (w, h) == (x1 - x0, y1 - y0) && (0..w * h).all(|i| colours.get(original[(y0 + i / w) * W + x0 + i % w] as usize) == Some(&new[i]));
-        Some(Art { original, probes, colours, main, area: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, new, w, h, same })
+        Some(Art { original: original.into(), probes, colours, main, area: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, new, w, h, same, shines: false })
+    }
+
+    /// The same drawing at a step of a shine: other colours, and another new picture of the same size.
+    pub fn step(&self, colours: [u32; 64], new: Vec<u32>) -> Art {
+        Art { original: self.original.clone(), probes: self.probes.clone(), colours, main: self.main.clone(), area: self.area, new, w: self.w, h: self.h, same: false, shines: true }
     }
 
     /// Its colour numbers with those of a frame where it's `up` lines higher.
@@ -283,11 +290,21 @@ fn alike(pairs: impl Iterator<Item = (u8, u8)>) -> (f32, u32) {
 /// one's. The game shakes a picture by moving it one line and back.
 pub fn find(all: &[Arc<Art>], last: Option<&Arc<Art>>, numbers: &[u8], colours: &[u32; 64]) -> Option<(Arc<Art>, isize)> {
     [0, 1, -1].into_iter().find_map(|up| {
-        let score = |a: &Arc<Art>| if a.likely(numbers, up) { a.likeness(numbers, up) } else { (0.0, 0) };
+        // those of one drawing come together, and are as alike as each other
+        let mut known: Option<(&Arc<Vec<u8>>, (f32, u32))> = None;
+        let mut score = |a| {
+            let a: &Arc<Art> = a;
+            let s = known.filter(|k| Arc::ptr_eq(k.0, &a.original)).map_or_else(|| if a.likely(numbers, up) { a.likeness(numbers, up) } else { (0.0, 0) }, |k| k.1);
+            known = Some((&a.original, s));
+            s
+        };
         // the last of equals is taken
         let best = all.iter().chain(last).map(|a| (score(a), a)).filter(|a| a.0.0 > 0.85).max_by(|(a, x), (b, y)| {
             a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then_with(|| x.same_light(colours).total_cmp(&y.same_light(colours)))
         });
+        // a step of a shine that's only getting darker is still that step, unless the colours are another's exactly
+        let kept = |b: &Arc<Art>| last.filter(|l| l.shines && Arc::ptr_eq(&l.original, &b.original) && b.same_light(colours) < 0.9999 && l.misfit(colours, &l.fade(colours)) < 0.01);
+        let best = best.map(|b| (b.0, kept(b.1).unwrap_or(b.1)));
         best.map(|a| (a.1.clone(), up))
     })
 }
@@ -424,7 +441,7 @@ mod tests {
     #[test]
     fn a_colour_the_original_lacks_fades_too() {
         let a = art();
-        let red = Art::new(a.original.clone(), a.colours.map(|c| c & 0xFF0000), a.new.clone(), a.w, a.h).unwrap();
+        let red = Art::new(a.original.to_vec(), a.colours.map(|c| c & 0xFF0000), a.new.clone(), a.w, a.h).unwrap();
         assert!(red.fade(&[0; 64]).iter().flatten().all(|&v| v == 0));
         assert_eq!(red.fade(&red.colours)[2][200], 200);
     }
@@ -432,7 +449,7 @@ mod tests {
     #[test]
     fn the_nearest_of_two_is_taken_and_follows_a_shake() {
         let a = art();
-        let mut other = a.original.clone();
+        let mut other = a.original.to_vec();
         (0..W * H).filter(|i| i % W > 200 && a.original[*i] != OUTSIDE).for_each(|i| other[i] = 9);
         let b = Arc::new(Art::new(other, a.colours, a.new.clone(), a.w, a.h).unwrap());
         for all in [[a.clone(), b.clone()], [b.clone(), a.clone()]] {
@@ -450,7 +467,7 @@ mod tests {
         up.rotate_left(W);
         assert!(find(&[a.clone(), b], Some(&a), &up, &[0; 64]).is_none());
         // the same with a part left out is as alike, but less of it
-        let mut part = a.original.clone();
+        let mut part = a.original.to_vec();
         part[..W * 60].fill(OUTSIDE);
         let part = Arc::new(Art::new(part, a.colours, a.new.clone(), a.w, a.h).unwrap());
         assert!(Arc::ptr_eq(&find(&[a.clone(), part.clone()], Some(&part), &numbers(&a), &[0; 64]).unwrap().0, &a));
@@ -508,6 +525,23 @@ mod tests {
             Painter::default().paint(&mut buf, w, Rect { x: 0, y: 0, w, h: 224 }, &frame, &shown, 100);
             let edge = buf[70 * w..71 * w].iter().position(|&p| p & 255 > 128).unwrap();
             assert!((edge as f64 - w as f64 / 2.0).abs() <= 2.0, "{edge} of {w}");
+        }
+    }
+
+    #[test]
+    fn a_shine_moves_from_step_to_step_and_a_fade_keeps_the_one_it_is_at() {
+        let original: Vec<u8> = (0..W * H).map(|i| 1 + (i % 5) as u8).collect();
+        let ramp = [0x570000u32, 0x905700, 0xCE9000, 0xFFCE57, 0xFFFFCE];
+        // at rest, and near the darkest step
+        let drawing = Art::new(original.clone(), [0; 64], vec![0; W * H], W, H).unwrap();
+        let step = |golds: [usize; 5]| Arc::new(drawing.step(std::array::from_fn(|i| if (1..6).contains(&i) { ramp[golds[i - 1]] } else { 0 }), vec![0; W * H]));
+        let all = [step([0, 1, 2, 3, 4]), step([0, 0, 0, 1, 2])];
+        for (from, to) in [(0, 1), (1, 0)] {
+            assert!(Arc::ptr_eq(&find(&all, Some(&all[from]), &original, &all[to].colours).unwrap().0, &all[to]));
+        }
+        for by in [0x34, 0x74, 0xAC] {
+            let now = all[0].colours.map(|c| (0..3).fold(0, |o, i| o << 8 | (channel(c, i) - by).max(0) as u32));
+            assert!(Arc::ptr_eq(&find(&all, Some(&all[0]), &original, &now).unwrap().0, &all[0]));
         }
     }
 
