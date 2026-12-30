@@ -538,6 +538,9 @@ struct EmuHost {
     hint_lines: std::collections::VecDeque<(&'static str, String)>,
     /// how many letters of the hint's line have printed, in sixths of a letter
     hint_printed: usize,
+    /// for how many frames the menu has been sliding away for it, and is still to slide back after it
+    hint_out: usize,
+    hint_back: usize,
     /// the game's "press to go on" mark, to show when a hint's line has printed; and the frames it's been showing
     spinner: snatcher::hints::Spinner,
     spin_t: usize,
@@ -886,14 +889,14 @@ impl EmuHost {
                 self.load_menu = shown;
             }
             Outcome::Back => {
+                // the game's menu slides back, which ends it
                 self.load_menu = None;
-                self.shared.log_open.store(false, Ordering::Relaxed);
-                self.hold_pad = true;
-                self.mouse_prev = buttons;
-                self.show_game(pixels, w, h, stride);
+                self.hint_mouse_prev = buttons;
+                self.hint_step(0, pixels, w, h, stride);
             }
             Outcome::Load(slot) => {
                 self.load_menu = None;
+                self.hint_out = 0;
                 self.shared.log_open.store(false, Ordering::Relaxed);
                 self.quick = Some(snatcher::quick_load::QuickLoad::new(slot));
                 self.quick_frames = 0;
@@ -976,6 +979,7 @@ impl EmuHost {
         self.hint_lines = snatcher::hints::conversation(who, self.hints_asked - 1, hint.as_ref()).into();
         self.hint_armed = false;
         self.hint_printed = 0;
+        (self.hint_out, self.hint_back) = (0, snatcher::hints::SLIDE);
         self.hint_mouse_prev = u32::MAX;
         self.shared.log_close.store(false, Ordering::Relaxed);
         self.shared.log_open.store(true, Ordering::Relaxed);
@@ -990,7 +994,17 @@ impl EmuHost {
         self.hint_mouse_prev = buttons;
         if self.shared.log_close.swap(false, Ordering::Relaxed) {
             self.hint_lines.clear();
+            // back from where it got to, unless it's on its way already
+            self.hint_back = self.hint_back.min(self.hint_out);
             self.load_after_talk = false;
+        } else if self.hint_out < snatcher::hints::SLIDE && !self.hint_lines.is_empty() {
+            // the menu goes first, as it does for the game's own
+            let mut frame = self.picture(pixels, w, h, stride, false);
+            snatcher::hints::slide(&mut frame, w, h, self.hint_out);
+            self.hint_out += 1;
+            self.show(&frame, w, h, w);
+            self.title_frame = frame;
+            return;
         } else {
             let down = actions & 0xFF != 0 || actions & Action::Hints.bit() != 0 || buttons != 0;
             let length = self.hint_lines.front().map_or(0, |l| l.1.len() * 6);
@@ -1031,12 +1045,24 @@ impl EmuHost {
                 self.load_menu = Some(snatcher::load_menu::LoadMenu::new(self.save_files));
                 self.load_armed = false;
             }
+            _ if self.hint_back > 0 => {
+                self.hint_lines.clear();
+                let mut frame = self.picture(pixels, w, h, stride, false);
+                snatcher::hints::slide(&mut frame, w, h, self.hint_back);
+                self.hint_back -= 1;
+                self.show(&frame, w, h, w);
+                self.title_frame = frame;
+            }
             _ => {
                 self.hint_lines.clear();
+                self.hint_out = 0;
                 self.shared.log_open.store(false, Ordering::Relaxed);
                 self.show_game(pixels, w, h, stride);
                 self.hold_pad = true;
                 self.mouse_prev = buttons;
+                // the press that ended it is no new one
+                self.pause_button = actions & Action::Pause.bit() != 0;
+                self.hints_button = actions & Action::Hints.bit() != 0;
             }
         }
     }
@@ -1135,7 +1161,10 @@ impl EmuHost {
         }
         if let Some(s) = &mut self.shown_art {
             s.raised = 0;
-            s.art.mark(&self.numbers, s.up, &mut frame);
+            match &s.tear {
+                Some(t) => s.art.mark_torn(&self.numbers, t, &mut frame),
+                None => s.art.mark(&self.numbers, s.up, &mut frame),
+            }
         }
         if let Some(font) = &self.log.font {
             snatcher::save_screen::draw(&mut frame, w, h, font, &self.save_places);
@@ -1286,7 +1315,10 @@ impl Host for EmuHost {
         let found = Some(&self.arts).filter(|_| own).and_then(|all| art::find(all, last_in(all).as_ref(), numbers, colours));
         // the other version's own colours can't be told for a scene in quite others, such as the greys of a memory
         let found = found.or_else(|| theirs.and_then(|all| art::find(all, last_in(all).as_ref(), numbers, colours)).or_else(|| sign.and_then(|s| s.find(numbers))).filter(|(a, _)| a.misfit(colours, &a.fade(colours)) < 0.15));
-        self.shown_art = found.map(|(a, up)| art::Shown { fade: a.fade(colours), art: a, up, raised: 0 });
+        self.shown_art = found.map(|(a, up)| art::Shown { fade: a.fade(colours), art: a, up, raised: 0, tear: None }).or_else(|| {
+            let (a, tear) = art::find_torn(theirs?, numbers, colours)?;
+            Some(art::Shown { fade: a.fade(colours), art: a, up: 0, raised: 0, tear: Some(tear) })
+        });
     }
 
     fn drawn_by(&mut self, who: Result<String, String>) {
@@ -1336,6 +1368,7 @@ impl Host for EmuHost {
             self.load_talks += 1;
             self.hint_armed = false;
             self.hint_printed = 0;
+            (self.hint_out, self.hint_back) = (0, snatcher::hints::SLIDE);
             self.spin_t = 0;
             self.hint_mouse_prev = u32::MAX;
             self.load_after_talk = true;
@@ -1351,7 +1384,7 @@ impl Host for EmuHost {
         }
         self.spinner.learn(pixels, stride, h, self.text_waiting && self.hint_lines.is_empty());
         // a hint being shown: the game goes on beneath it, sound and all, with no input until it's done
-        if !self.hint_lines.is_empty() {
+        if !self.hint_lines.is_empty() || self.hint_out > 0 {
             self.hint_step(actions, pixels, w, h, stride);
             self.pad = 0;
             self.fast_forward = false;
@@ -1431,6 +1464,7 @@ impl Host for EmuHost {
             self.save_target = None;
             self.grid_target = None;
             self.hint_lines.clear();
+            self.hint_out = 0;
             self.hint_asked = None;
             self.shared.log_open.store(false, Ordering::Relaxed);
             // started again from the beginning: this call doesn't come back
@@ -2243,7 +2277,7 @@ Details are in {}", info, crash_path.display()));
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, drift: Drift::default(), arts: art::load(&cue_for_host.with_file_name("art")), shown_art: None, pce_loading: Some(pce_loading), pce_arts: Vec::new(), pce_sign: None, pce_moving: Moving::default(), saturn_loading: Some(saturn_loading), saturn_arts: Vec::new(), saturn_moving: Moving::default(), numbers: Vec::new(), pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, drift: Drift::default(), arts: art::load(&cue_for_host.with_file_name("art")), shown_art: None, pce_loading: Some(pce_loading), pce_arts: Vec::new(), pce_sign: None, pce_moving: Moving::default(), saturn_loading: Some(saturn_loading), saturn_arts: Vec::new(), saturn_moving: Moving::default(), numbers: Vec::new(), pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, hint_out: 0, hint_back: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
             sched::run(machine, host);
         })
         .expect("game thread");

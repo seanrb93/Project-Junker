@@ -105,7 +105,24 @@ pub struct Moving {
     known: HashMap<u64, Vec<Known>>,
     /// the scene most was from last time
     last: usize,
+    /// what was swapped last time
+    kept: Vec<Kept>,
+    /// the colours there were last time
+    colours: Option<[u32; 64]>,
 }
+
+/// Something that was swapped: what its sprites look like, where the first was, and for how many frames it has been kept
+/// without being told again.
+struct Kept {
+    looks: Vec<u64>,
+    at: (i32, i32),
+    swap: Swap,
+    age: u32,
+}
+
+/// For how many frames something stays swapped when its colours are suddenly none it can have. The game can have others'
+/// there for a frame as it changes what's on the screen.
+const KEEP: u32 = 2;
 
 /// A frame that the sprites from one place in the list on are.
 struct Match<'a> {
@@ -336,7 +353,9 @@ impl Moving {
         // the lowest number of those that have as much
         let mut order: Vec<(usize, f32)> = scenes.into_iter().collect();
         order.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        self.last = order.first().map_or(0, |o| o.0);
+        // in black they could be any scene's
+        let lit = matches.iter().flatten().any(|m| !m.dark && !m.known.gone);
+        self.last = order.first().filter(|_| lit).map_or(0, |o| o.0);
         let rank = |m: &Match| order.iter().position(|o| m.known.scenes.contains(&o.0)).unwrap_or(usize::MAX);
         let mut found: Vec<(usize, Match)> = Vec::new();
         let mut next = 0;
@@ -383,6 +402,28 @@ impl Moving {
                 }
             }
         }
+        let free = |swaps: &[Swap], from: usize, n: usize| swaps.iter().all(|s| s.first + s.count <= from || s.first >= from + n);
+        // when the rest changes too it's the light that did, as in lightning
+        let now = lines.get(70).map(|l| l.0.colours);
+        let steady = |list: &[Part]| {
+            let own = |c: usize| list.iter().any(|p| (p.3 >> 13 & 3) as usize == c / 16);
+            now.zip(self.colours).is_some_and(|(a, b)| (0..64).all(|c| a[c] == b[c] || own(c)))
+        };
+        let mut still = Vec::new();
+        for k in std::mem::take(&mut self.kept).into_iter().filter(|k| k.age < KEEP) {
+            let n = k.looks.len();
+            let near = |p: &Part| (p.1 - k.at.0).abs() <= 8 && (p.0 - k.at.1).abs() <= 8;
+            if let Some(first) = (0..(list.len() + 1).saturating_sub(n)).find(|&i| looks[i..i + n] == k.looks && near(&list[i]) && free(&swaps, i, n) && steady(&list[i..i + n])) {
+                let at = (list[first].1, list[first].0);
+                let swap = Swap { first, x: k.swap.x + at.0 - k.at.0, y: k.swap.y + at.1 - k.at.1, ..k.swap };
+                swaps.push(swap.clone());
+                still.push(Kept { at, swap, age: k.age + 1, ..k });
+            }
+        }
+        let told = swaps.len() - still.len();
+        self.colours = now;
+        // black is no light to show it in once there's one
+        self.kept = swaps[..told].iter().filter(|s| *s.light != [[0; 256]; 3]).map(|s| Kept { looks: looks[s.first..s.first + s.count].to_vec(), at: (list[s.first].1, list[s.first].0), swap: s.clone(), age: 0 }).chain(still).collect();
         swaps
     }
 }
@@ -504,10 +545,40 @@ mod tests {
         assert!(m.find(&sprites, &art, &lines(4), None).is_empty());
         let mut light: Fade = [std::array::from_fn(|i| i as u8); 3];
         assert_eq!(m.find(&sprites, &art, &lines(4), Some(light))[0].pixel(89, 46), Some(1));
-        // changing by itself, it stays the game's; with the background, it's in the same light
+        // changing by itself, it's the game's after a moment; with the background, it's in the same light
+        (0..KEEP).for_each(|_| assert_eq!(m.find(&sprites, &art, &lines(1), Some(light)).len(), 1));
         assert!(m.find(&sprites, &art, &lines(1), Some(light)).is_empty());
         light = light.map(|l| l.map(|v| v / 4));
         assert_eq!(m.find(&sprites, &art, &lines(1), Some(light))[0].pixel(100, 46), Some(3));
+    }
+
+    #[test]
+    fn a_frame_in_other_colours_does_not_show_the_games_own() {
+        let mut art = vec![0; 0x10000];
+        let mut m = moving(&mut art, 5);
+        let at = |x| list(&[(46, 0, 0x2001, x), (46, 4, 0x2002, x + 8)]);
+        let mut wrong = lines(4);
+        wrong.iter_mut().for_each(|l| (17..32).for_each(|c| l.0.colours[c] = if c % 2 == 0 { 0xFF0000 } else { 0x00FF00 }));
+        // nothing to keep yet
+        assert!(m.find(&at(88), &art, &wrong, None).is_empty());
+        m.find(&at(88), &art, &lines(4), None);
+        // it goes with the sprites, but not to others further off, and not for long
+        let kept = m.find(&at(90), &art, &wrong, None);
+        assert_eq!(kept.iter().map(|s| (s.first, s.count, s.x, s.y)).collect::<Vec<_>>(), [(0, 2, 90, 46)]);
+        assert_eq!(kept[0].pixel(91, 46), Some(1));
+        assert_eq!(m.find(&at(90), &art, &wrong, None).len(), 1);
+        assert!(m.find(&at(90), &art, &wrong, None).is_empty());
+        m.find(&at(88), &art, &lines(4), None);
+        assert!(m.find(&at(120), &art, &wrong, None).is_empty());
+        // nor when the rest changes with it, as it does in lightning
+        m.find(&at(88), &art, &lines(4), None);
+        wrong.iter_mut().for_each(|l| l.0.colours[40] = 0x123456);
+        assert!(m.find(&at(88), &art, &wrong, None).is_empty());
+        // nor when it was only black
+        m.find(&at(88), &art, &lines(0), None);
+        let mut lit = lines(0);
+        lit.iter_mut().for_each(|l| (17..32).for_each(|c| l.0.colours[c] = if c % 2 == 0 { 0xFF0000 } else { 0x00FF00 }));
+        assert!(m.find(&at(88), &art, &lit, None).is_empty());
     }
 
     #[test]

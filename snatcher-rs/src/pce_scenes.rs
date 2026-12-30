@@ -24,8 +24,8 @@ const WORDS: usize = 0x8000;
 #[rustfmt::skip]
 const PAIRS: &[(&str, &[(u8, u8, u8)])] = &[
     ("A0", &[(0, 38, 0)]),
-    ("B0", &[(2, 60, 1)]),
-    ("F0", &[(0, 62, 0), (2, 62, 1), (3, 62, 2), (6, 14, 4), (7, 64, 0)]),
+    ("B0", &[(0, 60, 0), (1, 60, 0), (2, 60, 1)]),
+    ("F0", &[(0, 62, 0), (2, 62, 1), (3, 62, 2), (5, 63, 0), (6, 14, 4), (7, 64, 0)]),
     ("F4", &[(1, 15, 5), (3, 66, 2), (5, 15, 1), (7, 67, 2), (9, 67, 3)]),
     ("G0", &[(0, 34, 0), (8, 35, 0), (10, 35, 1), (11, 36, 0)]),
     ("H00", &[(0, 5, 0), (1, 5, 1)]),
@@ -33,7 +33,7 @@ const PAIRS: &[(&str, &[(u8, u8, u8)])] = &[
     ("H03", &[(0, 8, 0), (1, 8, 1)]),
     ("H04", &[(0, 9, 0)]),
     ("H05", &[(0, 10, 0), (1, 10, 1)]),
-    ("H06", &[(1, 11, 1), (2, 11, 2)]),
+    ("H06", &[(0, 11, 0), (1, 11, 1), (2, 11, 2)]),
     ("H07", &[(0, 12, 0), (1, 12, 1)]),
     ("H08", &[(3, 13, 3)]),
     ("H09", &[(5, 41, 0), (11, 15, 3)]),
@@ -47,22 +47,24 @@ const PAIRS: &[(&str, &[(u8, u8, u8)])] = &[
     ("P0", &[(0, 31, 0), (1, 31, 1), (5, 32, 0)]),
     ("Q3", &[(1, 53, 1), (4, 50, 0), (5, 50, 1), (7, 50, 3), (11, 52, 0), (12, 52, 1), (14, 54, 1)]),
     ("Q5", &[(0, 55, 0), (1, 55, 1), (7, 57, 4)]),
-    ("Q8", &[(0, 58, 0), (1, 58, 1), (2, 58, 2), (4, 58, 4), (6, 58, 6)]),
+    ("Q8", &[(0, 58, 0), (1, 58, 1), (2, 58, 2), (3, 58, 3), (4, 58, 4), (6, 58, 6)]),
     ("S0", &[(0, 27, 0), (1, 27, 1), (2, 27, 2), (3, 27, 3)]),
     ("S2", &[(1, 29, 1), (2, 29, 2)]),
     ("T0", &[(0, 69, 0), (1, 69, 1)]),
-    ("U0", &[(1, 61, 1), (4, 61, 4), (5, 61, 5)]),
+    ("U0", &[(1, 61, 1), (3, 61, 3), (4, 61, 4), (5, 61, 5)]),
     ("Y00", &[(0, 72, 0), (1, 74, 1), (2, 72, 1), (3, 73, 1), (4, 70, 0), (7, 71, 0), (9, 72, 2)]),
     ("Y01", &[(0, 75, 0), (1, 73, 0), (6, 76, 0), (11, 77, 0), (12, 77, 3)]),
     ("Y03", &[(0, 78, 0), (2, 79, 0)]),
     ("Y04", &[(0, 77, 5), (1, 72, 4), (2, 81, 0), (3, 80, 0)]),
-    ("Y06", &[(1, 83, 0), (3, 87, 0), (4, 85, 0), (6, 77, 2)]),
-    ("Y07", &[(0, 90, 0), (1, 92, 1), (2, 88, 0), (3, 84, 1), (5, 89, 2)]),
+    ("Y06", &[(1, 83, 0), (2, 84, 0), (3, 87, 0), (4, 85, 0), (6, 77, 2)]),
+    ("Y07", &[(0, 90, 0), (1, 92, 1), (2, 88, 0), (3, 84, 1), (4, 89, 0), (5, 89, 2)]),
     ("Y08", &[(0, 97, 0), (1, 91, 0), (2, 92, 0), (6, 89, 1)]),
     ("Y09", &[(0, 93, 0)]),
     ("Y11", &[(0, 95, 0), (1, 88, 1)]),
+    ("Y12", &[(0, 101, 0)]),
     ("Y13", &[(0, 98, 1), (2, 99, 0)]),
     ("Y14", &[(3, 99, 1)]),
+    ("Y16", &[(2, 102, 4), (6, 102, 7)]),
 ];
 
 /// Scenes that are the same drawing as one of those, in a light the PC Engine's picture can't be shown in: they stay as
@@ -105,14 +107,21 @@ pub fn backgrounds(game: &Disc, pce: &Disc) -> Vec<Arc<Art>> {
             let at = (y + i) * 256 + x;
             screen[at..at + w].copy_from_slice(row);
         }
-        all.extend(Art::new(screen, colours, new, w, h).map(Arc::new));
+        // the new picture is for what's replaced, and the range's is a little narrower
+        let new: Vec<u32> = new;
+        let across = new.len() / h;
+        all.extend(Art::new(screen, colours, new, across, h).map(Arc::new));
     };
     for (name, pairs) in PAIRS {
         let Some(own) = game.read_file(&format!("DATA_{name}.BIN")) else { continue };
         for &(n, file, scene) in *pairs {
             let theirs = files[file as usize].get_or_insert_with(|| File::read(pce, file as usize));
-            let Some(new) = theirs.as_ref().and_then(|f| f.picture(scene as usize, WINDOW)) else { continue };
-            let Some((numbers, colours)) = scenes::background(&own, n as usize) else { continue };
+            let Some(mut new) = theirs.as_ref().and_then(|f| f.picture(scene as usize, WINDOW)) else { continue };
+            let Some((mut numbers, colours)) = scenes::background(&own, n as usize) else { continue };
+            if (*name, n as usize) == scenes::RANGE {
+                numbers.iter_mut().enumerate().filter(|(i, _)| scenes::meters(i % w, i / w)).for_each(|(_, c)| *c = OUTSIDE);
+                new = new.chunks_exact(w).flat_map(|row| &row[1..w - 1]).copied().collect();
+            }
             add(numbers, colours, new);
         }
     }

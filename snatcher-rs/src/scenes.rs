@@ -415,6 +415,14 @@ pub fn plane(file: &[u8], n: usize, front: bool) -> Option<Vec<u8>> {
 /// The window above the text, in the planes: x, y, width, height.
 pub const WINDOW: (usize, usize, usize, usize) = (32, 8, 192, 128);
 
+/// The shooting range's file and scene.
+pub const RANGE: (&str, usize) = ("H06", 0);
+
+/// Whether a place in the window is one of the range's meters, or the signs below them, that its sprites are drawn for.
+pub fn meters(x: usize, y: usize) -> bool {
+    !(1..191).contains(&x) || y >= 103 && !(8..184).contains(&x)
+}
+
 /// Scene `n` of `file` (such as "DATA_S0.BIN") as the window above the text shows it when it opens, with the sprites
 /// that start visible: 192 x 128, 0xRRGGBB, top row first.
 pub fn picture(disc: &Disc, file: &str, n: usize) -> Option<Vec<u32>> {

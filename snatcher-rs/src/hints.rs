@@ -292,9 +292,38 @@ pub fn draw_line(frame: &mut [u32], w: usize, h: usize, font: &Font, name: &str,
     }
 }
 
+/// For how many frames the game slides a menu off the bottom of the screen, or back up onto it.
+pub const SLIDE: usize = 5;
+
+/// The text area as it is that many frames down, with the bar gone from the menu's chosen line.
+pub fn slide(frame: &mut [u32], w: usize, h: usize, frames: usize) {
+    const BAR: u32 = 0x3457FF;
+    let Some(area) = frame.get_mut(TEXT_TOP * w..h * w) else { return };
+    area.iter_mut().filter(|p| **p & 0xFFFFFF == BAR).for_each(|p| *p = 0);
+    let down = (frames * 19 * w).min(area.len());
+    area.copy_within(..area.len() - down, down);
+    area[..down].fill(0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_slides_down_without_its_bar() {
+        let (w, h) = (8, 224);
+        let mut f = vec![1; w * h];
+        f[TEXT_TOP * w] = 0x3457FF;
+        f[TEXT_TOP * w + 1] = 7;
+        let mut two = f.clone();
+        slide(&mut f, w, h, 0);
+        assert_eq!(f[TEXT_TOP * w..][..3], [0, 7, 1]);
+        slide(&mut two, w, h, 2);
+        assert_eq!((two[TEXT_TOP * w - 1], two[TEXT_TOP * w + 1], two[(TEXT_TOP + 38) * w + 1]), (1, 0, 7));
+        slide(&mut two, w, h, SLIDE);
+        assert!(two[TEXT_TOP * w..].iter().all(|p| *p == 0));
+        slide(&mut two[..9], w, h, 1);
+    }
 
     #[test]
     fn hints_are_read_by_file_in_order() {

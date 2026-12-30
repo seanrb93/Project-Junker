@@ -9,6 +9,7 @@ use crate::disc::{self, Disc};
 use crate::pce_sprites::{Frame, Moving};
 use crate::scenes::{self, WINDOW};
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -70,10 +71,28 @@ const PAIRS: &[(&str, &[(u8, u16, u8, &[u8])])] = &[
     ("Y14", &[(3, 157, 0, &[]), (4, 156, 0, &[0]), (7, 100, 0, &[])]),
 ];
 
+/// The scene the game shows with interference: a call on the videophone.
+const TORN: (&str, u8) = ("H07", 3);
+
+/// The shooting range, which fills more of the screen than a scene: the Saturn's file, and where in its picture the game's is. The Saturn has no meters at the sides, nor the signs below them: those stay the game's.
+const RANGE: (usize, (i32, i32)) = (284, (40, 16));
+
+/// Colours that show half of the background behind them, by file: which frames, their set, and the first and last colour. The
+/// game's scripts say which. The lobby's door (458) is solid there in red light (476), and see-through here to match.
+type Glass = (RangeInclusive<usize>, usize, RangeInclusive<u8>);
+const GLASS: &[(usize, &[Glass])] = &[
+    (149, &[(4..=4, 2, 0..=31)]),
+    (458, &[(0..=4, 1, 255..=255), (0..=4, 2, 255..=255), (5..=5, 2, 1..=255)]),
+    (476, &[(0..=4, 2, 255..=255), (5..=5, 2, 1..=255)]),
+];
+
 /// The game's animations and the Saturn's frames for them, a line for frames that are apart by the same amount: the game's
 /// file, its scenes and table (hexadecimal); the Saturn's file; how far right and down of the object its pictures are from
-/// where they have themselves; then the frames by number, with the Saturn's after a colon if it's another. A line with `-`
-/// has frames to leave out: a part of a face, say, that would be over the Saturn's.
+/// where they have themselves; then the frames by number, with the Saturn's after a colon if it's another. After that, `@`
+/// and a number is a set of colours to use instead of its own, and `-` and a frame leaves only what's different from
+/// that: eyes, say, when the Saturn has whole heads. `#` and a place in the game's file (hexadecimal) are the 15 colours it shows it
+/// in when they aren't the scene's. A line with just a `-` has frames to leave out: a part of a face that
+/// would be over the Saturn's.
 const SPRITES: &str = include_str!("saturn_sprites.txt");
 
 /// The Saturn version's disc.
@@ -100,6 +119,7 @@ struct File {
     colours: Vec<u32>,
     graphics: Vec<u8>,
     frames: Vec<Vec<Part>>,
+    glass: &'static [Glass],
 }
 
 fn word(d: &[u8], at: usize) -> Option<usize> {
@@ -180,8 +200,8 @@ impl File {
         Some(file)
     }
 
-    /// Frame `n`: where it is on a background, and its pixels with clear ones 0.
-    fn frame(&self, n: usize) -> Option<(i32, i32, Frame)> {
+    /// Frame `n`, in another set of colours if there's one: where it is on a background, and its pixels with clear ones 0.
+    fn frame(&self, n: usize, other: Option<usize>) -> Option<(i32, i32, Frame)> {
         let parts = self.frames.get(n)?;
         let edge = |of: &dyn Fn(&Part) -> i32| parts.iter().map(of).min();
         let (x, y) = (edge(&|p| p.x)?, edge(&|p| p.y)?);
@@ -192,30 +212,37 @@ impl File {
         let mut pixels = vec![0; (w * h) as usize];
         for p in parts {
             // a set that isn't there is the last
-            let set = p.set.min((self.colours.len() / 256).checked_sub(1)?) * 256;
+            let set = other.unwrap_or(p.set).min((self.colours.len() / 256).checked_sub(1)?) * 256;
             let from = self.graphics.get(p.from..p.from + p.w * p.h)?;
             for (i, &c) in from.iter().enumerate().filter(|c| *c.1 != 0) {
-                let at = (p.y - y) as usize + i / p.w;
-                pixels[at * w as usize + (p.x - x) as usize + i % p.w] = 0xFF000000 | self.colours[set + c as usize];
+                let (across, down) = ((p.x - x) as usize + i % p.w, (p.y - y) as usize + i / p.w);
+                let mut colour = self.colours[set + c as usize];
+                if self.glass.iter().any(|(of, there, colours)| of.contains(&n) && there * 256 == set && colours.contains(&c)) {
+                    let behind = self.behind(x + across as i32, y + down as i32).map_or(colour, |b| self.colours[b as usize]);
+                    colour = (colour & 0xFEFEFE) / 2 + (behind & 0xFEFEFE) / 2;
+                }
+                pixels[down * w as usize + across] = 0xFF000000 | colour;
             }
         }
         Some((x, y, Frame { w: w as usize, h: h as usize, pixels }))
     }
 
-    /// The background in one of its sets of colours, with these frames on it.
-    fn picture(&self, set: usize, with: &[u8]) -> Option<Vec<u32>> {
+    /// The background's colour number at a place: it's in squares of 16, each of four of 8.
+    fn behind(&self, x: i32, y: i32) -> Option<u8> {
+        let across = SIZE.0 / if self.background.len() > SIZE.0 * SIZE.1 { 8 } else { 16 };
+        let (x, y) = (usize::try_from(x).ok().filter(|x| *x < across * 16)?, usize::try_from(y).ok()?);
+        self.background.get((y / 16 * across + x / 16) * 256 + (y / 8 % 2 * 2 + x / 8 % 2) * 64 + y % 8 * 8 + x % 8).copied()
+    }
+
+    /// The background from a place on, in one of its sets of colours, with these frames on it.
+    fn picture(&self, set: usize, with: &[u8], (left, top): (i32, i32)) -> Option<Vec<u32>> {
         let colours = self.colours.get(set * 256..set * 256 + 256)?;
-        if self.background.is_empty() {
-            return None;
-        }
         let (w, h) = SIZE;
-        let across = if self.background.len() > w * h { w / 8 } else { w / 16 };
-        // in squares of 16, each of four of 8
-        let mut out: Vec<u32> = (0..w * h).map(|i| (i % w, i / w)).map(|(x, y)| self.background[(y / 16 * across + x / 16) * 256 + (y / 8 % 2 * 2 + x / 8 % 2) * 64 + y % 8 * 8 + x % 8]).map(|c| colours[c as usize]).collect();
+        let mut out = (0..w * h).map(|i| self.behind(left + (i % w) as i32, top + (i / w) as i32).map(|c| colours[c as usize])).collect::<Option<Vec<u32>>>()?;
         for &n in with {
-            let (left, top, f) = self.frame(n as usize)?;
+            let (x, y, f) = self.frame(n as usize, None)?;
             for (i, &p) in f.pixels.iter().enumerate().filter(|p| *p.1 != 0) {
-                let (x, y) = (left + (i % f.w) as i32, top + (i / f.w) as i32);
+                let (x, y) = (x - left + (i % f.w) as i32, y - top + (i / f.w) as i32);
                 if (0..w as i32).contains(&x) && (0..h as i32).contains(&y) {
                     out[y as usize * w + x as usize] = p & 0xFFFFFF;
                 }
@@ -238,6 +265,17 @@ fn frames(d: &[u8]) -> Option<Vec<Vec<Part>>> {
         Some(Part { x: signed(at + 8)?, y: signed(at + 10)?, w: size >> 8, h: size & 255, set: word(d, at + 4)? >> 8, from: word(d, at + 6)? * 8 })
     };
     (0..count).map(|k| long(d, list + k * 4)).map(|at| at.and_then(|at| (0..word(d, at).filter(|&n| n <= SPRITES_MOST)?).map(|i| part(at + 8 + i * 12)).collect())).collect()
+}
+
+/// Frames as in the list: the game's, the Saturn's, a set of colours if it's not its own, one to leave out what's in, and
+/// where the game's colours for it are.
+type Pair = (usize, usize, Option<usize>, Option<usize>, Option<usize>);
+fn pair(p: &str) -> Option<Pair> {
+    let (p, at) = p.split_once('#').map_or((p, None), |(p, at)| (p, usize::from_str_radix(at, 16).ok()));
+    let (k, rest) = p.split_once(':').unwrap_or((p, p));
+    let (rest, less) = rest.split_once('-').map_or((rest, None), |(r, less)| (r, less.parse().ok()));
+    let (q, set) = rest.split_once('@').map_or((rest, None), |(q, set)| (q, set.parse().ok()));
+    Some((k.parse().ok()?, q.parse().ok()?, set, less, at))
 }
 
 /// For the game's pixels, four for every five.
@@ -279,7 +317,8 @@ impl Saturn {
 
     fn file(&self, n: usize) -> Option<File> {
         let &(at, len) = self.table.get(n)?;
-        File::read(&unpack(self.data.get(at..at + len)?)?)
+        let glass = GLASS.iter().find(|g| g.0 == n).map_or(&[][..], |g| g.1);
+        Some(File { glass, ..File::read(&unpack(self.data.get(at..at + len)?)?)? })
     }
 
     /// The Saturn's backgrounds, each to go in place of the game's own.
@@ -292,7 +331,7 @@ impl Saturn {
             let mut seen: Vec<(Vec<u8>, [u32; 64])> = Vec::new();
             for &(n, file, set, with) in *pairs {
                 let theirs: &Option<File> = files.entry(file).or_insert_with(|| self.file(file as usize));
-                let Some(new) = theirs.as_ref().and_then(|f| f.picture(set as usize, with)) else { continue };
+                let Some(new) = theirs.as_ref().and_then(|f| f.picture(set as usize, with, (0, 0))) else { continue };
                 let Some((numbers, colours)) = scenes::background(&own, n as usize) else { continue };
                 // several scenes can have the very same
                 if seen.iter().any(|s| s.0 == numbers && s.1 == colours) {
@@ -302,11 +341,33 @@ impl Saturn {
                 for (i, row) in numbers.chunks_exact(w).enumerate() {
                     screen[(y + i) * 256 + x..][..w].copy_from_slice(row);
                 }
-                all.extend(Art::new(screen, colours, new, SIZE.0, SIZE.1).map(Arc::new));
+                all.extend(Art::new(screen, colours, new, SIZE.0, SIZE.1).map(|mut a| {
+                    a.tears = (*name, n) == TORN;
+                    Arc::new(a)
+                }));
                 seen.push((numbers, colours));
             }
         }
+        all.extend(self.range(game).map(Arc::new));
         all
+    }
+
+    fn range(&self, game: &Disc) -> Option<Art> {
+        let ((name, n), (file, at)) = (scenes::RANGE, RANGE);
+        let (left, top, w, _) = WINDOW;
+        let new = self.file(file)?.picture(0, &[], at)?;
+        let (numbers, colours) = scenes::background(&game.read_file(&format!("DATA_{name}.BIN"))?, n)?;
+        let mut screen = vec![OUTSIDE; 256 * 224];
+        for (i, &c) in numbers.iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            if !scenes::meters(x, y) {
+                screen[(top + y) * 256 + left + x] = c;
+            }
+        }
+        // the new picture is for what's replaced, from its first column to its last
+        let (from, to) = (SIZE.0 / w, SIZE.0 - SIZE.0 / w);
+        let new = new.chunks_exact(SIZE.0).flat_map(|row| &row[from..to]).copied().collect();
+        Art::new(screen, colours, new, to - from, SIZE.1)
     }
 
     /// What moves on them, and who's speaking.
@@ -321,7 +382,7 @@ impl Saturn {
             let (name, scenes, table, file) = (next(), next(), usize::from_str_radix(next(), 16).unwrap_or(0), next());
             // none for those to leave out
             let theirs = file.parse::<usize>().ok().map(|n| (n, next().parse().unwrap_or(0), next().parse().unwrap_or(0)));
-            let pairs: Vec<(usize, usize)> = words.filter_map(|p| p.split_once(':').unwrap_or((p, p)).0.parse().ok().zip(p.rsplit(':').next()?.parse().ok())).collect();
+            let pairs: Vec<_> = words.filter_map(pair).collect();
             let Some(own) = own_files.entry(name).or_insert_with(|| game.read_file(&format!("DATA_{name}.BIN"))) else { continue };
             for scene in scenes.split(',').filter_map(|s| s.parse::<usize>().ok()) {
                 let Some((art, colours)) = own_scenes.entry((name, scene)).or_insert_with(|| {
@@ -333,14 +394,21 @@ impl Saturn {
                 };
                 let next = names.len() + 1;
                 let id = *names.entry((name, scene)).or_insert(next);
-                for &(k, q) in &pairs {
+                for &(k, q, set, less, at) in &pairs {
                     let Some(parts) = scenes::frame(own, table, k) else { continue };
                     let new = match theirs {
                         None => Moving::nothing(art, &parts, &colours[0]),
                         Some((n, dx, dy)) => {
                             let of: &Option<File> = files.entry(n).or_insert_with(|| self.file(n));
-                            let picture = pictures.entry((n, q)).or_insert_with(|| {
-                                let (x, y, f) = of.as_ref()?.frame(q)?;
+                            let picture = pictures.entry((n, q, set, less)).or_insert_with(|| {
+                                let (x, y, mut f) = of.as_ref()?.frame(q, set)?;
+                                if let Some(less) = less {
+                                    let (lx, ly, l) = of.as_ref()?.frame(less, set)?;
+                                    if (lx, ly, l.w, l.h) != (x, y, f.w, f.h) {
+                                        return None;
+                                    }
+                                    f.pixels.iter_mut().zip(&l.pixels).filter(|(a, b)| a == b).for_each(|(a, _)| *a = 0);
+                                }
                                 let f = Arc::new(narrow(&f));
                                 let f = shared.get(&f).cloned().unwrap_or(f);
                                 shared.insert(f.clone());
@@ -350,6 +418,15 @@ impl Saturn {
                         }
                     };
                     if let Some(new) = new {
+                        if let Some(set) = at.and_then(|at| own.get(at..at + 30)) {
+                            // it can still be in the scene's for a frame, so they're known as well
+                            let mut colours = *colours;
+                            for (i, c) in set.chunks_exact(2).enumerate() {
+                                let c = crate::stage::rgb(u16::from_be_bytes([c[0], c[1]]));
+                                parts.iter().for_each(|p| colours.iter_mut().for_each(|l| l[(p.3 >> 9 & 0x30) as usize + 1 + i] = c));
+                            }
+                            m.add(art, parts.clone(), &colours, new.clone(), id, [false; 2]);
+                        }
                         m.add(art, parts, colours, new, id, [false; 2]);
                     }
                 }
@@ -402,18 +479,27 @@ mod tests {
     fn reads_a_picture_and_a_frame() {
         let d = file();
         let f = File::read(&d).unwrap();
-        let (x, y, sprite) = f.frame(0).unwrap();
+        let (x, y, sprite) = f.frame(0, None).unwrap();
         assert_eq!((x, y, sprite.w, sprite.h), (10, 3, 8, 1));
         assert_eq!((sprite.pixels[0], sprite.pixels[7]), (0xFF0000FF, 0));
-        let p = f.picture(0, &[0]).unwrap();
+        let p = f.picture(0, &[0], (0, 0)).unwrap();
         assert_eq!((p[0], p[3 * SIZE.0 + 10], p[3 * SIZE.0 + 17]), (0xFF0000, 0xFF, 0xFF0000));
-        assert!(f.frame(1).is_none() && f.picture(2, &[]).is_none());
+        assert!(f.frame(1, None).is_none() && f.picture(2, &[], (0, 0)).is_none() && f.picture(0, &[], (1, 0)).is_none());
+        assert_eq!(pair("3"), Some((3, 3, None, None, None)));
+        assert_eq!(pair("3:5@1-4"), Some((3, 5, Some(1), Some(4), None)));
+        assert_eq!(pair("3:5#6f"), Some((3, 5, None, None, Some(0x6F))));
+        assert_eq!(pair("3:5-4"), Some((3, 5, None, Some(4), None)));
+        assert!(pair("a").is_none() && pair("3:").is_none());
+        // seen through, but only in its own frame and set of colours
+        let through = |glass| File { glass, ..File::read(&d).unwrap() }.frame(0, None).unwrap().2.pixels;
+        assert_eq!((through(&[(0..=0, 1, 2..=3)])[0], through(&[(0..=0, 1, 2..=3)])[7]), (0xFF7F007F, 0));
+        assert_eq!(through(&[(0..=0, 0, 2..=3), (0..=0, 1, 3..=9), (1..=1, 1, 2..=3)])[0], 0xFF0000FF);
         // a sprite of no width
         let mut none = d.clone();
         let at = 40 + SIZE.0 * SIZE.1 + 1024 + 16 + 12 + 2;
         assert_eq!(none[at], 8);
         none[at] = 0;
-        assert!(File::read(&none).unwrap().frame(0).is_none());
+        assert!(File::read(&none).unwrap().frame(0, None).is_none());
         assert!((0..d.len()).step_by(97).all(|n| File::read(&d[..n]).is_none()));
     }
 
@@ -431,7 +517,7 @@ mod tests {
             assert!(w[1].split(',').all(|s| s.parse::<u8>().is_ok()) && usize::from_str_radix(w[2], 16).is_ok(), "{l}");
             let frames = if w[3] == "-" { 4 } else { 6 };
             assert!(w[3] == "-" || w[3..6].iter().all(|n| n.parse::<i32>().is_ok()), "{l}");
-            assert!(w.len() > frames && w[frames..].iter().all(|p| p.split(':').all(|n| n.parse::<u8>().is_ok())), "{l}");
+            assert!(w.len() > frames && w[frames..].iter().all(|p| pair(p).is_some()), "{l}");
         }
     }
 }

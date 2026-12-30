@@ -35,7 +35,7 @@ impl Host for Out {
         self.numbers = n.to_vec();
         let last = self.shown.take().map(|s| s.art);
         let was = last.is_some();
-        self.shown = art::find(&self.arts, last.as_ref(), n, colours).map(|(a, up)| Shown { fade: a.fade(colours), art: a, up, raised: 0 });
+        self.shown = art::find(&self.arts, last.as_ref(), n, colours).map(|(a, up)| Shown { fade: a.fade(colours), art: a, up, raised: 0, tear: None });
         self.finding += t.elapsed().as_secs_f64();
         if was != self.shown.is_some() {
             self.changes.push((self.frame + 1, !was));

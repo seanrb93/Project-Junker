@@ -40,6 +40,8 @@ pub struct Art {
     pub same: bool,
     /// one step of a shine, which a fade can come to look like
     pub shines: bool,
+    /// the game shows it with interference, for `find_torn`
+    pub tears: bool,
 }
 
 /// What the game has made of a background's colours, a table for each of red, green and blue.
@@ -106,12 +108,12 @@ impl Art {
         let own: Vec<usize> = (0..W * H).filter(|&i| telling(original[i])).collect();
         let probes = own.iter().copied().step_by((own.len() / 400).max(1)).collect();
         let same = (w, h) == (x1 - x0, y1 - y0) && (0..w * h).all(|i| colours.get(original[(y0 + i / w) * W + x0 + i % w] as usize) == Some(&new[i]));
-        Some(Art { original: original.into(), probes, colours, main, area: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, new, w, h, same, shines: false })
+        Some(Art { original: original.into(), probes, colours, main, area: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, new, w, h, same, shines: false, tears: false })
     }
 
     /// The same drawing at a step of a shine: other colours, and another new picture of the same size.
     pub fn step(&self, colours: [u32; 64], new: Vec<u32>) -> Art {
-        Art { original: self.original.clone(), probes: self.probes.clone(), colours, main: self.main.clone(), area: self.area, new, w: self.w, h: self.h, same: false, shines: true }
+        Art { original: self.original.clone(), probes: self.probes.clone(), colours, main: self.main.clone(), area: self.area, new, w: self.w, h: self.h, same: false, shines: true, tears: false }
     }
 
     /// Its colour numbers with those of a frame where it's `up` lines higher.
@@ -180,6 +182,42 @@ impl Art {
     /// same background and differ in what's on it. The first few are the text's.
     fn same_scene(&self, now: &[u32; 64]) -> bool {
         self.alike(now, (7..64).map(|c| (c, 1))) > 0.98
+    }
+
+    fn torn(&self, numbers: &[u8]) -> Option<Tear> {
+        let mut tear = [None; H];
+        let (mut told, mut there) = (0, 0);
+        for y in self.area.y..self.area.y + self.area.h {
+            let (own, now) = (&self.original[y * W..][..W], &numbers[y * W..][..W]);
+            let own: Vec<(usize, u8)> = (self.area.x..self.area.x + self.area.w).map(|x| (x, own[x])).filter(|p| telling(p.1)).collect();
+            // too little on it to go by
+            if own.len() < 24 {
+                tear[y] = Some(0);
+                continue;
+            }
+            told += 1;
+            // where it is, then a little either way
+            tear[y] = (0..=16i8).flat_map(|s| [s, -s]).find(|&s| {
+                let pairs = || own.iter().filter_map(|&(x, o)| Some((o, *now.get(x.checked_add_signed(s as isize)?)?))).filter(|p| p.1 != SPRITE);
+                let n = pairs().count();
+                n >= 24 && pairs().filter(|p| p.0 == p.1).count() * 10 > n * 8
+            });
+            there += tear[y].is_some() as usize;
+        }
+        (there * 8 >= told && there >= 8 && tear[self.area.y..self.area.y + self.area.h].iter().any(|t| *t != Some(0))).then_some(tear)
+    }
+
+    /// `mark` for a torn picture.
+    pub fn mark_torn(&self, numbers: &[u8], tear: &Tear, frame: &mut [u32]) {
+        for y in 0..H {
+            let Some(s) = tear[y] else { continue };
+            for x in 0..W {
+                let i = y * W + x;
+                if x.checked_add_signed(-s as isize).filter(|x| *x < W).is_some_and(|x| self.original[y * W + x] == numbers[i]) {
+                    frame[i] |= MARK;
+                }
+            }
+        }
     }
 
     /// Marks the pixels of `frame` that are the background's.
@@ -320,6 +358,15 @@ pub fn find(all: &[Arc<Art>], last: Option<&Arc<Art>>, numbers: &[u8], colours: 
     })
 }
 
+/// How far to the right each line of a torn picture is, or `None` for one that's all interference.
+pub type Tear = [Option<i8>; H];
+
+/// The one that's on show through a bad line, when `find` knows none: the game slides whole lines of the picture sideways,
+/// and draws noise over others. At least an eighth of its lines have to be there, and some of them slid or noise.
+pub fn find_torn(all: &[Arc<Art>], numbers: &[u8], colours: &[u32; 64]) -> Option<(Arc<Art>, Arc<Tear>)> {
+    all.iter().filter(|a| a.tears && a.same_light(colours) > 0.995).find_map(|a| Some((a.clone(), Arc::new(a.torn(numbers)?))))
+}
+
 /// A frame's replaced background.
 #[derive(Clone)]
 pub struct Shown {
@@ -328,11 +375,20 @@ pub struct Shown {
     /// how many of the game's pixels higher than the original it is: by the game, and then by this program
     pub up: isize,
     pub raised: usize,
+    /// only when its lines have come apart
+    pub tear: Option<Arc<Tear>>,
+}
+
+impl Shown {
+    /// How far line `y` of the game's picture has slid to the right.
+    fn slid(&self, y: usize) -> isize {
+        self.tear.as_ref().and_then(|t| *t.get(y + self.raised)?).unwrap_or(0) as isize
+    }
 }
 
 impl PartialEq for Shown {
     fn eq(&self, o: &Shown) -> bool {
-        Arc::ptr_eq(&self.art, &o.art) && self.fade == o.fade && self.up == o.up && self.raised == o.raised
+        Arc::ptr_eq(&self.art, &o.art) && self.fade == o.fade && self.up == o.up && self.raised == o.raised && self.tear == o.tear
     }
 }
 
@@ -371,11 +427,12 @@ impl Painter {
                 s.spawn(move || {
                     for (y, row) in rows.chunks_mut(dw).enumerate().map(|(y, row)| (t * per + y, row)) {
                         let from = &frame[y * H / r.h * W..][..W];
+                        let left = left as isize + shown.slid(y * H / r.h) * r.w as isize / W as isize;
                         let ny = (y as isize - top).clamp(0, h as isize - 1) as usize;
                         for (x, p) in row[r.x..r.x + r.w].iter_mut().enumerate() {
                             let mark = from[across[x]] >> 24;
                             if mark > 0 {
-                                *p = dim(through(new[ny * w + x.saturating_sub(left).min(w - 1)], light), mark - 1);
+                                *p = dim(through(new[ny * w + (x as isize - left).clamp(0, w as isize - 1) as usize], light), mark - 1);
                             }
                         }
                     }
@@ -389,7 +446,7 @@ impl Painter {
         let a = shown.art.area;
         let new = self.at_size(&shown.art, a.w, a.h);
         for (i, p) in frame.iter_mut().enumerate().filter(|(_, p)| **p >= MARK) {
-            let (x, y) = ((i % W).saturating_sub(a.x).min(a.w - 1), (i / W + shown.raised).saturating_add_signed(shown.up).saturating_sub(a.y).min(a.h - 1));
+            let (x, y) = (((i % W) as isize - a.x as isize - shown.slid(i / W)).clamp(0, a.w as isize - 1) as usize, (i / W + shown.raised).saturating_add_signed(shown.up).saturating_sub(a.y).min(a.h - 1));
             *p = dim(through(new[y * a.w + x], &shown.fade), (*p >> 24) - 1);
         }
     }
@@ -492,7 +549,7 @@ mod tests {
         let mut frame = vec![0; W * H];
         a.mark(&numbers(&a), 0, &mut frame);
         frame.iter_mut().for_each(|p| *p = dim(*p, 1));
-        let shown = Shown { art: a.clone(), fade: a.fade(&a.colours), up: 0, raised: 0 };
+        let shown = Shown { art: a.clone(), fade: a.fade(&a.colours), up: 0, raised: 0, tear: None };
         let mut buf = vec![0; W * H];
         Painter::default().paint(&mut buf, W, Rect { x: 0, y: 0, w: W, h: H }, &frame, &shown, 100);
         assert_eq!(buf[60 * W + 100], 0x402010);
@@ -508,7 +565,7 @@ mod tests {
         // someone standing in front, drawn after
         frame[60 * W + 100] = 0xFFFFFF;
         for (raised, r, dw, dh) in [(0, Rect { x: 0, y: 0, w: 1024, h: 896 }, 1024, 896), (4, Rect { x: 37, y: 5, w: 1111, h: 777 }, 1200, 800), (0, Rect { x: 0, y: 0, w: 99, h: 77 }, 99, 77)] {
-            let shown = Shown { art: a.clone(), fade: a.fade(&a.colours), up: 0, raised };
+            let shown = Shown { art: a.clone(), fade: a.fade(&a.colours), up: 0, raised, tear: None };
             let mut buf = vec![7; dw * dh];
             Painter::default().paint(&mut buf, dw, r, &frame, &shown, 100);
             for (i, &p) in buf.iter().enumerate() {
@@ -518,8 +575,43 @@ mod tests {
             }
         }
         let mut small = frame.clone();
-        Painter::default().paint_small(&mut small, &Shown { art: a.clone(), fade: a.fade(&a.colours), up: 0, raised: 0 });
+        Painter::default().paint_small(&mut small, &Shown { art: a.clone(), fade: a.fade(&a.colours), up: 0, raised: 0, tear: None });
         assert!(small[60 * W + 100] == 0xFFFFFF && small[60 * W + 101] == 0x804020 && small[0] == 0x123456);
+    }
+
+    #[test]
+    fn a_torn_picture_is_drawn_line_by_line() {
+        // no two places on a line alike within reach
+        let mut a = Arc::into_inner(art()).unwrap();
+        let original: Vec<u8> = a.original.iter().enumerate().map(|(i, &o)| if o == OUTSIDE { o } else { (i.wrapping_mul(2654435761) >> 7) as u8 % 8 + 1 }).collect();
+        a = Art::new(original, a.colours, (0..192 * 128).map(|i| i as u32 % 192 + 1).collect(), 192, 128).unwrap();
+        a.tears = true;
+        let a = Arc::new(a);
+        let whole = numbers(&a);
+        let all = [a.clone()];
+        // whole, it's not for this
+        assert!(find_torn(&all, &whole, &a.colours).is_none());
+        let mut n = whole.clone();
+        n[40 * W..60 * W].fill(0);
+        for y in 60..70 {
+            n[y * W..][..W].copy_from_slice(&whole[y * W..][..W]);
+            n[y * W..][..W].rotate_right(5);
+        }
+        assert!(find(&all, None, &n, &a.colours).is_none());
+        let (_, tear) = find_torn(&all, &n, &a.colours).unwrap();
+        assert_eq!((tear[39], tear[40], tear[59], tear[60], tear[70]), (Some(0), None, None, Some(5), Some(0)));
+        assert!(find_torn(&all, &n, &[0x123456; 64]).is_none());
+        let mut frame = vec![0x777777; W * H];
+        a.mark_torn(&n, &tear, &mut frame);
+        let shown = Shown { art: a.clone(), fade: std::array::from_fn(|_| std::array::from_fn(|v| v as u8)), up: 0, raised: 0, tear: Some(tear) };
+        let mut buf = vec![0; W * H];
+        Painter::default().paint(&mut buf, W, Rect { x: 0, y: 0, w: W, h: H }, &frame, &shown, 100);
+        Painter::default().paint_small(&mut frame, &shown);
+        // pixel 50 of the picture: in place, slid by 5, and under noise
+        for f in [&frame, &buf] {
+            assert_eq!((f[39 * W + 82], f[60 * W + 87]), (51, 51));
+        }
+        assert_eq!(frame[50 * W + 82], 0x777777);
     }
 
     #[test]
@@ -530,7 +622,7 @@ mod tests {
         let a = Arc::new(a);
         let mut frame = vec![0; W * H];
         a.mark(&numbers(&a), 0, &mut frame);
-        let shown = Shown { art: a.clone(), fade: a.fade(&a.colours), up: 0, raised: 0 };
+        let shown = Shown { art: a.clone(), fade: a.fade(&a.colours), up: 0, raised: 0, tear: None };
         for w in [256, 700, 1440, 2880] {
             let mut buf = vec![0; w * 224];
             Painter::default().paint(&mut buf, w, Rect { x: 0, y: 0, w, h: 224 }, &frame, &shown, 100);
