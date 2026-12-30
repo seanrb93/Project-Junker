@@ -14,6 +14,7 @@ pub mod pce_scenes;
 pub mod pce_sprites;
 pub mod picture;
 pub mod quick_load;
+pub mod saturn;
 pub mod scenes;
 pub mod save_screen;
 pub mod sched;

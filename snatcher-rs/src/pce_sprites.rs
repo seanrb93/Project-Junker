@@ -28,7 +28,8 @@ const ALONE: [(usize, usize); 17] = [(3, 0x2118c), (8, 0xc0a2), (11, 0x7d13), (1
 /// Those that only go with their own background: a sign with some of the wall, and a car's door.
 const WITHIN: [(usize, usize); 2] = [(27, 0x10cae), (50, 0x977c)];
 
-/// One of the PC Engine's pictures. A pixel's top byte is 0 where it's clear.
+/// One of the PC Engine's pictures. A pixel's top byte is 0 where it's clear, and `GONE` where there's to be nothing in place
+/// of the game's.
 #[derive(PartialEq, Eq, Hash)]
 pub struct Frame {
     pub w: usize,
@@ -36,8 +37,10 @@ pub struct Frame {
     pub pixels: Vec<u32>,
 }
 
+const GONE: u32 = 1;
+
 /// One of the game's sprites in a frame: down and right from the object, its size, and its attributes.
-type Part = (i32, i32, u16, u16);
+pub(crate) type Part = (i32, i32, u16, u16);
 
 /// A frame of the game's, and what goes in its place.
 struct Known {
@@ -56,6 +59,8 @@ struct Known {
     alone: bool,
     /// it's in `WITHIN`
     within: bool,
+    /// it's to be left out, in any light
+    gone: bool,
     /// the scenes it's in. The same thing can be in others in other colours
     scenes: Vec<usize>,
 }
@@ -90,7 +95,7 @@ impl Swap {
             y = h - 1 - y;
         }
         let p = self.new.pixels[(y * w + x) as usize];
-        (p >> 24 != 0).then(|| art::through(p, &self.light))
+        (p >> 24 > GONE).then(|| art::through(p, &self.light))
     }
 }
 
@@ -211,7 +216,31 @@ impl Moving {
         self.known.is_empty()
     }
 
-    fn add(&mut self, art: &[u8], parts: Vec<Part>, colours: &[[u32; 64]; 2], (x, y, new): (i32, i32, Arc<Frame>), scene: usize, [alone, within]: [bool; 2]) {
+    /// What to put in place of a frame to leave it out, given its scene's colours: its own colours tell the light.
+    pub(crate) fn nothing(art: &[u8], parts: &[Part], colours: &[u32; 64]) -> Option<(i32, i32, Arc<Frame>)> {
+        let edge = |of: &dyn Fn(&Part) -> i32| parts.iter().map(of).min();
+        let (x, y) = (edge(&|p| p.1)?, edge(&|p| p.0)?);
+        let (w, h) = (-edge(&|p| -p.1 - tiles(p.2).0 as i32 * 8)? - x, -edge(&|p| -p.0 - tiles(p.2).1 as i32 * 8)? - y);
+        if w > 1024 || h > 1024 {
+            return None;
+        }
+        let (w, h) = (w as usize, h as usize);
+        let mut pixels = vec![0; w * h];
+        for &(py, px, size, attr) in parts {
+            let (tw, th) = (tiles(size).0 * 8, tiles(size).1 * 8);
+            for (cy, cx) in (0..th).flat_map(|cy| (0..tw).map(move |cx| (cy, cx))) {
+                let c = number(art, size, attr, cx, cy);
+                let across = (px - x) as usize + if attr & 0x800 != 0 { tw - 1 - cx } else { cx };
+                let down = (py - y) as usize + if attr & 0x1000 != 0 { th - 1 - cy } else { cy };
+                if c != 0 {
+                    pixels[down * w + across] = GONE << 24 | colours[c];
+                }
+            }
+        }
+        Some((x, y, Arc::new(Frame { w, h, pixels })))
+    }
+
+    pub(crate) fn add(&mut self, art: &[u8], parts: Vec<Part>, colours: &[[u32; 64]; 2], (x, y, new): (i32, i32, Arc<Frame>), scene: usize, [alone, within]: [bool; 2]) {
         // for each colour number: how many pixels, and the new picture's colours there
         let mut sums = [[0u32; 4]; 64];
         let (mut full, mut size_was) = (0, 0);
@@ -263,11 +292,12 @@ impl Moving {
         let Some(&first) = looks.first() else { return };
         let solid = |full: usize, of: usize| (of - full) * 5 <= of;
         let piece = solid(full, size_was) || solid(new.pixels.iter().filter(|&p| p >> 24 != 0).count(), new.pixels.len());
+        let gone = new.pixels.iter().all(|p| p >> 24 <= GONE);
         let all = self.known.entry(first).or_default();
         for colours in kinds {
             match all.iter_mut().find(|k| (&k.parts, &k.looks, &k.colours, k.x, k.y, &k.new) == (&parts, &looks, &colours, x, y, &new)) {
                 Some(k) => k.scenes.push(scene),
-                None => all.push(Known { parts: parts.clone(), looks: looks.clone(), uses: uses.clone(), colours, x, y, new: new.clone(), piece, alone, within, scenes: vec![scene] }),
+                None => all.push(Known { parts: parts.clone(), looks: looks.clone(), uses: uses.clone(), colours, x, y, new: new.clone(), piece, alone, within, gone, scenes: vec![scene] }),
             }
         }
     }
@@ -396,7 +426,9 @@ fn matches<'a>(known: &'a [Known], at: usize, list: &[Part], looks: &[u64], line
         // one or two that the game changes by itself, such as a lamp's, say nothing of the light. Nor does black that's
         // still black
         let changed = colours.iter().filter(|c| c.0 != c.1).count();
-        if changed * 4 <= colours.iter().filter(|c| c.0 != 0).count() {
+        if k.gone {
+            colours.clear();
+        } else if changed * 4 <= colours.iter().filter(|c| c.0 != 0).count() {
             colours.retain(|c| c.0 == c.1);
         }
         let off = if dark || colours.iter().all(|c| c.0 == c.1) { 0.0 } else { art::misfit_of(&colours, &art::fade_of(&colours)) };
