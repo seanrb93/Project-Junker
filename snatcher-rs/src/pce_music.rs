@@ -35,10 +35,22 @@ struct Channel {
     balance: u8,
     wave: [u8; 32],
     at: usize,
-    direct: u8,
-    noise: u8,
+    /// the sample being put out
+    out: u8,
+    /// clocks left until the next one
     count: u32,
-    lfsr: u32,
+}
+
+impl Channel {
+    /// Clocks for each sample of the wave.
+    fn steps(&self) -> u32 {
+        if self.period == 0 { 4096 } else { self.period }
+    }
+
+    fn go_to(&mut self, at: usize) {
+        self.at = at & 31;
+        self.out = self.wave[self.at];
+    }
 }
 
 #[derive(Clone)]
@@ -128,35 +140,29 @@ impl PceMusic {
 
     fn mix(&mut self) -> (i32, i32) {
         let (mut l, mut r) = (0.0, 0.0);
-        for (i, c) in self.channels.iter_mut().enumerate() {
+        for c in self.channels.iter_mut() {
             if c.control & 0x80 == 0 {
                 continue;
             }
-            let v = if c.control & 0x40 != 0 {
-                c.direct
-            } else if i >= 4 && c.noise & 0x80 != 0 {
-                let period = if c.noise & 31 == 31 { 32 } else { (31 - (c.noise & 31) as u32) * 64 };
-                c.count += DIV as u32;
-                while c.count >= period {
-                    c.count -= period;
-                    let n = c.lfsr.max(1);
-                    c.lfsr = n >> 1 | ((n ^ n >> 1 ^ n >> 11 ^ n >> 12 ^ n >> 17) & 1) << 17;
+            // the average over the clocks of this sample
+            let (mut left, mut sum) = (DIV as u32, 0);
+            if c.control & 0x40 != 0 {
+                sum = c.out as u32 * left;
+                left = 0;
+            }
+            while left > 0 {
+                let n = left.min(c.count);
+                sum += c.out as u32 * n;
+                c.count -= n;
+                left -= n;
+                // the next one's length is settled as this one ends
+                if c.count == 0 {
+                    c.go_to(c.at + 1);
+                    c.count = c.steps();
                 }
-                (c.lfsr & 1) as u8 * 31
-            } else {
-                let period = if c.period == 0 { 4096 } else { c.period };
-                c.count += DIV as u32;
-                // too high to hear: the average is what's left
-                if period < 5 {
-                    c.count = 0;
-                    16
-                } else {
-                    c.at = (c.at + (c.count / period) as usize) & 31;
-                    c.count %= period;
-                    c.wave[c.at]
-                }
-            };
-            let v = (v as f32 - 15.5) * 340.0;
+            }
+            let v = sum as f32 / DIV as f32;
+            let v = (v - 15.5) * 340.0;
             // the balances go in steps of 3 dB, two of the volume's
             let level = |side: u8, main: u8| {
                 let n = (c.control & 31) as i32 - 2 * (15 - side as i32) - 2 * (15 - main as i32);
@@ -179,20 +185,25 @@ impl PceMusic {
                     3 => c.period = c.period & 0xFF | ((v & 15) as u32) << 8,
                     4 => {
                         if c.control & 0x40 != 0 && v & 0x40 == 0 {
-                            c.at = 0;
+                            c.go_to(0);
+                            c.count = c.steps();
+                        }
+                        if c.control & 0x80 == 0 && v & 0xC0 == 0x80 {
+                            c.go_to(c.at + 1);
                         }
                         c.control = v;
                     }
                     5 => c.balance = v,
                     6 => {
-                        if c.control & 0x40 != 0 {
-                            c.direct = v & 31;
-                        } else if c.control & 0x80 == 0 {
+                        if c.control & 0x40 == 0 {
                             c.wave[c.at] = v & 31;
+                        }
+                        if c.control & 0x80 != 0 {
+                            c.out = v & 31;
+                        } else if c.control & 0x40 == 0 {
                             c.at = (c.at + 1) & 31;
                         }
                     }
-                    7 => c.noise = v,
                     _ => {}
                 }
             }
@@ -579,6 +590,76 @@ impl PceMusic {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chip() -> PceMusic {
+        PceMusic { ram: vec![], banks: vec![], map: [0; 8], a: 0, x: 0, y: 0, s: 0, p: 0, pc: 0, select: 0, main: 0, channels: Default::default(), frame: 0, timer: 0, levels: [0.0; 32] }
+    }
+
+    /// Random writes, against the state of Beetle PCE's model of the chip after each sample.
+    #[test]
+    fn the_channels_step_as_the_chip_does() {
+        let mut p = chip();
+        let mut seed = 1u32;
+        let mut random = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) % n
+        };
+        let mut hash = 0u64;
+        for c in 0..6 {
+            for (r, v) in [(0, c), (4, 0x40), (4, 0)] {
+                p.chip(r, v);
+            }
+            for _ in 0..32 {
+                p.chip(6, random(32) as u8);
+            }
+        }
+        for _ in 0..3000 {
+            p.chip(0, random(6) as u8);
+            match random(5) {
+                0 => p.chip(2, random(256) as u8),
+                1 => p.chip(3, random(3) as u8),
+                2 | 3 => p.chip(4, [0x80, 0x80, 0x80, 0xC0, 0x40, 0][random(6) as usize] | random(32) as u8),
+                _ => p.chip(6, random(32) as u8),
+            }
+            for _ in 0..random(40) {
+                p.mix();
+                for c in &p.channels {
+                    for v in [c.count as u64, c.at as u64, c.out as u64] {
+                        hash = (hash ^ v).wrapping_mul(0x100000001B3);
+                    }
+                }
+            }
+        }
+        assert_eq!(hash, 0x77D816C4E26BDAB2);
+    }
+
+    #[test]
+    fn a_sample_is_the_average_of_its_clocks() {
+        for (wave, level) in [([31, 31], 5270), ([0, 31], 0), ([0, 0], -5270)] {
+            let mut p = chip();
+            p.levels[31] = 1.0;
+            for (r, v) in [(1, 0xFF), (5, 0xFF), (4, 0x40), (4, 0)] {
+                p.chip(r, v);
+            }
+            for i in 0..32 {
+                p.chip(6, wave[i & 1]);
+            }
+            // half a sample for each step of the wave
+            p.chip(2, DIV as u8 / 2);
+            p.chip(4, 0x9F);
+            for _ in 0..500 {
+                p.mix();
+            }
+            assert_eq!(p.mix(), (level, level));
         }
     }
 }
