@@ -33,7 +33,7 @@ pub struct Art {
     main: Vec<(usize, u32)>,
     /// the rectangle of the game's picture that the new one covers
     area: Rect,
-    new: Vec<u32>,
+    pub(crate) new: Vec<u32>,
     w: usize,
     h: usize,
     /// the new picture is only the original
@@ -42,6 +42,8 @@ pub struct Art {
     pub shines: bool,
     /// the game shows it with interference, for `find_torn`
     pub tears: bool,
+    /// its red, green and blue fade as one, as some alone tell too little
+    pub even: bool,
 }
 
 /// What the game has made of a background's colours, a table for each of red, green and blue.
@@ -108,12 +110,12 @@ impl Art {
         let own: Vec<usize> = (0..W * H).filter(|&i| telling(original[i])).collect();
         let probes = own.iter().copied().step_by((own.len() / 400).max(1)).collect();
         let same = (w, h) == (x1 - x0, y1 - y0) && (0..w * h).all(|i| colours.get(original[(y0 + i / w) * W + x0 + i % w] as usize) == Some(&new[i]));
-        Some(Art { original: original.into(), probes, colours, main, area: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, new, w, h, same, shines: false, tears: false })
+        Some(Art { original: original.into(), probes, colours, main, area: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, new, w, h, same, shines: false, tears: false, even: false })
     }
 
     /// The same drawing at a step of a shine: other colours, and another new picture of the same size.
     pub fn step(&self, colours: [u32; 64], new: Vec<u32>) -> Art {
-        Art { original: self.original.clone(), probes: self.probes.clone(), colours, main: self.main.clone(), area: self.area, new, w: self.w, h: self.h, same: false, shines: true, tears: false }
+        Art { original: self.original.clone(), probes: self.probes.clone(), colours, main: self.main.clone(), area: self.area, new, w: self.w, h: self.h, same: false, shines: true, tears: false, even: false }
     }
 
     /// Its colour numbers with those of a frame where it's `up` lines higher.
@@ -148,6 +150,11 @@ impl Art {
         }).max_by_key(|p| p.0)
     }
 
+    /// The original's colour number at a place on the screen.
+    pub fn number(&self, i: usize) -> u8 {
+        self.original[i]
+    }
+
     /// How near the game's colours are to the original's, whatever their brightness: 1 if they're the same or it's dark.
     pub fn same_light(&self, now: &[u32; 64]) -> f32 {
         self.alike(now, self.main.iter().copied())
@@ -174,8 +181,22 @@ impl Art {
         misfit_of(&self.changes(now), fade)
     }
 
+    /// Whether the game's colours are its own at some step of a fade. Each of red, green and blue may fade by itself for this.
+    pub fn fits(&self, now: &[u32; 64]) -> bool {
+        let main = self.changes(now);
+        misfit_of(&main, &fade_of(&main)) < 0.15
+    }
+
     pub fn fade(&self, now: &[u32; 64]) -> Fade {
-        fade_of(&self.changes(now))
+        let main = self.changes(now);
+        let own = fade_of(&main);
+        if self.even {
+            let one = fade_of(&main.iter().flat_map(|&(a, b, n)| (0..3).map(move |i| (channel(a, i) as u32 * 0x10101, channel(b, i) as u32 * 0x10101, n))).collect::<Vec<_>>());
+            if misfit_of(&main, &one) < misfit_of(&main, &own) + 0.05 {
+                return one;
+            }
+        }
+        own
     }
 
     /// The game's colours are the scene's, whatever their brightness, and not only the background's: two scenes can have the
@@ -232,10 +253,10 @@ impl Art {
     /// The new picture at another size, each pixel the average of what it covers.
     fn sized(&self, w: usize, h: usize) -> Vec<u32> {
         let span = |i: usize, to: usize, from: usize| (i * from / to, ((i + 1) * from).div_ceil(to).max(i * from / to + 1).min(from));
-        let mut out = Vec::with_capacity(w * h);
-        for y in 0..h {
+        let mut out = vec![0; w * h];
+        let line = |y: usize, out: &mut [u32]| {
             let (y0, y1) = span(y, h, self.h);
-            for x in 0..w {
+            for (x, out) in out.iter_mut().enumerate() {
                 let (x0, x1) = span(x, w, self.w);
                 let mut s = [0u32; 3];
                 for row in self.new[y0 * self.w..y1 * self.w].chunks_exact(self.w) {
@@ -244,9 +265,18 @@ impl Art {
                     }
                 }
                 let n = ((y1 - y0) * (x1 - x0)) as u32;
-                out.push(s.iter().fold(0, |o, v| o << 8 | (v + n / 2) / n));
+                *out = s.iter().fold(0, |o, v| o << 8 | (v + n / 2) / n);
             }
-        }
+        };
+        // one that scrolls is a new one every frame, though a small one isn't worth the threads
+        let threads = if w * h < 200_000 { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8) };
+        let per = h.div_ceil(threads).max(1);
+        std::thread::scope(|s| {
+            for (t, rows) in out.chunks_mut(per * w.max(1)).enumerate() {
+                let line = &line;
+                s.spawn(move || rows.chunks_mut(w).enumerate().for_each(|(y, row)| line(t * per + y, row)));
+            }
+        });
         out
     }
 }
@@ -699,5 +729,22 @@ mod tests {
         let frame: Vec<u8> = (0..W * H).map(|i| if i % W < 125 { 40 } else { at(i % W, i / W + 12) }).collect();
         let (same, all, up) = art.place(&frame, -30..=30, false).unwrap();
         assert_eq!((same, all, up), (15 * 30, 40 * 30, 12));
+    }
+
+    #[test]
+    fn an_even_fade_is_the_same_for_each_colour() {
+        // the blue here has only one brightness, which darkens less than the red's two do
+        let mut colours = [0; 64];
+        (colours[1], colours[2], colours[3]) = (0xE00000, 0x700000, 0x0000E0);
+        let mut a = Art::new((0..W * H).map(|i| 1 + (i % 3) as u8).collect(), colours, vec![0x808080; 4], 2, 2).unwrap();
+        let mut now = [0; 64];
+        (now[1], now[2], now[3]) = (0x700000, 0x380000, 0x000078);
+        let alike = |a: &Art| a.fade(&now).iter().all(|c| *c == a.fade(&now)[0]);
+        assert!(!alike(&a) && a.fits(&now));
+        a.even = true;
+        assert!(alike(&a) && a.fits(&now));
+        // but not when it's turning a colour
+        let red = colours.map(|c| c & 0xFF0000);
+        assert!(a.fits(&red) && a.misfit(&red, &a.fade(&red)) < 0.05);
     }
 }

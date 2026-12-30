@@ -15,9 +15,9 @@ use snatcher::hw::Machine;
 use snatcher::picture;
 use snatcher::sched::{self, Host};
 use snatcher::pce_music::PceMusic;
-use snatcher::pce_scenes::Sign;
+use snatcher::pce_scenes::{Sign, Sky};
 use snatcher::pce_sprites::{Moving, Swap};
-use snatcher::saturn::Saturn;
+use snatcher::saturn::{Saturn, Street};
 use snatcher::stage::{Line, Shape, Sprites};
 use snatcher::settings::{ACTIONS, Action, Settings, TextSpeed, Version};
 use snatcher::settings_screen::{PadStyle, Press, SettingsScreen};
@@ -414,7 +414,7 @@ fn sleep_until(t: Instant) {
 }
 
 /// What the player's PC Engine disc has for the game: its music, its backgrounds, a sign, and what moves.
-type PceParts = (PceMusic, Vec<Arc<art::Art>>, Option<Sign>, Moving);
+type PceParts = (PceMusic, Vec<Arc<art::Art>>, Option<Sign>, Option<Sky>, Moving);
 
 struct EmuHost {
     /// the replacement backgrounds there are, and the one on show
@@ -423,10 +423,14 @@ struct EmuHost {
     pce_loading: Option<std::sync::mpsc::Receiver<PceParts>>,
     pce_arts: Vec<Arc<art::Art>>,
     pce_sign: Option<Sign>,
+    pce_sky: Option<Sky>,
+    /// how far right each line of the back layer is
+    slides: Vec<u16>,
     pce_moving: Moving,
     /// and the Saturn version's backgrounds and what moves
-    saturn_loading: Option<std::sync::mpsc::Receiver<(Vec<Arc<art::Art>>, Moving)>>,
+    saturn_loading: Option<std::sync::mpsc::Receiver<(Vec<Arc<art::Art>>, Option<Street>, Moving)>>,
     saturn_arts: Vec<Arc<art::Art>>,
+    saturn_street: Option<Street>,
     saturn_moving: Moving,
     shown_art: Option<art::Shown>,
     /// the colour number of every pixel of the frame, while there are any
@@ -1287,6 +1291,8 @@ impl Host for EmuHost {
 
     fn swaps(&mut self, sprites: &Sprites, art: &[u8], lines: &[(Line, Shape, usize)]) -> Vec<Swap> {
         let version = self.shared.settings.lock().unwrap().graphics;
+        self.slides.clear();
+        self.slides.extend(lines.iter().map(|l| l.0.slide[1]));
         let moving = match version {
             Version::SegaCd => return Vec::new(),
             Version::PcEngine => &mut self.pce_moving,
@@ -1294,7 +1300,7 @@ impl Host for EmuHost {
         };
         // the background as it was last time, as this one's isn't known yet, in this one's light
         let now = &lines[70].0.colours;
-        let behind = self.shown_art.as_ref().filter(|s| !s.art.same && !self.arts.iter().any(|a| Arc::ptr_eq(a, &s.art))).map(|s| (&s.art, s.art.fade(now))).filter(|(a, f)| a.misfit(now, f) < 0.15).map(|b| b.1);
+        let behind = self.shown_art.as_ref().filter(|s| !s.art.same && !self.arts.iter().any(|a| Arc::ptr_eq(a, &s.art))).filter(|s| s.art.fits(now)).map(|s| s.art.fade(now));
         moving.find(sprites, art, lines, behind)
     }
 
@@ -1306,15 +1312,23 @@ impl Host for EmuHost {
             let s = self.shared.settings.lock().unwrap();
             (s.replacement_art, s.graphics)
         };
-        let (theirs, sign) = match version {
-            Version::SegaCd => (None, None),
-            Version::PcEngine => (Some(&self.pce_arts), self.pce_sign.as_ref()),
-            Version::Saturn => (Some(&self.saturn_arts), None),
+        let theirs = match version {
+            Version::SegaCd => None,
+            Version::PcEngine => Some(&self.pce_arts),
+            Version::Saturn => Some(&self.saturn_arts),
+        };
+        let scrolls = || match version {
+            Version::SegaCd => None,
+            Version::PcEngine => {
+                let sign = self.pce_sign.as_ref().and_then(|s| s.find(numbers));
+                sign.or_else(|| self.pce_sky.as_ref()?.find(numbers, &self.slides))
+            }
+            Version::Saturn => self.saturn_street.as_ref()?.find(numbers),
         };
         let last_in = |all: &[Arc<art::Art>]| last.clone().filter(|l| all.iter().any(|a| Arc::ptr_eq(a, l)));
         let found = Some(&self.arts).filter(|_| own).and_then(|all| art::find(all, last_in(all).as_ref(), numbers, colours));
         // the other version's own colours can't be told for a scene in quite others, such as the greys of a memory
-        let found = found.or_else(|| theirs.and_then(|all| art::find(all, last_in(all).as_ref(), numbers, colours)).or_else(|| sign.and_then(|s| s.find(numbers))).filter(|(a, _)| a.misfit(colours, &a.fade(colours)) < 0.15));
+        let found = found.or_else(|| theirs.and_then(|all| art::find(all, last_in(all).as_ref(), numbers, colours)).or_else(scrolls).filter(|(a, _)| a.fits(colours)));
         self.shown_art = found.map(|(a, up)| art::Shown { fade: a.fade(colours), art: a, up, raised: 0, tear: None }).or_else(|| {
             let (a, tear) = art::find_torn(theirs?, numbers, colours)?;
             Some(art::Shown { fade: a.fade(colours), art: a, up: 0, raised: 0, tear: Some(tear) })
@@ -1579,15 +1593,17 @@ impl Host for EmuHost {
         m.auto_save = self.screen.is_none();
         m.auto_save_slot = s.auto_save_slot as u8;
         m.stage.smooth_fades = s.smooth_fades;
-        if let Some((music, arts, sign, moving)) = self.pce_loading.as_ref().and_then(|l| l.try_recv().ok()) {
+        if let Some((music, arts, sign, sky, moving)) = self.pce_loading.as_ref().and_then(|l| l.try_recv().ok()) {
             m.audio.pce = Some(Box::new(music));
             self.pce_arts = arts;
             self.pce_sign = sign;
+            self.pce_sky = sky;
             self.pce_moving = moving;
             self.pce_loading = None;
         }
-        if let Some((arts, moving)) = self.saturn_loading.as_ref().and_then(|l| l.try_recv().ok()) {
+        if let Some((arts, street, moving)) = self.saturn_loading.as_ref().and_then(|l| l.try_recv().ok()) {
             self.saturn_arts = arts;
+            self.saturn_street = street;
             self.saturn_moving = moving;
             self.saturn_loading = None;
         }
@@ -2263,21 +2279,21 @@ Details are in {}", info, crash_path.display()));
     // a second or so: not worth holding up the start for
     std::thread::spawn(move || {
         if let (Some((pce, music)), Ok(own)) = (snatcher::pce_scenes::find(&game), Disc::open(&game)) {
-            let _ = send.send((music, snatcher::pce_scenes::backgrounds(&own, &pce), Sign::load(&own, &pce), Moving::load(&own, &pce)));
+            let _ = send.send((music, snatcher::pce_scenes::backgrounds(&own, &pce), Sign::load(&own, &pce), Sky::load(&own, &pce), Moving::load(&own, &pce)));
         }
     });
     let (send, saturn_loading) = std::sync::mpsc::channel();
     let game = cue.clone();
     std::thread::spawn(move || {
         if let (Some(saturn), Ok(own)) = (Saturn::find(&game), Disc::open(&game)) {
-            let _ = send.send((saturn.backgrounds(&own), saturn.moving(&own)));
+            let _ = send.send((saturn.backgrounds(&own), saturn.street(&own), saturn.moving(&own)));
         }
     });
     std::thread::Builder::new()
         .name("game".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, drift: Drift::default(), arts: art::load(&cue_for_host.with_file_name("art")), shown_art: None, pce_loading: Some(pce_loading), pce_arts: Vec::new(), pce_sign: None, pce_moving: Moving::default(), saturn_loading: Some(saturn_loading), saturn_arts: Vec::new(), saturn_moving: Moving::default(), numbers: Vec::new(), pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, hint_out: 0, hint_back: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
+            let host = Box::new(EmuHost { shared: sh, proxy, save_path, next_frame: Instant::now(), last_vsync: 0, drift: Drift::default(), arts: art::load(&cue_for_host.with_file_name("art")), shown_art: None, pce_loading: Some(pce_loading), pce_arts: Vec::new(), pce_sign: None, pce_sky: None, slides: Vec::new(), pce_moving: Moving::default(), saturn_loading: Some(saturn_loading), saturn_arts: Vec::new(), saturn_street: None, saturn_moving: Moving::default(), numbers: Vec::new(), pad: 0, hold_pad: false, log_button: false, settings_button: false, pause_button: false, pause_after_start: false, in_play: false, log: TextLog::default(), settings: settings_for_host, screen: None, nav_prev: 0, pad_prev: 0, nav_repeat: [Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }, Repeat { held: 0 }], title: TitleMenu::default(), title_frame: Vec::new(), stats, pads: Pads::new(), fast_forward: false, shots: 0, shake: 0, auto_save_no_slot: false, auto_save_overwrites: false, auto_mark_seen: None, saved_until: None, notice: None, quick: None, quick_frames: 0, load_menu: None, load_asked: false, load_after_talk: false, load_talks: 0, save_files: [(false, None); 4], load_armed: false, load_prev: (0, 0), load_pointer: (0, 0), subs, subs_cd, cd_pos: None, sub_tracker: Tracker::default(), sub_check: 0, last_spoken: None, hints: MenuHints::default(), save_places: [None; 4], blaster_out: false, fast_forward_speed, clicks: VecDeque::new(), mouse_prev: 0, menu_cursor: 0, menu_list: false, save_screen: None, save_target: None, pointer_seen: (0, 0), text_waiting: false, grid: None, grid_target: None, script_file: None, last_place: None, hints_shown: Default::default(), hints_given: Default::default(), story_bits: Vec::new(), hints_button: false, hints_asked: 0, hint_lines: Default::default(), hint_printed: 0, hint_out: 0, hint_back: 0, spinner: Default::default(), spin_t: 0, hint_armed: false, hint_mouse_prev: u32::MAX, hint_asked: None, metal_gear_here: true, cue: cue_for_host });
             sched::run(machine, host);
         })
         .expect("game thread");

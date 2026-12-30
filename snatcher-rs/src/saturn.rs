@@ -8,6 +8,7 @@ use crate::art::{Art, OUTSIDE};
 use crate::disc::{self, Disc};
 use crate::pce_sprites::{Frame, Moving};
 use crate::scenes::{self, WINDOW};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -119,6 +120,8 @@ struct File {
     colours: Vec<u32>,
     graphics: Vec<u8>,
     frames: Vec<Vec<Part>>,
+    /// each animation's frames in turn, and for how long each stays
+    turns: Vec<Vec<(usize, usize)>>,
     glass: &'static [Glass],
 }
 
@@ -192,7 +195,7 @@ impl File {
             match kind {
                 0 if file.background.is_empty() && [1, 4].map(|n| n * SIZE.0 * SIZE.1).contains(&len) => file.background = part.to_vec(),
                 1 => file.colours.extend((0..len / 512 * 256).filter_map(|i| word(part, i * 2)).map(colour)),
-                2 if file.frames.is_empty() => file.frames = frames(part)?,
+                2 if file.frames.is_empty() => (file.frames, file.turns) = (frames(part)?, turns(part)),
                 3 if file.graphics.is_empty() => file.graphics = part.to_vec(),
                 _ => {}
             }
@@ -241,14 +244,97 @@ impl File {
         let mut out = (0..w * h).map(|i| self.behind(left + (i % w) as i32, top + (i / w) as i32).map(|c| colours[c as usize])).collect::<Option<Vec<u32>>>()?;
         for &n in with {
             let (x, y, f) = self.frame(n as usize, None)?;
-            for (i, &p) in f.pixels.iter().enumerate().filter(|p| *p.1 != 0) {
-                let (x, y) = (x - left + (i % f.w) as i32, y - top + (i / f.w) as i32);
-                if (0..w as i32).contains(&x) && (0..h as i32).contains(&y) {
-                    out[y as usize * w + x as usize] = p & 0xFFFFFF;
-                }
-            }
+            draw(&mut out, &f, x - left, y - top);
         }
         Some(out)
+    }
+}
+
+/// The street in front of the Junker building, in the game's front plane, which moves apart from the skyline in the back
+/// one: the game's file (H08 has the same view), where in it the colours are that its program sets, and how many lines
+/// further down everything is in the Saturn's front picture.
+const STREET: (&str, usize, usize) = ("H15", 0x729C, 32);
+/// The Saturn's skyline, the file with the street (which frame), and the one before that, whose graphics it goes on from.
+/// Its animations up to `SIGNS` are the street's neon signs, each over the whole picture.
+const STREET_FILES: (usize, usize, usize, usize) = (457, 453, 92, 452);
+const SIGNS: usize = 20;
+/// As many lines up as puts all of the street out of sight.
+const NO_STREET: isize = -400;
+
+/// The Saturn's street, put together for where the game has scrolled to.
+pub struct Street {
+    front: Art,
+    back: Art,
+    colours: [u32; 64],
+    street: Frame,
+    skyline: Vec<u32>,
+    /// for each sign, its frames in turn and for how long each stays
+    signs: Vec<Vec<(Placed, usize)>>,
+    /// for how many frames it has been on show
+    clock: Cell<usize>,
+    made: RefCell<Option<(Place, Arc<Art>)>>,
+}
+
+/// How many lines higher the street and the skyline are than in their planes, and the step of each sign.
+type Place = (isize, isize, Vec<usize>);
+/// Where a frame is, and it.
+type Placed = (i32, i32, Arc<Frame>);
+
+impl Street {
+    /// The picture, if the street is on show.
+    pub fn find(&self, numbers: &[u8]) -> Option<(Arc<Art>, isize)> {
+        let street = self.front.place(numbers, -60..=100, true).filter(|&(same, all, _)| all > 50 && same * 3 > all);
+        let (front, back) = if let Some((_, _, front)) = street {
+            // what's behind moves about five lines for the street's eight
+            let near = front * 5 / 8;
+            (front, self.back.place(numbers, near - 4..=near + 4, false).filter(|p| p.0 > 10)?.2)
+        } else {
+            // the skyline is there a frame before the street
+            self.back.place(numbers, 0..=0, true).filter(|&(same, all, _)| all > 100 && same * 10 > all * 9)?;
+            (NO_STREET, 0)
+        };
+        let clock = self.clock.replace(self.clock.get() + 1);
+        let step = |sign: &Vec<(Placed, usize)>| {
+            let mut at = clock % sign.iter().map(|s| s.1).sum::<usize>().max(1);
+            sign.iter().position(|s| at < s.1 || { at -= s.1; false }).unwrap_or(0)
+        };
+        let place = (front, back, self.signs.iter().map(step).collect());
+        let mut made = self.made.borrow_mut();
+        if made.as_ref().is_none_or(|m| m.0 != place) {
+            *made = Some((place.clone(), self.make(&place)?.into()));
+        }
+        made.as_ref().map(|m| (m.1.clone(), 0))
+    }
+
+    fn make(&self, (front, back, steps): &Place) -> Option<Art> {
+        let (x0, y0, w, h) = WINDOW;
+        let mut numbers = vec![OUTSIDE; 256 * 224];
+        for (y, x) in (y0..y0 + h).flat_map(|y| (x0..x0 + w).map(move |x| (y, x))) {
+            let of = |a: &Art, up: isize| y.checked_add_signed(up).filter(|y| *y < 224).map_or(0, |y| a.number(y * 256 + x)) % 64;
+            numbers[y * 256 + x] = Some(of(&self.front, *front)).filter(|n| n % 16 != 0).unwrap_or_else(|| of(&self.back, *back));
+        }
+        // the line at the top of each
+        let (top, behind) = (y0 as i32 + *front as i32 + STREET.2 as i32, y0 as i32 + *back as i32);
+        let mut new: Vec<u32> = (0..SIZE.0 * SIZE.1).map(|i| usize::try_from(behind + (i / SIZE.0) as i32).ok().and_then(|y| self.skyline.get(y * SIZE.0 + i % SIZE.0)).copied().unwrap_or(0)).collect();
+        draw(&mut new, &self.street, 0, STREET.2 as i32 - top);
+        for (sign, &step) in self.signs.iter().zip(steps) {
+            let ((x, y, f), _) = sign.get(step)?;
+            draw(&mut new, f, *x, y - top);
+        }
+        Art::new(numbers, self.colours, new, SIZE.0, SIZE.1).map(|mut a| {
+            a.even = true;
+            a
+        })
+    }
+}
+
+/// Puts a frame on a picture of `SIZE`.
+fn draw(out: &mut [u32], f: &Frame, x: i32, y: i32) {
+    for (i, &p) in f.pixels.iter().enumerate().filter(|p| *p.1 != 0) {
+        let (x, y) = (x + (i % f.w) as i32, y + (i / f.w) as i32);
+        if (0..SIZE.0 as i32).contains(&x) && (0..SIZE.1 as i32).contains(&y) {
+            out[y as usize * SIZE.0 + x as usize] = p & 0xFFFFFF;
+        }
     }
 }
 
@@ -265,6 +351,15 @@ fn frames(d: &[u8]) -> Option<Vec<Vec<Part>>> {
         Some(Part { x: signed(at + 8)?, y: signed(at + 10)?, w: size >> 8, h: size & 255, set: word(d, at + 4)? >> 8, from: word(d, at + 6)? * 8 })
     };
     (0..count).map(|k| long(d, list + k * 4)).map(|at| at.and_then(|at| (0..word(d, at).filter(|&n| n <= SPRITES_MOST)?).map(|i| part(at + 8 + i * 12)).collect())).collect()
+}
+
+/// Each animation: how many steps, and for each a frame and for how long.
+fn turns(d: &[u8]) -> Vec<Vec<(usize, usize)>> {
+    let turn = |k: usize| {
+        let at = long(d, 16 + k * 4)?;
+        (0..word(d, at)?).map(|i| Some((word(d, at + 2 + i * 4)?, word(d, at + 4 + i * 4)?))).collect::<Option<Vec<_>>>()
+    };
+    (0..word(d, 0).unwrap_or(0)).map_while(turn).collect()
 }
 
 /// Frames as in the list: the game's, the Saturn's, a set of colours if it's not its own, one to leave out what's in, and
@@ -318,7 +413,33 @@ impl Saturn {
     fn file(&self, n: usize) -> Option<File> {
         let &(at, len) = self.table.get(n)?;
         let glass = GLASS.iter().find(|g| g.0 == n).map_or(&[][..], |g| g.1);
-        Some(File { glass, ..File::read(&unpack(self.data.get(at..at + len)?)?)? })
+        let mut file = File { glass, ..File::read(&unpack(self.data.get(at..at + len)?)?)? };
+        if n == STREET_FILES.1 {
+            file.graphics.splice(0..0, self.file(STREET_FILES.3)?.graphics);
+        }
+        Some(file)
+    }
+
+    /// The street, for when it's on show.
+    pub fn street(&self, game: &Disc) -> Option<Street> {
+        let own = game.read_file(&format!("DATA_{}.BIN", STREET.0))?;
+        let plane = |front| Some(Art::new(scenes::plane(&own, 0, front)?[..256 * 224].to_vec(), [0; 64], vec![0], 1, 1)?);
+        let mut colours = [0; 64];
+        let set = own.get(STREET.1..STREET.1 + 128)?.chunks_exact(2);
+        colours.iter_mut().zip(set).for_each(|(o, c)| *o = crate::stage::rgb(u16::from_be_bytes([c[0], c[1]])));
+        let (skyline, file) = (self.file(STREET_FILES.0)?, self.file(STREET_FILES.1)?);
+        let placed = |n| file.frame(n, None).map(|(x, y, f)| (x, y, Arc::new(f)));
+        let signs = file.turns.get(..SIGNS)?.iter().map(|t| t.iter().map(|&(n, stays)| Some((placed(n)?, stays))).collect()).collect::<Option<_>>()?;
+        Some(Street {
+            front: plane(true)?,
+            back: plane(false)?,
+            colours,
+            street: file.frame(STREET_FILES.2, None)?.2,
+            skyline: [0, SIZE.1 as i32].into_iter().map(|top| skyline.picture(0, &[], (0, top))).collect::<Option<Vec<_>>>()?.concat(),
+            signs,
+            clock: Cell::new(0),
+            made: RefCell::new(None),
+        })
     }
 
     /// The Saturn's backgrounds, each to go in place of the game's own.
@@ -501,6 +622,52 @@ mod tests {
         none[at] = 0;
         assert!(File::read(&none).unwrap().frame(0, None).is_none());
         assert!((0..d.len()).step_by(97).all(|n| File::read(&d[..n]).is_none()));
+    }
+
+    #[test]
+    fn puts_the_street_together_where_it_has_scrolled_to() {
+        let mix = |i: usize| (i.wrapping_mul(2654435761) >> 7) as u8;
+        // the street is on the left, and what's behind shows on the right
+        let front: Vec<u8> = (0..256 * 224).map(|i| if i % 256 < 128 { 17 + mix(i) % 15 } else { 0 }).collect();
+        let back: Vec<u8> = (0..256 * 224).map(|i| 1 + mix(i + 99) % 15).collect();
+        let art = |numbers: &Vec<u8>| Art::new(numbers.clone(), [0; 64], vec![0], 1, 1).unwrap();
+        let line = |w: usize, h: usize, light: u32| (0..w * h).map(|i| 0xFF000000 | light | (i / w) as u32).collect::<Vec<u32>>();
+        let sign = |light: u32| (0, STREET.2 as i32 + 30, Arc::new(Frame { w: 1, h: 1, pixels: vec![0xFF000000 | light] }));
+        let street = Street {
+            front: art(&front),
+            back: art(&back),
+            colours: [0xFFFFFF; 64],
+            street: Frame { w: 120, h: 224, pixels: line(120, 224, 0x100) },
+            skyline: line(SIZE.0, 256, 0x200),
+            signs: vec![vec![(sign(0xAA), 2), (sign(0xBB), 1)]],
+            clock: Cell::new(0),
+            made: RefCell::new(None),
+        };
+        let screen = |up: usize, behind: usize| -> Vec<u8> {
+            (0..256 * 224).map(|i| match front.get(i + up * 256) {
+                Some(&n) if n != 0 => n,
+                _ => back.get(i + behind * 256).copied().unwrap_or(0),
+            }).collect()
+        };
+        let (one, up) = street.find(&screen(16, 10)).unwrap();
+        // the top of the window is line 8
+        let at = |a: &Art, x: usize, y: usize| a.new[y * SIZE.0 + x] & 0xFFFFFF;
+        assert_eq!((up, at(&one, 5, 0), at(&one, 200, 0), at(&one, 0, 6)), (0, 0x100 + 24, 0x200 + 18, 0xAA));
+        assert!(Arc::ptr_eq(&one, &street.find(&screen(16, 10)).unwrap().0));
+        let (two, _) = street.find(&screen(16, 10)).unwrap();
+        assert_eq!(at(&two, 0, 6), 0xBB);
+        let (three, _) = street.find(&screen(24, 15)).unwrap();
+        assert_eq!((at(&three, 5, 0), at(&three, 200, 0)), (0x100 + 32, 0x200 + 23));
+        let (none, _) = street.find(&back).unwrap();
+        assert_eq!((at(&none, 5, 0), at(&none, 200, 0), at(&none, 0, 6)), (0x200 + 8, 0x200 + 8, 0x200 + 14));
+        assert!(street.find(&vec![5; 256 * 224]).is_none());
+    }
+
+    #[test]
+    fn reads_what_each_animation_shows() {
+        let d = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 2, 0, 68, 0, 36, 0, 69, 0, 9];
+        assert_eq!(turns(&d), [[(68, 36), (69, 9)]]);
+        assert!(turns(&d[..28]).is_empty());
     }
 
     #[test]

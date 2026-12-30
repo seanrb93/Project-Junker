@@ -3,6 +3,7 @@
 //! The disc has a table of its files: each scene file starts with the addresses of its scenes, and a scene is a list of
 //! records like the Sega CD version's (see `scenes`): 0 names palettes, 1 the packed tiles and tile map.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -219,6 +220,51 @@ impl Sign {
         let near = street * 5 / 8;
         let (_, _, up) = self.sign.place(numbers, near - 4..=near + 4, false).filter(|p| p.0 > 10)?;
         Some((self.sign.clone(), up))
+    }
+}
+
+/// The factory, whose clouds drift, each line of them by itself: the game's file and scene, and the PC Engine's.
+const FACTORY: (&str, usize, usize, usize) = ("K1", 5, 14, 0);
+
+/// The PC Engine's sky over the factory, drifting as the game's does. Both go round every 256 pixels.
+pub struct Sky {
+    original: Vec<u8>,
+    colours: [u32; 64],
+    new: Vec<u32>,
+    made: RefCell<Option<(Vec<usize>, Arc<Art>)>>,
+}
+
+impl Sky {
+    pub fn load(game: &Disc, pce: &Disc) -> Option<Sky> {
+        let (name, n, file, scene) = FACTORY;
+        let own = game.read_file(&format!("DATA_{name}.BIN"))?;
+        let (_, y, _, h) = WINDOW;
+        let original = scenes::plane(&own, n, false)?.get(y * 256..(y + h) * 256)?.to_vec();
+        let (_, colours) = scenes::background(&own, n)?;
+        Some(Sky { original, colours, new: File::read(pce, file)?.picture(scene, (0, y, 256, h))?, made: RefCell::new(None) })
+    }
+
+    /// The picture, if it's on show, when the game has moved each line of the back layer this far right.
+    pub fn find(&self, numbers: &[u8], slides: &[u16]) -> Option<(Arc<Art>, isize)> {
+        let (x0, y0, w, h) = WINDOW;
+        let slides: Vec<usize> = slides.get(y0..y0 + h)?.iter().map(|&s| s as usize % 256).collect();
+        // which pixel of the plane is at one of the window
+        let from = |i: usize| i / w * 256 + (x0 + i % w + 256 - slides[i / w]) % 256;
+        let (same, all) = (0..w * h).step_by(7).fold((0, 0), |(same, all), i| match numbers.get((y0 + i / w) * 256 + x0 + i % w) {
+            Some(&n) if n < 64 && n % 16 != 0 => (same + (n == self.original[from(i)]) as u32, all + 1),
+            _ => (same, all),
+        });
+        if all < 100 || same * 10 < all * 9 {
+            return None;
+        }
+        let mut made = self.made.borrow_mut();
+        if made.as_ref().is_none_or(|m| m.0 != slides) {
+            let mut screen = vec![OUTSIDE; 256 * 224];
+            (0..w * h).for_each(|i| screen[(y0 + i / w) * 256 + x0 + i % w] = self.original[from(i)]);
+            let new = (0..w * h).map(|i| self.new[from(i)]).collect();
+            *made = Some((slides.clone(), Art::new(screen, self.colours, new, w, h)?.into()));
+        }
+        made.as_ref().map(|m| (m.1.clone(), 0))
     }
 }
 
@@ -545,5 +591,25 @@ mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), n);
+    }
+
+    #[test]
+    fn the_sky_drifts_line_by_line() {
+        let (x0, y0, w, h) = WINDOW;
+        let mix = |i: usize| (i.wrapping_mul(2654435761) >> 7) as u8;
+        let original: Vec<u8> = (0..256 * h).map(|i| 1 + mix(i) % 15).collect();
+        let sky = Sky { original: original.clone(), colours: [0xFFFFFF; 64], new: (0..256 * h as u32).collect(), made: RefCell::new(None) };
+        let slides: Vec<u16> = (0..224).map(|y| if y < 40 { 1000 - y } else { 0 }).collect();
+        let mut screen = vec![0; 256 * 224];
+        for (y, x) in (0..h).flat_map(|y| (0..256).map(move |x| (y, x))) {
+            screen[(y0 + y) * 256 + (x + slides[y0 + y] as usize) % 256] = original[y * 256 + x];
+        }
+        let (art, up) = sky.find(&screen, &slides).unwrap();
+        assert_eq!(up, 0);
+        for i in (0..w * h).step_by(31) {
+            assert_eq!(original[art.new[i] as usize], screen[(y0 + i / w) * 256 + x0 + i % w]);
+        }
+        assert!(Arc::ptr_eq(&art, &sky.find(&screen, &slides).unwrap().0));
+        assert!(sky.find(&screen, &[0; 224]).is_none() && sky.find(&screen, &[]).is_none() && sky.find(&[], &slides).is_none());
     }
 }
