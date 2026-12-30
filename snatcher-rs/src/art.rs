@@ -148,8 +148,13 @@ impl Art {
 
     /// How near the game's colours are to the original's, whatever their brightness: 1 if they're the same or it's dark.
     pub fn same_light(&self, now: &[u32; 64]) -> f32 {
+        self.alike(now, self.main.iter().copied())
+    }
+
+    /// How near these of the colours are, each with how much it counts.
+    fn alike(&self, now: &[u32; 64], which: impl Iterator<Item = (usize, u32)>) -> f32 {
         let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
-        for &(c, uses) in &self.main {
+        for (c, uses) in which {
             for i in 0..3 {
                 let (a, b) = (channel(self.colours[c], i) as f32, channel(now[c], i) as f32);
                 (ab, aa, bb) = (ab + a * b * uses as f32, aa + a * a * uses as f32, bb + b * b * uses as f32);
@@ -169,6 +174,12 @@ impl Art {
 
     pub fn fade(&self, now: &[u32; 64]) -> Fade {
         fade_of(&self.changes(now))
+    }
+
+    /// The game's colours are the scene's, whatever their brightness, and not only the background's: two scenes can have the
+    /// same background and differ in what's on it. The first few are the text's.
+    fn same_scene(&self, now: &[u32; 64]) -> bool {
+        self.alike(now, (7..64).map(|c| (c, 1))) > 0.98
     }
 
     /// Marks the pixels of `frame` that are the background's.
@@ -286,7 +297,7 @@ fn alike(pairs: impl Iterator<Item = (u8, u8)>) -> (f32, u32) {
 }
 
 /// The one that's on show, and how many lines higher than the original: the most alike, the most of it if there are equals,
-/// the nearest in colour of those, and `last` if that's as good. One that's half changed isn't it: the rest of the game's picture would show among the new
+/// the nearest in colour of those, the one with a scene's other colours too, and `last` if that's as good. One that's half changed isn't it: the rest of the game's picture would show among the new
 /// one's. The game shakes a picture by moving it one line and back.
 pub fn find(all: &[Arc<Art>], last: Option<&Arc<Art>>, numbers: &[u8], colours: &[u32; 64]) -> Option<(Arc<Art>, isize)> {
     [0, 1, -1].into_iter().find_map(|up| {
@@ -300,7 +311,7 @@ pub fn find(all: &[Arc<Art>], last: Option<&Arc<Art>>, numbers: &[u8], colours: 
         };
         // the last of equals is taken
         let best = all.iter().chain(last).map(|a| (score(a), a)).filter(|a| a.0.0 > 0.85).max_by(|(a, x), (b, y)| {
-            a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then_with(|| x.same_light(colours).total_cmp(&y.same_light(colours)))
+            a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then_with(|| x.same_light(colours).total_cmp(&y.same_light(colours))).then_with(|| x.same_scene(colours).cmp(&y.same_scene(colours)))
         });
         // a step of a shine that's only getting darker is still that step, unless the colours are another's exactly
         let kept = |b: &Arc<Art>| last.filter(|l| l.shines && Arc::ptr_eq(&l.original, &b.original) && b.same_light(colours) < 0.9999 && l.misfit(colours, &l.fade(colours)) < 0.01);
@@ -565,6 +576,25 @@ mod tests {
         assert!(misfit(&red.map(|c| c >> 1 & 0x7F7F7F)) < 0.05 && misfit(&[0; 64]) == 0.0);
         assert!(misfit(&std::array::from_fn(|c| if c % 2 == 0 { 0xC00000 } else { 0x0000C0 })) > 0.15);
         assert_eq!(all[0].same_light(&[0; 64]), 1.0);
+    }
+
+    #[test]
+    fn scenes_with_one_background_are_told_apart_by_their_other_colours() {
+        let original: Vec<u8> = (0..W * H).map(|i| 1 + (i % 7) as u8).collect();
+        let colours = |other: u32| std::array::from_fn(|c| if c < 48 { c as u32 * 0x040404 } else { other });
+        let all = [0xE02000, 0x0020E0].map(|o| Arc::new(Art::new(original.clone(), colours(o), vec![0; W * H], W, H).unwrap()));
+        for (a, other) in all.iter().zip([0xE02000, 0x0020E0]) {
+            for last in [None, Some(&all[0]), Some(&all[1])] {
+                // with the text's colours, at full brightness and through a fade
+                for dim in 0..3 {
+                    let mut now = colours(other).map(|c: u32| c >> dim & [0xFFFFFF, 0x7F7F7F, 0x3F3F3F][dim]);
+                    now[1..7].fill(0xFFFFFF);
+                    assert!(Arc::ptr_eq(&find(&all, last, &original, &now).unwrap().0, a));
+                }
+            }
+            // all black: what was on show stays
+            assert!(Arc::ptr_eq(&find(&all, Some(a), &original, &[0; 64]).unwrap().0, a));
+        }
     }
 
     /// One that's moved and half behind something else is still found, by the place that has the most of it.

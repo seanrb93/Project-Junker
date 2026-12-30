@@ -32,6 +32,8 @@ pub enum Border {
 pub enum Version {
     SegaCd,
     PcEngine,
+    /// its graphics only
+    Saturn,
 }
 
 /// What the CRT filter's console is plugged into the TV with.
@@ -273,6 +275,7 @@ fn version_name(v: Version) -> &'static str {
     match v {
         Version::SegaCd => "sega-cd",
         Version::PcEngine => "pc-engine",
+        Version::Saturn => "saturn",
     }
 }
 fn cable_name(c: Cable) -> &'static str {
@@ -373,6 +376,7 @@ impl Settings {
                     let version = match v {
                         "sega-cd" => Version::SegaCd,
                         "pc-engine" => Version::PcEngine,
+                        "saturn" if k == "graphics" => Version::Saturn,
                         _ => continue,
                     };
                     *if k == "music" { &mut s.music } else { &mut s.graphics } = version;
@@ -507,7 +511,7 @@ mod tests {
         s.fullscreen = true;
         s.smooth_fades = true;
         s.replacement_art = false;
-        s.graphics = Version::PcEngine;
+        s.graphics = Version::Saturn;
         s.music = Version::PcEngine;
         s.master = 7;
         s.cd_music = 0;

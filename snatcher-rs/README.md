@@ -12,7 +12,11 @@ Start or P pauses and resumes once the game is under way, cutscenes included; in
 
 Saves go in `<cue name>.sav` next to the image. On the Investigation File screen, each slot shows where the save was made in place of its TOTAL SAVES count.
 
-With an image of the PC Engine version (Snatcher CD-ROMantic, Japan) beside the Sega CD's, two more settings appear: Graphics on the Video page and In-game music on the Sound page, each Sega CD (the default) or PC Engine. The first takes the title screen, backgrounds, characters and moving parts from that disc, the second its chip music, played by the disc's own sound driver on a model of the console's sound chip. The game itself, its text, voices and CD tracks stay the Sega CD's, and so does whatever has no counterpart. Some scenes keep the Sega CD's pictures even where the PC Engine version has its own. Everything is read from the disc; the repository holds only tables of which picture goes with which (`src/pce_scenes.rs` and `src/pce_sprites.txt`).
+With an image of the PC Engine version (Snatcher CD-ROMantic, Japan) beside the Sega CD's, two more settings appear: Graphics on the Video page and In-game music on the Sound page, each Sega CD (the default) or PC Engine. The first takes the title screen, backgrounds, characters and moving parts from that disc, the second its chip music, played by the disc's own sound driver on a model of the console's sound chip. The game itself, its text, voices and CD tracks stay the Sega CD's, and so does whatever has no counterpart. Some scenes keep the Sega CD's pictures even where the PC Engine version has its own.
+
+An image of the Saturn version (Japan) adds Saturn to the Graphics setting in the same way: its backgrounds, characters and moving parts, with the title screen, pictures with text to read and anything without a counterpart kept from the Sega CD. Some scenes and moving parts keep the Sega CD's pictures even where the Saturn version has its own.
+
+Everything is read from the discs; the repository holds only tables of which picture goes with which (`src/pce_scenes.rs`, `src/pce_sprites.txt`, `src/saturn.rs` and `src/saturn_sprites.txt`).
 
 Backgrounds can also be replaced with pictures from an `art` folder beside the image, at any size; Replacement art on the Video page, shown when there are some, turns them off. `cargo run --release --example backdrops` saves the originals to go by, and `src/art.rs` describes the files.
 
