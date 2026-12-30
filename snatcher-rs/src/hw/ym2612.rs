@@ -33,17 +33,17 @@ const EG_INC: [u8; 19 * 8] = [
     0, 1, 1, 1, 0, 1, 1, 1, // 2
     0, 1, 1, 1, 1, 1, 1, 1, // 3
     1, 1, 1, 1, 1, 1, 1, 1, // 4: rate 12
-    1, 1, 1, 2, 1, 1, 1, 2, // 5
-    1, 2, 1, 2, 1, 2, 1, 2, // 6
-    1, 2, 2, 2, 1, 2, 2, 2, // 7
+    2, 1, 1, 1, 2, 1, 1, 1, // 5
+    2, 1, 2, 1, 2, 1, 2, 1, // 6
+    2, 2, 2, 1, 2, 2, 2, 1, // 7
     2, 2, 2, 2, 2, 2, 2, 2, // 8: rate 13
-    2, 2, 2, 4, 2, 2, 2, 4, // 9
-    2, 4, 2, 4, 2, 4, 2, 4, // 10
-    2, 4, 4, 4, 2, 4, 4, 4, // 11
+    4, 2, 2, 2, 4, 2, 2, 2, // 9
+    4, 2, 4, 2, 4, 2, 4, 2, // 10
+    4, 4, 4, 2, 4, 4, 4, 2, // 11
     4, 4, 4, 4, 4, 4, 4, 4, // 12: rate 14
-    4, 4, 4, 8, 4, 4, 4, 8, // 13
-    4, 8, 4, 8, 4, 8, 4, 8, // 14
-    4, 8, 8, 8, 4, 8, 8, 8, // 15
+    8, 4, 4, 4, 8, 4, 4, 4, // 13
+    8, 4, 8, 4, 8, 4, 8, 4, // 14
+    8, 8, 8, 4, 8, 8, 8, 4, // 15
     8, 8, 8, 8, 8, 8, 8, 8, // 16: rate 15
     16, 16, 16, 16, 16, 16, 16, 16, // 17: rates 15 2, 15 3 for attack
     0, 0, 0, 0, 0, 0, 0, 0, // 18: infinite
@@ -200,6 +200,10 @@ struct Slot {
     ssg: u8,
     ssgn: u8,
     key: bool,
+    /// What the key was last told to do. It obeys at the end of a sample.
+    want: bool,
+    /// The envelope's next step is taken already, or missed.
+    skip: bool,
     am_on: bool,
 }
 
@@ -231,6 +235,8 @@ impl Slot {
             ssg: 0,
             ssgn: 0,
             key: false,
+            want: false,
+            skip: false,
             am_on: false,
         }
     }
@@ -261,10 +267,38 @@ impl Slot {
         self.sel_rr = eg_rate_select(self.rr as usize + k);
     }
 
-    fn key_on(&mut self) {
-        if self.key {
-            return;
+    fn press(&mut self, on: bool) {
+        // The chip would miss the first of two changes in one sample. Here a whole line's writes arrive at once, so writes
+        // that were samples apart on the console can share one, and both have to count.
+        if on != self.want {
+            self.obey(3, 0);
         }
+        self.want = on;
+    }
+
+    /// Does what the key was told, `wait` samples before the envelope's next step, `cnt`. True if it went down.
+    fn obey(&mut self, wait: u32, cnt: u32) -> bool {
+        if self.want == self.key {
+            return false;
+        }
+        self.skip = wait == 0;
+        if self.want {
+            self.key_on();
+            // At full level already, leaving attack takes a sample, and so does leaving decay.
+            self.skip |= self.volume == 0 && (wait == 1 || wait == 2 && self.sl == 0);
+        } else {
+            // A step in this very sample is still at the old rate.
+            if wait == 0 && self.state != Eg::Att {
+                self.skip = false;
+                self.eg_step(cnt);
+                self.skip = true;
+            }
+            self.key_off();
+        }
+        self.key
+    }
+
+    fn key_on(&mut self) {
         self.key = true;
         self.phase = 0;
         self.ssgn = 0;
@@ -274,27 +308,38 @@ impl Slot {
 
     fn after_ssg_restart(&mut self) {
         if self.ar + self.ksr < 32 + 62 {
-            self.state = if self.volume <= 0 {
-                if self.sl == 0 { Eg::Sus } else { Eg::Dec }
-            } else {
-                Eg::Att
-            };
+            self.state = Eg::Att;
         } else {
             self.volume = 0;
-            self.state = if self.sl == 0 { Eg::Sus } else { Eg::Dec };
+            self.state = Eg::Dec;
+        }
+        self.settle();
+    }
+
+    /// The changes of state that hang on the level alone. Decay ends only on the sustain level's own 16 steps, so one that's
+    /// made louder on the way down is missed, and a level in the last 16 steps drops to silence (Nuked-OPN2 EnvelopeADSR).
+    fn settle(&mut self) {
+        if self.state == Eg::Att && self.volume == 0 {
+            self.state = Eg::Dec;
+        }
+        if self.state == Eg::Dec && self.volume & 0x3F0 == self.sl {
+            self.state = Eg::Sus;
+        }
+        let silent = if self.ssg & 8 == 0 { self.volume & 0x3F0 == 0x3F0 } else { self.state == Eg::Rel && self.volume >= 0x200 };
+        if silent && self.state != Eg::Att && self.state != Eg::Off {
+            self.state = Eg::Off;
+            self.volume = MAX_ATT;
+            self.update_out();
         }
     }
 
     fn key_off(&mut self) {
-        if !self.key {
-            return;
-        }
         self.key = false;
         if self.state as u8 > Eg::Rel as u8 {
             self.state = Eg::Rel;
             if self.ssg & 8 != 0 {
                 if self.ssgn ^ (self.ssg & 4) != 0 {
-                    self.volume = 0x200 - self.volume;
+                    self.volume = (0x200 - self.volume) & MAX_ATT;
                 }
                 if self.volume >= 0x200 {
                     self.volume = MAX_ATT;
@@ -306,15 +351,15 @@ impl Slot {
     }
 
     fn eg_step(&mut self, cnt: u32) {
+        if std::mem::take(&mut self.skip) {
+            return;
+        }
+        self.settle(); // a register may have changed
         let inc = |sel: u32, sh: u32| EG_INC[(sel + ((cnt >> sh) & 7)) as usize] as i32;
         match self.state {
             Eg::Att => {
                 if cnt & ((1 << self.sh_ar) - 1) == 0 {
                     self.volume += (!self.volume * inc(self.sel_ar, self.sh_ar)) >> 4;
-                    if self.volume <= 0 {
-                        self.volume = 0;
-                        self.state = if self.sl == 0 { Eg::Sus } else { Eg::Dec };
-                    }
                     self.update_out();
                 }
             }
@@ -329,9 +374,6 @@ impl Slot {
                         self.volume += inc(self.sel_d1r, self.sh_d1r);
                         self.update_out();
                     }
-                    if self.volume >= self.sl {
-                        self.state = Eg::Sus;
-                    }
                 }
             }
             Eg::Sus => {
@@ -343,25 +385,19 @@ impl Slot {
                         }
                     } else {
                         self.volume += inc(self.sel_d2r, self.sh_d2r);
-                        if self.volume >= MAX_ATT {
-                            self.volume = MAX_ATT;
-                        }
                         self.update_out();
                     }
                 }
             }
             Eg::Rel => {
                 if cnt & ((1 << self.sh_rr) - 1) == 0 {
-                    self.volume += inc(self.sel_rr, self.sh_rr);
-                    if self.volume >= MAX_ATT {
-                        self.volume = MAX_ATT;
-                        self.state = Eg::Off;
-                    }
+                    self.volume += inc(self.sel_rr, self.sh_rr) * if self.ssg & 8 != 0 { 4 } else { 1 };
                     self.update_out();
                 }
             }
             Eg::Off => {}
         }
+        self.settle();
     }
 
     fn ssg_step(&mut self) {
@@ -483,9 +519,9 @@ impl Ym2612 {
             dac: 0,
             lfo_on: false,
             lfo_step: LFO_STEPS[0],
-            lfo_timer: 0,
+            lfo_timer: 1,
             lfo_cnt: 0,
-            eg_cnt: 1,
+            eg_cnt: 0,
             eg_timer: 0,
             ta: 0,
             ta_cnt: 0,
@@ -531,8 +567,8 @@ impl Ym2612 {
                 self.lfo_step = LFO_STEPS[(v & 7) as usize];
                 if !self.lfo_on {
                     self.lfo_cnt = 0;
-                    self.lfo_timer = 0;
                 }
+                self.lfo_clock();
             }
             0x24 => self.ta = (self.ta & 3) | ((v as u32) << 2),
             0x25 => self.ta = (self.ta & 0x3FC) | (v as u32 & 3),
@@ -564,11 +600,7 @@ impl Ym2612 {
                 }
                 let ch = &mut self.ch[c];
                 for (bit, s) in [(0x10u8, 0usize), (0x20, 2), (0x40, 1), (0x80, 3)] {
-                    if v & bit != 0 {
-                        ch.slot[s].key_on();
-                    } else {
-                        ch.slot[s].key_off();
-                    }
+                    ch.slot[s].press(v & bit != 0);
                 }
             }
             0x2A => self.dac = (v as i32 - 0x80) << 6,
@@ -648,7 +680,7 @@ impl Ym2612 {
                 0xB0 => {
                     let ch = &mut self.ch[c];
                     ch.algo = v & 7;
-                    ch.fb = if v >> 3 & 7 != 0 { (v as u32 >> 3 & 7) + 6 } else { 0 };
+                    ch.fb = v as u32 >> 3 & 7;
                 }
                 0xB4 => {
                     let ch = &mut self.ch[c];
@@ -686,21 +718,17 @@ impl Ym2612 {
         s.phase = s.phase.wrapping_add(((inc * s.mul) >> 1) << (FREQ_SH - 10));
     }
 
+    /// An operator's output, its phase moved by `pm` steps. The chip cuts both down to whole steps before it adds them
+    /// (Nuked-OPN2 FMGenerate).
     fn op(t: &Tables, phase: u32, env: u32, pm: i32) -> i32 {
-        let idx = ((phase as i32).wrapping_add(pm << 15) >> FREQ_SH) as u32 & SIN_MASK;
+        let idx = (phase >> FREQ_SH).wrapping_add(pm as u32) & SIN_MASK;
         let p = (env << 3) + t.sin[idx as usize];
         if p as usize >= TL_TAB_LEN { 0 } else { t.tl[p as usize] }
     }
 
-    fn op_fb(t: &Tables, phase: u32, env: u32, pm: i32) -> i32 {
-        let idx = ((phase as i32).wrapping_add(pm) >> FREQ_SH) as u32 & SIN_MASK;
-        let p = (env << 3) + t.sin[idx as usize];
-        if p as usize >= TL_TAB_LEN { 0 } else { t.tl[p as usize] }
-    }
-
-    fn chan_calc(t: &Tables, ch: &mut Chan, lfo_am: u32) -> i32 {
-        let am = lfo_am >> ch.ams;
-        let vol = |s: &Slot| s.vol_out + if s.am_on { am } else { 0 };
+    fn chan_calc(t: &Tables, ch: &mut Chan, lfo_am: [u32; 2]) -> i32 {
+        let ams = ch.ams;
+        let vol = |s: &Slot, am: u32| s.vol_out + if s.am_on { am >> ams } else { 0 };
         let (mut m2, mut c1, mut c2, mut mem, mut out) = (0i32, 0i32, 0i32, 0i32, 0i32);
         // the delayed sample goes back in first
         match ch.algo {
@@ -723,31 +751,31 @@ impl Ym2612 {
             _ => out = clip_sum(out, dac_bits(o1)),
         }
         ch.op1[1] = 0;
-        let e = vol(&ch.slot[0]);
+        let e = vol(&ch.slot[0], lfo_am[0]);
         if e < ENV_QUIET {
-            let fb = if ch.fb != 0 { fb_in << ch.fb } else { 0 };
-            ch.op1[1] = Self::op_fb(t, ch.slot[0].phase, e, fb);
+            let fb = if ch.fb != 0 { fb_in >> (10 - ch.fb) } else { 0 };
+            ch.op1[1] = Self::op(t, ch.slot[0].phase, e, fb);
         }
         // register offset 4 takes the delayed modulator, register offset 8 the first one
-        let e = vol(&ch.slot[1]);
+        let e = vol(&ch.slot[1], lfo_am[1]);
         if e < ENV_QUIET {
-            let v = Self::op(t, ch.slot[1].phase, e, m2);
+            let v = Self::op(t, ch.slot[1].phase, e, m2 >> 1);
             match ch.algo {
                 0..=4 => c2 += v,
                 _ => out = clip_sum(out, dac_bits(v)),
             }
         }
-        let e = vol(&ch.slot[2]);
+        let e = vol(&ch.slot[2], lfo_am[1]);
         if e < ENV_QUIET {
-            let v = Self::op(t, ch.slot[2].phase, e, c1);
+            let v = Self::op(t, ch.slot[2].phase, e, c1 >> 1);
             match ch.algo {
                 0..=3 => mem += v,
                 _ => out = clip_sum(out, dac_bits(v)),
             }
         }
-        let e = vol(&ch.slot[3]);
+        let e = vol(&ch.slot[3], lfo_am[1]);
         if e < ENV_QUIET {
-            out = clip_sum(out, dac_bits(Self::op(t, ch.slot[3].phase, e, c2)));
+            out = clip_sum(out, dac_bits(Self::op(t, ch.slot[3].phase, e, c2 >> 1)));
         }
         ch.mem_value = mem;
         out
@@ -763,7 +791,7 @@ impl Ym2612 {
                 }
                 if self.mode & 0xC0 == 0x80 {
                     for s in 0..4 {
-                        self.ch[2].slot[s].key_on();
+                        self.ch[2].slot[s].press(true);
                     }
                 }
             }
@@ -779,13 +807,32 @@ impl Ym2612 {
         }
     }
 
+    /// The chip looks for the step's bits in its count, so a new speed can tick at once, or miss and go round
+    /// (Nuked-OPN2 UpdateLFO). The clock runs on while the LFO is off.
+    fn lfo_clock(&mut self) {
+        if self.lfo_timer & self.lfo_step == self.lfo_step {
+            self.lfo_timer = 0;
+            if self.lfo_on {
+                self.lfo_cnt = (self.lfo_cnt + 1) & 127;
+            }
+        }
+    }
+
     /// One output sample (53267 Hz), stereo, 16-bit range.
     pub fn sample(&mut self) -> (i32, i32) {
         let t = tables();
         self.timers();
-        let lfo_am = if self.lfo_cnt < 64 { (self.lfo_cnt ^ 63) << 1 } else { (self.lfo_cnt & 63) << 1 };
+        // The chip's pipeline has the envelope, tremolo and vibrato of each channel's first operator a sample ahead of the others.
+        let am = |cnt: u32| if cnt < 64 { (cnt ^ 63) << 1 } else { (cnt & 63) << 1 };
         let lfo_pm = self.lfo_cnt >> 2;
+        let lfo_am = am(self.lfo_cnt);
+        self.lfo_timer = (self.lfo_timer + 1) & 127;
+        self.lfo_clock();
+        let lfo_am = [am(self.lfo_cnt), lfo_am];
+        let lfo_pm = [self.lfo_cnt >> 2, lfo_pm];
         let special = self.mode & 0xC0 != 0;
+        let wait = 2 - self.eg_timer;
+        let next = if self.eg_cnt >= 4095 { 1 } else { self.eg_cnt + 1 };
         let (mut l, mut r) = (0i32, 0i32);
         for c in 0..6 {
             let ch = &mut self.ch[c];
@@ -803,7 +850,7 @@ impl Ym2612 {
             // The DAC: each channel's time slot holds its 9-bit value for one step and just its sign for the other three, on
             // both outputs, and a channel panned away still sends the sign. So everything sits 4 steps from zero:
             // this is the distortion that quiet notes have on the real chip.
-            let (with_pan, without_pan) = if out >= 0 { (out + 4 * DAC_STEP, 4 * DAC_STEP) } else { (out - 3 * DAC_STEP, -3 * DAC_STEP) };
+            let (with_pan, without_pan) = if out >= 0 { (out + 4 * DAC_STEP, 4 * DAC_STEP) } else { (out - 3 * DAC_STEP, -4 * DAC_STEP) };
             l += if ch.pan_l { with_pan } else { without_pan };
             r += if ch.pan_r { with_pan } else { without_pan };
             let (pms, fnum, block, kc) = (ch.pms, ch.fnum, ch.block, ch.kc);
@@ -821,28 +868,22 @@ impl Ym2612 {
                     sl.ksr = new_ksr;
                     sl.rates();
                 }
-                Self::phase_step(lfo_pm, pms, f, b, k, sl);
+                if !sl.obey(if s == 0 { (wait + 2) % 3 } else { wait }, next) {
+                    Self::phase_step(lfo_pm[(s > 0) as usize], pms, f, b, k, sl);
+                }
             }
         }
-        if self.lfo_on {
-            self.lfo_timer += 1;
-            if self.lfo_timer >= self.lfo_step {
-                self.lfo_timer = 0;
-                self.lfo_cnt = (self.lfo_cnt + 1) & 127;
+        for ch in self.ch.iter_mut() {
+            match wait {
+                1 => ch.slot[0].eg_step(next),
+                0 => ch.slot[1..].iter_mut().for_each(|s| s.eg_step(next)),
+                _ => {}
             }
         }
         self.eg_timer += 1;
         if self.eg_timer >= 3 {
             self.eg_timer = 0;
-            self.eg_cnt += 1;
-            if self.eg_cnt >= 4096 {
-                self.eg_cnt = 1;
-            }
-            for ch in self.ch.iter_mut() {
-                for s in ch.slot.iter_mut() {
-                    s.eg_step(self.eg_cnt);
-                }
-            }
+            self.eg_cnt = next;
         }
         // The output capacitor: the DAC's offset, even with every channel silent, never reaches the speakers.
         let (x_l, x_r) = (l as f32, r as f32);
@@ -951,5 +992,102 @@ mod tests {
             let r = p0 / peak(tl);
             assert!((r / div - 1.0).abs() < 0.1, "TL {} gives ratio {}", tl, r);
         }
+    }
+
+    /// Notes struck and let go at every distance from the envelope's steps, with full feedback and tremolo. Nuked-OPN2, given
+    /// the same writes, puts out these very samples.
+    #[test]
+    fn sounds_as_the_chip_does_sample_for_sample() {
+        for (algo, sum) in [(0u8, 0xBB0DA1F9u32), (4, 0xED2E52D0), (7, 0xE651DE4D)] {
+            let mut w = vec![(0usize, 0x22u8, 8u8)];
+            for o in 0..4u8 {
+                let attack = [31, 20, 24, 31][o as usize];
+                for (r, v) in [(0x30, 0x31 + o), (0x40, 12), (0x50, attack), (0x60, 0x8E), (0x70, 6), (0x80, 0x3C), (0x90, 0)] {
+                    w.push((0, r + o * 4, v));
+                }
+            }
+            w.extend([(0, 0xB0, 0x38 | algo), (0, 0xB4, 0xE0), (0, 0xA4, 0x22), (0, 0xA0, 0x84)]);
+            for i in 0..40 {
+                let t = 400 + i * 607;
+                w.extend([(t, 0x28, 0xF0), (t + 4 + i * 7, 0x28, 0)]);
+            }
+            let (mut ym, mut w, mut got) = (Ym2612::new(), w.into_iter().peekable(), 0x811C_9DC5u32);
+            for t in 0..25990usize {
+                if t % 4 == 0 {
+                    if let Some((_, r, v)) = w.next_if(|x| x.0 <= t) {
+                        ym.write(0, r);
+                        ym.write(1, v);
+                    }
+                }
+                got = (got ^ ym.sample().0 as u32).wrapping_mul(0x0100_0193);
+            }
+            assert_eq!(got, sum, "algorithm {algo}");
+        }
+    }
+
+    /// Random patches, panning and LFO speeds, with a sustain level changed under every note: again Nuked-OPN2's samples.
+    #[test]
+    fn random_patches_sound_as_the_chip_does() {
+        let mut got = 0x811C_9DC5u32;
+        for seed in 29..=48u32 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9) | 1;
+            let mut rnd = move |n: u32| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x >> 8) % n
+            };
+            let mut w = vec![];
+            for r in 0..4u8 {
+                for (base, mask, set) in [(0x30u8, 0x7F, 0), (0x40, 0x1F, 0), (0x50, 0xDF, 8), (0x60, 0x9F, 0), (0x70, 0x1F, 0), (0x80, 0xFF, 0)] {
+                    w.push((0, base + r * 4, (rnd(256) & mask | set) as u8));
+                }
+                w.push((0, 0x90 + r * 4, 0));
+            }
+            w.extend([(0, 0xB0, rnd(64) as u8), (0, 0xB4, 0x40 | rnd(192) as u8)]);
+            w.extend([(0, 0xA4, 0x18 | rnd(16) as u8), (0, 0xA0, rnd(256) as u8)]);
+            let mut t = 700;
+            for i in 0..12 {
+                w.extend([(t, 0x22, 8 | rnd(8) as u8), (t + 4, 0x28, 0xF0)]);
+                t += 44 + rnd(900) as usize;
+                w.push((t, 0x80 + 4 * rnd(4) as u8, rnd(256) as u8));
+                t += 60 + rnd(400) as usize;
+                w.push((t, 0x28, if i % 3 == 0 { 0x50 } else { 0 }));
+                t += 4 + rnd(300) as usize;
+            }
+            let (mut ym, mut w) = (Ym2612::new(), w.into_iter().peekable());
+            for t in 0..13990usize {
+                if t % 4 == 0 {
+                    if let Some((_, r, v)) = w.next_if(|x| x.0 <= t) {
+                        ym.write(0, r);
+                        ym.write(1, v);
+                    }
+                }
+                let (l, r) = ym.sample();
+                got = (got ^ l as u32).wrapping_mul(0x0100_0193);
+                got = (got ^ r as u32).wrapping_mul(0x0100_0193);
+            }
+        }
+        assert_eq!(got, 0x8F15_F7C2);
+    }
+
+    /// A key let go and struck again between two samples still starts the note afresh.
+    #[test]
+    fn a_key_struck_twice_in_a_sample_sounds_again() {
+        let mut ym = Ym2612::new();
+        for (r, v) in [(0x3C, 1), (0x4C, 0), (0x5C, 31), (0x6C, 20), (0x7C, 20), (0x8C, 0xFF), (0xB0, 7), (0xB4, 0xC0), (0xA4, 0x22), (0xA0, 0x84), (0x28, 0x80)] {
+            ym.write(0, r);
+            ym.write(1, v);
+        }
+        let mut peak = |ym: &mut Ym2612| (0..500).map(|_| ym.sample().0.abs()).max().unwrap();
+        let first = peak(&mut ym);
+        (0..40).for_each(|_| _ = peak(&mut ym));
+        let faded = peak(&mut ym);
+        for v in [0, 0x80] {
+            ym.write(0, 0x28);
+            ym.write(1, v);
+        }
+        let again = peak(&mut ym);
+        assert!(faded * 4 < first && again * 5 > first * 4, "{first} {faded} {again}");
     }
 }
